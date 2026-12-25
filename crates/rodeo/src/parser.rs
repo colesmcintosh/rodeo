@@ -1103,7 +1103,7 @@ impl Parser {
                 self.peek_span(),
                 code,
                 message,
-                format!("insert `{kind:?}`"),
+                format!("insert `{}`", token_text(&kind)),
             );
             None
         }
@@ -1218,6 +1218,62 @@ fn pattern_span(pattern: &Pattern) -> Span {
         Pattern::Wildcard { span } | Pattern::Bool { span, .. } | Pattern::Variant { span, .. } => {
             *span
         }
+    }
+}
+
+fn token_text(kind: &TokenKind) -> &'static str {
+    match kind {
+        TokenKind::LParen => "(",
+        TokenKind::RParen => ")",
+        TokenKind::LBrace => "{",
+        TokenKind::RBrace => "}",
+        TokenKind::LBracket => "[",
+        TokenKind::RBracket => "]",
+        TokenKind::Comma => ",",
+        TokenKind::Colon => ":",
+        TokenKind::Dot => ".",
+        TokenKind::DotDot => "..",
+        TokenKind::Arrow => "->",
+        TokenKind::Question => "?",
+        TokenKind::Bang => "!",
+        TokenKind::Plus => "+",
+        TokenKind::Minus => "-",
+        TokenKind::Star => "*",
+        TokenKind::Slash => "/",
+        TokenKind::Percent => "%",
+        TokenKind::Eq => "=",
+        TokenKind::EqEq => "==",
+        TokenKind::BangEq => "!=",
+        TokenKind::Lt => "<",
+        TokenKind::LtEq => "<=",
+        TokenKind::Gt => ">",
+        TokenKind::GtEq => ">=",
+        TokenKind::AmpAmp => "&&",
+        TokenKind::PipePipe => "||",
+        TokenKind::Let => "let",
+        TokenKind::Var => "var",
+        TokenKind::Fn => "fn",
+        TokenKind::Struct => "struct",
+        TokenKind::Enum => "enum",
+        TokenKind::Match => "match",
+        TokenKind::For => "for",
+        TokenKind::In => "in",
+        TokenKind::Where => "where",
+        TokenKind::If => "if",
+        TokenKind::Else => "else",
+        TokenKind::While => "while",
+        TokenKind::Break => "break",
+        TokenKind::Continue => "continue",
+        TokenKind::Return => "return",
+        TokenKind::True => "true",
+        TokenKind::False => "false",
+        TokenKind::Newline => "newline",
+        TokenKind::Eof => "end of file",
+        TokenKind::Ident(_) => "identifier",
+        TokenKind::Int(_) => "integer",
+        TokenKind::Float(_) => "float",
+        TokenKind::Str(_) => "string",
+        TokenKind::Duration { .. } => "duration",
     }
 }
 
