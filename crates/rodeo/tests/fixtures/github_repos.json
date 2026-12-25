@@ -1,0 +1,38 @@
+[
+  {
+    "id": 964808110,
+    "name": "adk-python",
+    "full_name": "colesmcintosh/adk-python",
+    "private": false,
+    "owner": {
+      "login": "colesmcintosh",
+      "id": 82463175
+    },
+    "html_url": "https://github.com/colesmcintosh/adk-python",
+    "description": "An open-source, code-first Python toolkit for building, evaluating, and deploying sophisticated AI agents with flexibility and control.",
+    "fork": true,
+    "stargazers_count": 0,
+    "language": null,
+    "mirror_url": null,
+    "archived": false,
+    "homepage": "https://google.github.io/adk-docs/"
+  },
+  {
+    "id": 934518722,
+    "name": "agent-protocol",
+    "full_name": "colesmcintosh/agent-protocol",
+    "private": false,
+    "owner": {
+      "login": "colesmcintosh",
+      "id": 82463175
+    },
+    "html_url": "https://github.com/colesmcintosh/agent-protocol",
+    "description": "A protocol for agent cooperation between agents built on different tech stacks",
+    "fork": true,
+    "stargazers_count": 0,
+    "language": "Python",
+    "mirror_url": null,
+    "archived": false,
+    "homepage": null
+  }
+]
