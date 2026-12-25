@@ -31,10 +31,11 @@ Rodeo is a general-purpose language, and its flagship use case is the code agent
 
 ## Quickstart
 
-You need Rust (`cargo`) and a C compiler (`cc` / `clang`).
+You need Rust (`cargo`), a C compiler (`cc` / `clang`), and `curl` for HTTP.
 
 ```
 ./install.sh
+export PATH="$HOME/.cargo/bin:$PATH"
 rodeo ride examples/hello.rodeo
 ```
 
@@ -52,15 +53,15 @@ Commands: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`)
 ## A taste of Rodeo
 
 ```rust
-struct Repo { name: str, stars: i64 }
+struct Repo { name: str, stargazers_count: i64 }
 
 fn popular_repos(login: str, min_stars: i64) -> !void {
     let url: str = "https://api.github.com/users/{login}/repos"
     let res: http.Response = http.get(url)?          // ? passes the error up to the caller
     let repos: [Repo] = json.parse<[Repo]>(res.body)?
 
-    for repo: Repo in repos where repo.stars >= min_stars {
-        print("{repo.name}: {repo.stars}")
+    for repo: Repo in repos where repo.stargazers_count >= min_stars {
+        print("{repo.name}: {repo.stargazers_count}")
     }
 }
 
