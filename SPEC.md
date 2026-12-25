@@ -343,6 +343,7 @@ struct http.Response { status: i64, body: str, ok: bool }
 - HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
 - Network failure and timeout are `Error`.
 - `http.post` sends `Content-Type: text/plain`.
+- HTTP uses the system `curl` binary. `curl` must be on `PATH`.
 
 ### `task`
 

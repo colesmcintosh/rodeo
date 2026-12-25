@@ -31,7 +31,7 @@ Rodeo is a general-purpose language, and its flagship use case is the code agent
 
 ## Quickstart
 
-You need Rust (`cargo`) and a C compiler (`cc` / `clang`).
+You need Rust (`cargo`), a C compiler (`cc` / `clang`), and `curl` for HTTP.
 
 ```
 ./install.sh

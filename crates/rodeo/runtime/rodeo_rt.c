@@ -807,7 +807,7 @@ static RdVal http_request(RdVal url, int is_post, RdVal body, int64_t timeout_ms
     snprintf(tbuf, sizeof tbuf, "%.3f", secs);
     rd_list_push(args, rd_str_lit(tbuf, (int64_t)strlen(tbuf)));
     rd_list_push(args, rd_str_lit("-w", 2));
-    rd_list_push(args, rd_str_lit("\n%{http_code}", 12));
+    rd_list_push(args, rd_str_lit("\n%{http_code}", 13));
     if (is_post) {
         rd_list_push(args, rd_str_lit("-X", 2));
         rd_list_push(args, rd_str_lit("POST", 4));
