@@ -1,0 +1,420 @@
+# Rodeo v0 language specification
+
+This is the complete v0 language. If a form is not listed here, it is not in Rodeo.
+
+Rodeo is statically typed, ahead-of-time compiled, and uses region (arena) memory: no garbage collector and no borrow checker. Source files use the `.rodeo` extension.
+
+## 1. Lexical rules
+
+- Encoding: UTF-8.
+- Whitespace: spaces and tabs separate tokens. Newlines end statements (see §6).
+- Comments: `//` to end of line. No block comments.
+- Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. Case-sensitive.
+- Keywords: `let` `var` `fn` `struct` `enum` `match` `for` `in` `where` `if` `else` `while` `break` `continue` `return` `true` `false`.
+- Integer literals: decimal `i64`, optional leading `-` as a unary operator, not part of the literal. Example: `42`.
+- Float literals: decimal with a point. Example: `0.5`, `1.0`. `1.` and `.5` are invalid.
+- Bool literals: `true`, `false`.
+- String literals: double quotes. See §8.
+- Duration literals: integer immediately followed by `ms`, `s`, `m`, or `h`. Examples: `200ms`, `5s`, `2m`, `1h`. Type is `Duration`.
+- No semicolons. A semicolon is a syntax error; the fix is to delete it.
+
+## 2. Types
+
+| Type | Meaning |
+| --- | --- |
+| `i64` | 64-bit signed integer |
+| `f64` | 64-bit float |
+| `bool` | `true` or `false` |
+| `str` | UTF-8 string |
+| `void` | no value |
+| `Duration` | span of time from a duration literal |
+| `Error` | built-in error value |
+| `[T]` | list of `T` |
+| `{K: V}` | map from `K` to `V`. `K` is `str` or `i64` |
+| `!T` | `T` or `Error` |
+| named struct or enum | user type |
+
+Every binding, parameter, return type, loop variable, and match payload is explicitly typed.
+
+`void` is only valid as a return type. `!void` means success or `Error`.
+
+There is no optional type, no null, and no tuple type.
+
+## 3. Bindings and mutability
+
+```
+let n: i64 = 42
+var count: i64 = 0
+```
+
+- `let` freezes the binding: the name cannot be reassigned.
+- `var` allows reassignment of the same type.
+- `let` does **not** freeze list, map, or struct contents. `xs.push(x)` is allowed on a `let` list. Rebinding `xs = ...` requires `var`.
+- A name cannot be declared twice in the same block.
+
+## 4. Functions
+
+```
+fn add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+fn main() -> !void {
+    print("hello")
+}
+```
+
+- All functions are top-level. Nested functions and closures are not in v0.
+- Parameter types and the return type are required.
+- `main` takes no parameters. Its return type is `void` or `!void`.
+- If `main` returns `Error`, the runtime prints `error: {msg}` to stderr and exits with status 1.
+- A function whose return type is not `void` must return a value on every path.
+- Recursion is allowed.
+
+## 5. Structs, enums, and literals
+
+```
+struct Repo { name: str, stars: i64 }
+enum Status { Ready, Failed(msg: str) }
+
+let repo: Repo = Repo { name: "rodeo", stars: 1 }
+let s: Status = Failed(msg: "nope")
+```
+
+- Struct literal: `T { field: value, ... }`. Every field is required. Field order does not matter. Trailing commas are allowed. No extra fields.
+- Enum variant with no payload: `Ready`.
+- Enum variant with payload: `Failed(msg: "nope")`. Payload names and types are required at the declaration and at construction.
+- Field access: `repo.name`.
+
+Built-in `Error` is a struct:
+
+```
+Error { msg: str, code: str }
+```
+
+Construct with `Error("message")` (sets `code` to `"error"`) or `Error { msg: "...", code: "..." }`.
+
+## 6. Statements and newlines
+
+- A newline ends a statement, unless the parser is inside `(...)`, `[...]`, or `{...}` of an unfinished expression, or the line ends with an operator, comma, `.`, or `:`.
+- Expressions may span lines inside brackets.
+- Trailing commas are allowed in lists, maps, struct literals, argument lists, and parameter lists.
+- Blocks are `{` statements `}`.
+
+## 7. Control flow
+
+```
+if count > 0 {
+    print("some")
+} else if count == 0 {
+    print("none")
+} else {
+    print("negative")
+}
+
+while count < 3 {
+    count = count + 1
+}
+
+for repo: Repo in repos where repo.stars > 10 {
+    print(repo.name)
+}
+
+for i: i64 in 0..3 {
+    print(str(i))
+}
+
+match status {
+    Ready => print("ready"),
+    Failed(msg: str) => print(msg),
+}
+```
+
+- `if` conditions are `bool`. Parentheses around the condition are optional.
+- `else if` and `else` are supported.
+- `while` conditions are `bool`.
+- `for x: T in xs` iterates a list `[T]`. `T` must match the element type.
+- `for i: i64 in a..b` iterates `i64` values from `a` inclusive to `b` exclusive.
+- `where cond` keeps items for which `cond` is `true`. `cond` may use the loop variable.
+- `break` and `continue` work in `for` and `while`.
+- `match` is exhaustive. Every variant of an enum, both `Ok` and `Err` of a `!T`, or both `true` and `false` must appear. `_` is a wildcard arm and must be last if present.
+- Match payload bindings are typed: `Failed(msg: str)`, `Ok(value: T)`, `Err(error: Error)`.
+
+## 8. Strings
+
+- Escapes: `\\`, `\"`, `\n`, `\t`, `\r`, `\{`, `\}`.
+- Interpolation: `{expr}` inside a string. `expr` is an identifier, field access, index, or a call. The value is converted with the same rules as `str(...)`.
+- Literal braces: `\{` and `\}`. `"{{"` is not an escape; write `"\{{"`.
+- `s.len()` is the length in bytes.
+- Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets.
+
+## 9. Operators
+
+From highest to lowest precedence:
+
+1. call `f(...)`, field `.`, index `[]`, `?`
+2. unary `-`, `!`
+3. `*`, `/`, `%`
+4. `+`, `-`
+5. `..` (range, only in `for`)
+6. `<`, `<=`, `>`, `>=`
+7. `==`, `!=`
+8. `&&`
+9. `||`
+
+- Integer `/` truncates toward zero. Division or modulo by zero aborts the process with a diagnostic. Check the divisor first.
+- `+` on `str` concatenates.
+- `==` and `!=` work on `i64`, `f64`, `bool`, `str`, `Duration`.
+- No `+=`, `++`, ternary `?:`, or bitwise operators.
+
+`?` unwraps `!T`: on `Ok` it yields `T`; on `Err` it returns that `Error` from the enclosing function. The enclosing function must return `!U`.
+
+## 10. Errors
+
+`!T` is matchable:
+
+```
+match http.get(url) {
+    Ok(value: http.Response) => print(value.body),
+    Err(error: Error) => print(error.msg),
+}
+```
+
+- A `!T` may be stored in a binding: `let res: !http.Response = http.get(url)`.
+- A `!T` must be consumed by `?`, `match`, or `return`. Ignoring a `!T` is a type error.
+- `Ok(value)` and `Err(error)` construct `!T` when the expected type is known.
+- There is one built-in `Error` type. User enums may still use their own variant names; do not use `Ok`/`Err` as user variant names.
+
+Runtime failures that are not `!T` (out-of-bounds index, missing map key, division by zero, integer overflow) abort the process with a diagnostic on stderr and exit status 1.
+
+## 11. Memory
+
+- Allocation is implicit and arena-based. The programmer never names a region.
+- One arena lives for the process. Memory is released when the process exits.
+- `i64`, `f64`, `bool`, `Duration`, and `void` are copied.
+- `str`, lists, maps, structs, enums, and `Error` are references into the arena.
+- Values may be returned from functions; they remain valid until process exit.
+- There is no borrow checker and no manual free.
+
+## 12. Collections and methods
+
+Lists `[T]`:
+
+- literal: `[1, 2, 3]`, `[]` needs a type from context (`let xs: [i64] = []`)
+- `xs.len() -> i64`
+- `xs.push(x: T) -> void`
+- `xs[i] -> T` (aborts if `i` is out of bounds)
+- `xs.get(i: i64) -> !T`
+- `xs.slice(start: i64, end: i64) -> [T]` (end exclusive; aborts if out of range)
+- `xs.contains(x: T) -> bool` (`T` must be comparable)
+
+Maps `{K: V}`:
+
+- literal: `{"a": 1}`, `{}` needs a type from context
+- `m.len() -> i64`
+- `m[k] -> V` (aborts if `k` is missing)
+- `m.get_or(k: K, default: V) -> V`
+- `m.has(k: K) -> bool`
+- `m.keys() -> [K]` (insertion order)
+- `m.set(k: K, v: V) -> void`
+
+Strings:
+
+- `s.len() -> i64`
+- `s.lines() -> [str]` (splits on `\n`, drops a trailing empty line)
+- `s.split(sep: str) -> [str]`
+- `s.trim() -> str`
+- `s.contains(part: str) -> bool`
+- `s.starts_with(part: str) -> bool`
+- `s.ends_with(part: str) -> bool`
+- `s.replace(old: str, new: str) -> str`
+- `s.slice(start: i64, end: i64) -> str`
+- `s.lower() -> str`
+- `s.upper() -> str`
+- `s.to_i64() -> !i64` (same as `i64.parse(s)`)
+- `s.to_f64() -> !f64`
+
+`str(x)` converts `i64`, `f64`, `bool`, `Duration`, or `str` to `str`.
+
+## 13. Conversions
+
+- `i64.parse(s: str) -> !i64`
+- `f64.parse(s: str) -> !f64`
+- `i64.from_f64(x: f64) -> i64` (truncates toward zero)
+- `f64.from_i64(x: i64) -> f64`
+
+## 14. Built-in functions
+
+- `print(s: str) -> void` writes `s` and a newline to stdout.
+- `Error(msg: str) -> Error`
+- `Ok(value: T) -> !T` (needs expected type)
+- `Err(error: Error) -> !T` (needs expected type)
+- `str(x) -> str`
+- `i64.parse`, `f64.parse`, `i64.from_f64`, `f64.from_i64`
+
+## 15. Standard library
+
+Modules are always in scope. There is no `import` in v0. Programs are a single `.rodeo` file.
+
+### `fs`
+
+```
+fs.read(path: str) -> !str
+fs.write(path: str, contents: str) -> !void
+fs.append(path: str, contents: str) -> !void
+fs.exists(path: str) -> bool
+fs.remove(path: str) -> !void
+fs.mkdir(path: str) -> !void
+fs.walk(path: str) -> ![fs.Entry]
+```
+
+`fs.Entry`:
+
+```
+struct fs.Entry { path: str, is_file: bool, is_dir: bool, size: i64 }
+```
+
+`fs.walk` returns every file and directory under `path`, recursive, sorted by path. `path` itself is included.
+
+### `env`
+
+```
+env.args() -> [str]          // does NOT include the program name
+env.get(name: str) -> !str   // Error if unset
+env.get_or(name: str, default: str) -> str
+env.cwd() -> !str
+```
+
+### `proc`
+
+```
+proc.run(args: [str]) -> !proc.Output
+```
+
+- `args[0]` is the executable. Remaining items are arguments.
+- No shell is invoked. `"git status"` as a single string is not a command; pass `["git", "status"]`.
+- A nonzero exit is an `Error` whose `msg` includes the exit code and stderr.
+- Failure to spawn is an `Error`.
+
+`proc.Output`:
+
+```
+struct proc.Output { stdout: str, stderr: str, status: i64 }
+```
+
+On success, `status` is `0`.
+
+### `time`
+
+```
+time.sleep(d: Duration) -> void
+time.now_ms() -> i64          // Unix epoch milliseconds
+time.duration_ms(d: Duration) -> i64
+```
+
+### `json`
+
+```
+json.parse<T>(s: str) -> !T
+json.stringify<T>(value: T) -> str
+```
+
+- `T` may be a primitive, list, map with `str` keys, struct, or a combination.
+- Missing struct fields, extra JSON fields, and type mismatches are `Error`.
+- JSON `null` is an `Error` (no optional type).
+- Struct field names match JSON object keys exactly.
+
+### `http`
+
+```
+http.get(url: str) -> !http.Response
+http.get_timeout(url: str, timeout: Duration) -> !http.Response
+http.post(url: str, body: str) -> !http.Response
+http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
+```
+
+`http.Response`:
+
+```
+struct http.Response { status: i64, body: str, ok: bool }
+```
+
+- Default timeout is `30s`.
+- HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
+- Network failure and timeout are `Error`.
+- `http.post` sends `Content-Type: text/plain`.
+
+### `task`
+
+```
+task.spawn<T, U>(f: fn(T) -> U, arg: T) -> task.Handle<U>
+task.join<U>(h: task.Handle<U>) -> U
+task.map<T, U>(xs: [T], f: fn(T) -> U) -> [U]
+```
+
+- `f` is a named function, not a closure.
+- If `U` is `!V`, `task.join` returns `!V` and `task.map` returns `[!V]`.
+- `task.map` runs in parallel and preserves input order.
+- `task.Handle<U>` is opaque.
+
+## 16. Diagnostics
+
+`rodeo rope file.rodeo` prints human diagnostics.
+`rodeo rope --json file.rodeo` prints one JSON object:
+
+```
+{
+  "ok": false,
+  "diagnostics": [
+    {
+      "code": "E0301",
+      "severity": "error",
+      "span": { "file": "file.rodeo", "start_line": 1, "start_col": 10, "end_line": 1, "end_col": 13 },
+      "message": "expected i64, got str",
+      "expected": "i64",
+      "actual": "str",
+      "fix": "change the binding type to str, or convert with i64.parse(...)"
+    }
+  ]
+}
+```
+
+The compiler reports every diagnostic it can in one pass and never panics on bad input.
+
+## 17. CLI
+
+| Command | Alias | Action |
+| --- | --- | --- |
+| `rodeo ride file.rodeo [-- args...]` | `run` | compile if needed, then run |
+| `rodeo brand file.rodeo [-o path]` | `build` | compile to a native binary |
+| `rodeo wrangle file.rodeo` | `fmt` | format in place |
+| `rodeo rope file.rodeo [--json]` | `check` | type-check |
+| `rodeo corral` | `pkg` | package manager (stub in v0) |
+
+`ride` caches native binaries by content hash so a second run of an unchanged file starts immediately.
+
+## 18. Not in Rodeo
+
+Do not write: semicolons, `let mut`, `mut`, `fn(...) -> T { }` closures, `|x|`, `async`/`await`, `null`/`nil`/`None`, `Option`, `Result`, `?` as a ternary, `+=`, `++`, single-quoted strings, `import`, `package`, `while let`, `loop`, `1..=n`, tuple destructuring, `panic`, `try`/`catch`, `interface`, `class`, `pub`, `mut` parameters.
+
+## 19. Grammar (compact)
+
+```
+program     := { item }
+item        := struct_decl | enum_decl | fn_decl
+struct_decl := "struct" IDENT "{" { IDENT ":" type [","] } "}"
+enum_decl   := "enum" IDENT "{" { variant [","] } "}"
+variant     := IDENT [ "(" IDENT ":" type ")" ]
+fn_decl     := "fn" IDENT "(" [ params ] ")" "->" type block
+params      := param { "," param } [","]
+param       := IDENT ":" type
+type        := "!" type | "[" type "]" | "{" type ":" type "}" | IDENT [ "." IDENT ] [ "<" type { "," type } ">" ]
+block       := "{" { stmt } "}"
+stmt        := binding | assign | if_stmt | while_stmt | for_stmt | match_stmt
+             | "return" [ expr ] | "break" | "continue" | expr
+binding     := ("let" | "var") IDENT ":" type "=" expr
+assign      := lvalue "=" expr
+lvalue      := IDENT | lvalue "." IDENT | lvalue "[" expr "]"
+```
+
+Expressions are the operators in §9 plus literals, lists, maps, struct literals, calls, and grouping `( expr )`.

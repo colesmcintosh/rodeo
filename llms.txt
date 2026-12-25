@@ -1,0 +1,144 @@
+# Rodeo v0 — write correct programs from this file
+
+Rodeo is a statically typed, ahead-of-time compiled language for AI agents.
+Files end in `.rodeo`. Curly braces. No semicolons. EVERY binding, parameter, return type, loop variable, and match payload is explicitly typed.
+
+CLI: `rodeo ride file.rodeo` (alias `run`), `rodeo rope file.rodeo` (alias `check`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`).
+
+## Minimal program
+
+```
+fn main() -> !void {
+    print("hello")
+}
+```
+
+## Bindings and types
+
+```
+let n: i64 = 42
+var count: i64 = 0
+let name: str = "rodeo"
+let ok: bool = true
+let ratio: f64 = 0.5
+let xs: [i64] = [1, 2, 3]
+let m: {str: i64} = {"a": 1}
+let wait: Duration = 5s
+```
+
+`let` cannot be reassigned. `var` can. `let` lists/maps can still be mutated: `xs.push(4)`.
+Types: `i64` `f64` `bool` `str` `void` `Duration` `Error` `[T]` `{K: V}` `!T` (T or Error).
+No null, no Option, no tuples, no closures, no import.
+
+## Structs, enums, errors
+
+```
+struct Repo { name: str, stars: i64 }
+enum Status { Ready, Failed(msg: str) }
+
+let repo: Repo = Repo { name: "rodeo", stars: 1 }
+let s: Status = Failed(msg: "nope")
+let e: Error = Error("bad status")
+```
+
+`!T` is consumed with `?`, `match`, or `return`:
+
+```
+fn load(url: str) -> !str {
+    let res: http.Response = http.get(url)?
+    if !res.ok {
+        return Err(error: Error("status {res.status}"))
+    }
+    return Ok(value: res.body)
+}
+
+fn main() -> !void {
+    match load("https://example.com") {
+        Ok(value: str) => print(value),
+        Err(error: Error) => print(error.msg),
+    }
+}
+```
+
+Match arms for `!T` are always `Ok(value: T)` and `Err(error: Error)`.
+
+## Control flow
+
+```
+if count > 0 { print("some") } else { print("none") }
+
+while count < 3 {
+    count = count + 1
+}
+
+for repo: Repo in repos where repo.stars > 10 {
+    print("{repo.name}: {repo.stars}")
+}
+
+for i: i64 in 0..3 {
+    print(str(i))
+}
+
+match s {
+    Ready => print("ready"),
+    Failed(msg: str) => print(msg),
+}
+```
+
+`0..3` is 0,1,2. `where` filters a `for` loop. `break` / `continue` work.
+
+## Strings
+
+Interpolation: `"{repo.name}"`. Literal braces: `"\{"`. Also `s.lines()`, `s.split(sep)`, `s.trim()`, `s.len()`, `s.contains(part)`, `s.replace(old, new)`, `s.slice(start, end)`, `s.lower()`, `s.upper()`.
+Numbers: `i64.parse(s) -> !i64`, `f64.parse(s) -> !f64`, `str(n)`.
+
+## Collections
+
+`xs.push(x)` `xs.len()` `xs[i]` `xs.get(i)` `xs.slice(a, b)` `xs.contains(x)`
+`m.keys()` `m.get_or(k, default)` `m.has(k)` `m.set(k, v)` `m[k]` `m.len()`
+
+## Standard library
+
+```
+fs.read(path: str) -> !str
+fs.write(path: str, contents: str) -> !void
+fs.append(path: str, contents: str) -> !void
+fs.exists(path: str) -> bool
+fs.remove(path: str) -> !void
+fs.mkdir(path: str) -> !void
+fs.walk(path: str) -> ![fs.Entry]   // Entry: path, is_file, is_dir, size
+
+env.args() -> [str]                // does NOT include the program name
+env.get(name: str) -> !str
+env.get_or(name: str, default: str) -> str
+env.cwd() -> !str
+
+proc.run(args: [str]) -> !proc.Output
+// argument list, no shell. nonzero exit is Error.
+// Output: stdout, stderr, status
+
+time.sleep(d: Duration) -> void
+time.now_ms() -> i64
+time.duration_ms(d: Duration) -> i64
+// duration literals: 200ms, 5s, 2m, 1h
+
+json.parse<T>(s: str) -> !T
+json.stringify<T>(value: T) -> str
+// missing/extra/null fields are Error
+
+http.get(url: str) -> !http.Response
+http.get_timeout(url: str, timeout: Duration) -> !http.Response
+http.post(url: str, body: str) -> !http.Response
+http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
+// Response: status, body, ok. HTTP 404 is NOT an Error. Check res.ok.
+
+task.spawn(f, arg) -> task.Handle
+task.join(h)
+task.map(xs, f)   // parallel, preserves order; f is a named function
+```
+
+## Do not write
+
+Semicolons, `let mut`, closures, `async`, `null`/`None`/`Option`/`Result`, `+=`, single quotes, `import`, `panic`, `try`/`catch`, `fs.read_text`, `proc.shell`, `http.get_with_timeout`, `time.sleep_secs`, `len(xs)`, `map.get`.
+
+Full rules: `SPEC.md`. Short tour: `primer.md`.
