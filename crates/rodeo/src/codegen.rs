@@ -119,6 +119,27 @@ impl Gen {
                 let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
             }
             Stmt::Assign { target, value, .. } => {
+                if let (
+                    ExprKind::Ident(name),
+                    ExprKind::Binary {
+                        op: BinaryOp::Add,
+                        left,
+                        right,
+                    },
+                ) = (&target.kind, &value.kind)
+                {
+                    if matches!(&left.kind, ExprKind::Ident(n) if n == name) {
+                        let rhs = self.emit_expr(right);
+                        let _ = writeln!(
+                            self.out,
+                            "    {} = rd_str_append({}, {});",
+                            sanitize(name),
+                            sanitize(name),
+                            rhs
+                        );
+                        return;
+                    }
+                }
                 let v = self.emit_expr(value);
                 self.emit_assign(target, &v);
             }
@@ -278,6 +299,7 @@ impl Gen {
                     let _ = writeln!(self.out, "        (void){};", val);
                 }
                 ArmBody::Block(b) => self.emit_block(b),
+                ArmBody::Stmt(s) => self.emit_stmt(s),
             }
             self.out.push_str("    }\n");
         }

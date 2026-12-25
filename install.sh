@@ -16,5 +16,16 @@ need cc "a C compiler such as clang or gcc"
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cargo install --path "$ROOT/crates/rodeo" --locked --force
 
-echo "installed rodeo to $(command -v rodeo || echo "$HOME/.cargo/bin/rodeo")"
+BIN="$HOME/.cargo/bin/rodeo"
+if command -v rodeo >/dev/null 2>&1; then
+    BIN=$(command -v rodeo)
+fi
+echo "installed rodeo to $BIN"
+case ":$PATH:" in
+    *":$HOME/.cargo/bin:"*) ;;
+    *)
+        echo "rodeo is not on PATH in this shell."
+        echo "fix: export PATH=\"\$HOME/.cargo/bin:\$PATH\""
+        ;;
+esac
 echo "try: rodeo ride examples/hello.rodeo"
