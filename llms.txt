@@ -124,7 +124,7 @@ time.duration_ms(d: Duration) -> i64
 
 json.parse<T>(s: str) -> !T
 json.stringify<T>(value: T) -> str
-// missing/extra/null fields are Error
+// extra JSON fields are ignored; missing or null declared fields are Error
 
 http.get(url: str) -> !http.Response
 http.get_timeout(url: str, timeout: Duration) -> !http.Response

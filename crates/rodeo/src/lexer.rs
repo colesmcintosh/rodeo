@@ -396,12 +396,25 @@ impl Lexer {
         let start = self.mark();
         self.bump(); // opening quote
         let mut value = String::new();
+        let mut interp = 0i32;
         while !self.at_end() {
             let c = self.peek();
-            if c == '"' {
+            if c == '"' && interp == 0 {
                 self.bump();
                 self.push(TokenKind::Str(value), start);
                 return;
+            }
+            if c == '{' {
+                interp += 1;
+                value.push(c);
+                self.bump();
+                continue;
+            }
+            if c == '}' && interp > 0 {
+                interp -= 1;
+                value.push(c);
+                self.bump();
+                continue;
             }
             if c == '\n' {
                 self.error(
