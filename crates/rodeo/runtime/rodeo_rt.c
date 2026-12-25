@@ -1526,3 +1526,217 @@ static RdVal stringify_inner(RdVal v) {
 }
 
 RdVal rd_json_stringify(RdVal v) { return stringify_inner(v); }
+
+static void snap_u32(FILE *f, uint32_t v) {
+    unsigned char b[4] = {
+        (unsigned char)(v),
+        (unsigned char)(v >> 8),
+        (unsigned char)(v >> 16),
+        (unsigned char)(v >> 24),
+    };
+    fwrite(b, 1, 4, f);
+}
+
+static void snap_i64(FILE *f, int64_t v) {
+    uint64_t u = (uint64_t)v;
+    unsigned char b[8];
+    for (int i = 0; i < 8; i++) b[i] = (unsigned char)(u >> (8 * i));
+    fwrite(b, 1, 8, f);
+}
+
+static void snap_bytes(FILE *f, const char *p, int64_t n) {
+    snap_u32(f, (uint32_t)n);
+    if (n > 0) fwrite(p, 1, (size_t)n, f);
+}
+
+static void snap_cstr(FILE *f, const char *s) {
+    snap_bytes(f, s, (int64_t)strlen(s));
+}
+
+static void snap_val(FILE *f, RdVal v);
+
+static void snap_structish(FILE *f, RdVal v) {
+    snap_cstr(f, v.as.st->type_name ? v.as.st->type_name : "");
+    snap_u32(f, (uint32_t)v.as.st->len);
+    for (int64_t i = 0; i < v.as.st->len; i++) {
+        snap_cstr(f, v.as.st->names[i] ? v.as.st->names[i] : "");
+        snap_val(f, v.as.st->fields[i]);
+    }
+}
+
+static void snap_val(FILE *f, RdVal v) {
+    fputc((int)v.tag, f);
+    switch (v.tag) {
+        case RD_VOID:
+        case RD_NULL:
+            break;
+        case RD_I64:
+        case RD_DUR:
+            snap_i64(f, v.as.i);
+            break;
+        case RD_F64: {
+            union { double d; uint64_t u; } u;
+            u.d = v.as.f;
+            snap_i64(f, (int64_t)u.u);
+            break;
+        }
+        case RD_BOOL:
+            fputc(v.as.b ? 1 : 0, f);
+            break;
+        case RD_STR:
+            snap_bytes(f, v.as.s.ptr, v.as.s.len);
+            break;
+        case RD_LIST:
+            snap_u32(f, (uint32_t)v.as.list->len);
+            for (int64_t i = 0; i < v.as.list->len; i++) snap_val(f, v.as.list->data[i]);
+            break;
+        case RD_MAP:
+            snap_u32(f, (uint32_t)v.as.map->len);
+            for (int64_t i = 0; i < v.as.map->len; i++) {
+                RdMapEntry *e = &v.as.map->data[i];
+                fputc(e->key_is_str ? 1 : 0, f);
+                if (e->key_is_str) snap_bytes(f, e->key_s.ptr, e->key_s.len);
+                else snap_i64(f, e->key_i);
+                snap_val(f, e->value);
+            }
+            break;
+        case RD_STRUCT:
+        case RD_ENUM:
+            snap_structish(f, v);
+            break;
+        case RD_OK:
+            snap_val(f, v.as.st && v.as.st->len > 0 ? v.as.st->fields[0] : rd_void());
+            break;
+        case RD_ERR: {
+            RdVal err = v;
+            err.tag = RD_STRUCT;
+            snap_structish(f, err);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void rd_repl_write_snapshot(const char *path, int n, const char **names, RdVal *vals) {
+    FILE *f = fopen(path, "wb");
+    if (!f) rd_abort("cannot write REPL snapshot");
+    fwrite("RDSN", 1, 4, f);
+    snap_u32(f, (uint32_t)n);
+    for (int i = 0; i < n; i++) {
+        snap_cstr(f, names[i]);
+        snap_val(f, vals[i]);
+    }
+    fclose(f);
+}
+
+static void disp_escape(FILE *f, RdStr s) {
+    fputc('"', f);
+    for (int64_t i = 0; i < s.len; i++) {
+        unsigned char c = (unsigned char)s.ptr[i];
+        if (c == '"' || c == '\\') {
+            fputc('\\', f);
+            fputc((int)c, f);
+        } else if (c == '\n') {
+            fputs("\\n", f);
+        } else if (c == '\t') {
+            fputs("\\t", f);
+        } else if (c == '\r') {
+            fputs("\\r", f);
+        } else {
+            fputc((int)c, f);
+        }
+    }
+    fputc('"', f);
+}
+
+static void disp_val(FILE *f, RdVal v) {
+    switch (v.tag) {
+        case RD_I64:
+            fprintf(f, "%lld", (long long)v.as.i);
+            break;
+        case RD_F64:
+            fprintf(f, "%.15g", v.as.f);
+            break;
+        case RD_BOOL:
+            fputs(v.as.b ? "true" : "false", f);
+            break;
+        case RD_STR:
+            disp_escape(f, v.as.s);
+            break;
+        case RD_DUR:
+            fprintf(f, "%lldms", (long long)v.as.i);
+            break;
+        case RD_VOID:
+            fputs("void", f);
+            break;
+        case RD_LIST:
+            fputc('[', f);
+            for (int64_t i = 0; i < v.as.list->len; i++) {
+                if (i) fputs(", ", f);
+                disp_val(f, v.as.list->data[i]);
+            }
+            fputc(']', f);
+            break;
+        case RD_MAP:
+            fputc('{', f);
+            for (int64_t i = 0; i < v.as.map->len; i++) {
+                if (i) fputs(", ", f);
+                RdMapEntry *e = &v.as.map->data[i];
+                if (e->key_is_str) disp_escape(f, e->key_s);
+                else fprintf(f, "%lld", (long long)e->key_i);
+                fputs(": ", f);
+                disp_val(f, e->value);
+            }
+            fputc('}', f);
+            break;
+        case RD_STRUCT: {
+            const char *tn = v.as.st->type_name ? v.as.st->type_name : "struct";
+            fprintf(f, "%s { ", tn);
+            for (int64_t i = 0; i < v.as.st->len; i++) {
+                if (i) fputs(", ", f);
+                fprintf(f, "%s: ", v.as.st->names[i]);
+                disp_val(f, v.as.st->fields[i]);
+            }
+            fputs(" }", f);
+            break;
+        }
+        case RD_ENUM: {
+            const char *tn = v.as.st->type_name ? v.as.st->type_name : "enum";
+            fputs(tn, f);
+            if (v.as.st->len > 0) {
+                fputc('(', f);
+                for (int64_t i = 0; i < v.as.st->len; i++) {
+                    if (i) fputs(", ", f);
+                    fprintf(f, "%s: ", v.as.st->names[i]);
+                    disp_val(f, v.as.st->fields[i]);
+                }
+                fputc(')', f);
+            }
+            break;
+        }
+        case RD_OK:
+            fputs("Ok(value: ", f);
+            disp_val(f, v.as.st && v.as.st->len > 0 ? v.as.st->fields[0] : rd_void());
+            fputc(')', f);
+            break;
+        case RD_ERR: {
+            RdVal err = v;
+            err.tag = RD_STRUCT;
+            fputs("Err(error: ", f);
+            disp_val(f, err);
+            fputc(')', f);
+            break;
+        }
+        default:
+            fputs("null", f);
+            break;
+    }
+}
+
+void rd_repl_write_display(const char *path, RdVal v) {
+    FILE *f = fopen(path, "wb");
+    if (!f) rd_abort("cannot write REPL result");
+    disp_val(f, v);
+    fclose(f);
+}

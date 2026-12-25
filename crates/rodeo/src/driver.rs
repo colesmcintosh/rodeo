@@ -43,6 +43,26 @@ pub fn compile_source(
     Ok(CompileOk { binary })
 }
 
+/// Compile already-checked source and generated C, hashing `source` plus `extra`.
+pub fn compile_c(
+    path: &Path,
+    source: &str,
+    c_src: &str,
+    extra: &str,
+) -> Result<CompileOk, Vec<Diagnostic>> {
+    let file = path.display().to_string();
+    let cache = cache_dir();
+    fs::create_dir_all(&cache).map_err(|err| io_diag(path, err))?;
+    let hash = hash_source(&format!("{source}\n{extra}"));
+    let work = cache.join(&hash);
+    let cached = work.join("a.out");
+    if cached.is_file() {
+        return Ok(CompileOk { binary: cached });
+    }
+    let binary = compile_cached(path, &file, &cache, &hash, c_src, None)?;
+    Ok(CompileOk { binary })
+}
+
 fn compile_cached(
     path: &Path,
     file: &str,
@@ -190,6 +210,46 @@ fn unique_suffix() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{}-{}-{}", std::process::id(), nanos, n)
+}
+
+pub struct RunOutput {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub fn run_binary_capture(binary: &Path, args: &[String]) -> RunOutput {
+    match Command::new(binary).args(args).output() {
+        Ok(output) => {
+            let mut code = output.status.code().unwrap_or(1);
+            let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                if output.status.code().is_none() {
+                    if let Some(sig) = output.status.signal() {
+                        if sig == 11 {
+                            stderr.push_str("error: runtime crash (segmentation fault)\n");
+                        } else {
+                            stderr.push_str(&format!("error: runtime crash (signal {sig})\n"));
+                        }
+                        stderr.push_str("fix: check indexes, recursion depth, and division\n");
+                        code = 1;
+                    }
+                }
+            }
+            RunOutput {
+                code,
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr,
+            }
+        }
+        Err(err) => RunOutput {
+            code: 1,
+            stdout: String::new(),
+            stderr: format!("error: cannot run compiled REPL binary: {err}\n"),
+        },
+    }
 }
 
 pub fn run_binary(binary: &Path, args: &[String]) -> i32 {
