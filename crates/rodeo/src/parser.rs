@@ -8,6 +8,34 @@ pub struct ParseOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+pub struct ExprParseOutput {
+    pub expr: Option<Expr>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn parse_expression(file: &str, tokens: Vec<Token>) -> ExprParseOutput {
+    let mut parser = Parser {
+        file: file.to_string(),
+        tokens,
+        index: 0,
+        diagnostics: Vec::new(),
+        allow_struct_lit: true,
+    };
+    let expr = parser.parse_expr();
+    if expr.is_some() && !parser.at_eof() && !matches!(parser.peek_kind(), TokenKind::Newline) {
+        parser.error(
+            parser.peek_span(),
+            "E0163",
+            "expected the end of the interpolation expression",
+            "use a single expression inside `{...}`",
+        );
+    }
+    ExprParseOutput {
+        expr,
+        diagnostics: parser.diagnostics,
+    }
+}
+
 pub fn parse(file: &str, tokens: Vec<Token>) -> ParseOutput {
     Parser {
         file: file.to_string(),

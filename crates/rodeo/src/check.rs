@@ -1229,29 +1229,31 @@ impl Checker {
     }
 
     fn check_interp_expr(&mut self, expr: &str, span: Span) {
-        let parts: Vec<&str> = expr.split('.').collect();
-        if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
+        let lexed = crate::lexer::lex(&self.file, expr);
+        if !lexed.diagnostics.is_empty() {
             self.error(
                 span,
                 "E0255",
                 format!("invalid interpolation `{{{expr}}}`"),
-                "use `{name}` or `{name.field}`",
+                "use `{name}`, `{name.field}`, `{xs[0]}`, `{s.trim()}`, or `{f(x)}`",
             );
             return;
         }
-        let Some(binding) = self.lookup(parts[0]) else {
+        let parsed = crate::parser::parse_expression(&self.file, lexed.tokens);
+        if !parsed.diagnostics.is_empty() {
+            self.diagnostics.extend(parsed.diagnostics);
+            return;
+        }
+        let Some(parsed_expr) = parsed.expr else {
             self.error(
                 span,
-                "E0221",
-                format!("unknown name `{}` in interpolation", parts[0]),
-                "declare the name before interpolating it",
+                "E0255",
+                format!("invalid interpolation `{{{expr}}}`"),
+                "use `{name}`, `{name.field}`, `{xs[0]}`, `{s.trim()}`, or `{f(x)}`",
             );
             return;
         };
-        let mut ty = binding.ty.clone();
-        for field in &parts[1..] {
-            ty = self.field_ty(&ty, field, span);
-        }
+        let ty = self.check_expr(&parsed_expr, None);
         if !matches!(
             ty,
             Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Duration | Ty::Unknown

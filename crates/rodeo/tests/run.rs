@@ -260,6 +260,24 @@ fn ride_error_struct_literal() {
 }
 
 #[test]
+fn ride_interpolation_call_index_method() {
+    let path = write_src(
+        "interp.rodeo",
+        "fn double(n: i64) -> i64 {\n    return n + n\n}\nfn main() -> !void {\n    let xs: [i64] = [7]\n    let s: str = \"  hi  \"\n    print(\"{xs[0]}\")\n    print(\"[{s.trim()}]\")\n    print(\"{double(3)}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n[hi]\n6\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

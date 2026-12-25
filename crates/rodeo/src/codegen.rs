@@ -591,12 +591,14 @@ impl Gen {
     }
 
     fn emit_interp(&mut self, expr: &str) -> String {
-        let parts: Vec<&str> = expr.split('.').collect();
-        let mut cur = sanitize(parts[0]);
-        for field in parts.iter().skip(1) {
-            cur = format!("rd_struct_get({cur}, \"{}\")", escape_c(field));
+        let lexed = crate::lexer::lex("interp", expr);
+        let parsed = crate::parser::parse_expression("interp", lexed.tokens);
+        if let Some(parsed_expr) = parsed.expr {
+            let v = self.emit_expr(&parsed_expr);
+            format!("rd_str_of({v})")
+        } else {
+            "rd_str_lit(\"\", 0)".into()
         }
-        format!("rd_str_of({cur})")
     }
 
     fn type_desc(&self, ty: &Type) -> String {
