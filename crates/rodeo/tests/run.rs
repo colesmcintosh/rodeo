@@ -491,6 +491,24 @@ fn ride_string_append_1e6() {
 }
 
 #[test]
+fn ride_slice_survives_later_string_growth() {
+    let path = write_src(
+        "slice_grow.rodeo",
+        "fn main() -> !void {\n    var s: str = \"abcd\"\n    let head: str = s.slice(0, 2)\n    for i: i64 in 0..200 {\n        s = s + \"xyz\"\n    }\n    print(head)\n    print(str(s.len()))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ab\n604\n");
+}
+
+#[test]
 fn ride_task_map_preserves_order_under_stress() {
     let path = write_src(
         "taskorder.rodeo",

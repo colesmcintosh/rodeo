@@ -148,7 +148,7 @@ match status {
 - Interpolation: `{expr}` inside a string. `expr` is an identifier, field access, index, or a call. The value is converted with the same rules as `str(...)`.
 - Literal braces: `\{` and `\}`. `"{{"` is not an escape; write `"\{{"`.
 - `s.len()` is the length in bytes.
-- `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows the string buffer in place when it is the most recent allocation.
+- `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows a dedicated string buffer with capacity doubling. A slice of a string that later grows is copied, so the slice stays valid.
 - Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets.
 
 ## 9. Operators

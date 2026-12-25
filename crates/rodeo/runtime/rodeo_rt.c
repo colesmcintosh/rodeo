@@ -158,6 +158,11 @@ static int arena_grow_last(void *p, size_t old_n, size_t new_n) {
     return 1;
 }
 
+#define RD_STR_MALLOC (1LL << 62)
+
+static int64_t str_cap(RdStr s) { return s.cap & ~RD_STR_MALLOC; }
+static int str_is_malloc(RdStr s) { return (s.cap & RD_STR_MALLOC) != 0; }
+
 static RdVal str_view(const char *p, int64_t len) {
     RdVal v;
     v.tag = RD_STR;
@@ -169,7 +174,7 @@ static RdVal str_view(const char *p, int64_t len) {
 
 static const char *rd_cstr(RdStr s) {
     if (s.len == 0) return "";
-    if (s.cap > s.len && s.ptr[s.len] == 0) return s.ptr;
+    if (str_cap(s) > s.len && s.ptr[s.len] == 0) return s.ptr;
     char *p = (char *)rd_alloc((size_t)s.len + 1);
     memcpy(p, s.ptr, (size_t)s.len);
     p[s.len] = 0;
@@ -295,24 +300,44 @@ RdVal rd_str_append(RdVal a, RdVal b) {
         ysrc = ytmp;
     }
     char *p = (char *)x.ptr;
-    int64_t cap = x.cap;
+    int64_t cap = str_cap(x);
+    int owned = str_is_malloc(x);
     if (!p || cap < need) {
         int64_t grown = cap > 0 ? cap * 2 : 16;
         while (grown < need) grown *= 2;
-        size_t old_n = cap > 0 ? (size_t)((cap + 7) & ~7) : 0;
-        if (p && cap > 0 && arena_grow_last(p, old_n, (size_t)grown)) {
-            cap = grown;
+        if (owned && p) {
+            char *nbuf = (char *)realloc(p, (size_t)grown);
+            if (!nbuf) rd_abort("out of memory");
+            p = nbuf;
         } else {
-            char *nbuf = (char *)rd_alloc_unlocked((size_t)grown);
+            char *nbuf = (char *)malloc((size_t)grown);
+            if (!nbuf) rd_abort("out of memory");
             if (x.len > 0) memcpy(nbuf, x.ptr, (size_t)x.len);
             p = nbuf;
-            cap = grown;
         }
+        cap = grown;
+        owned = 1;
     }
     if (y.len > 0) memcpy(p + x.len, ysrc, (size_t)y.len);
     p[x.len + y.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len; v.as.s.cap = cap;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len;
+    v.as.s.cap = owned ? (cap | RD_STR_MALLOC) : cap;
     return v;
+}
+
+RdVal rd_str_append_bytes(RdVal a, const char *bytes, int64_t len) {
+    RdVal piece;
+    piece.tag = RD_STR;
+    piece.as.s.ptr = bytes;
+    piece.as.s.len = len;
+    piece.as.s.cap = 0;
+    return rd_str_append(a, piece);
+}
+
+RdVal rd_str_append_i64(RdVal a, int64_t n) {
+    char buf[32];
+    int len = snprintf(buf, sizeof buf, "%lld", (long long)n);
+    return rd_str_append_bytes(a, buf, len);
 }
 
 static void need_num(RdVal a, RdVal b) {
@@ -602,7 +627,7 @@ RdVal rd_str_join(RdVal list, RdVal sep) {
     RdVal out = rd_str_lit("", 0);
     for (int64_t i = 0; i < list.as.list->len; i++) {
         if (list.as.list->data[i].tag != RD_STR) rd_abort("join needs [str]");
-        if (i) out = rd_concat(out, rd_str_lit(s.ptr, s.len));
+        if (i) out = rd_str_append(out, rd_str_lit(s.ptr, s.len));
         out = rd_concat(out, list.as.list->data[i]);
     }
     return out;
@@ -910,8 +935,8 @@ RdVal rd_str_replace(RdVal s, RdVal oldv, RdVal newv) {
     RdVal parts = rd_str_split(s, oldv);
     RdVal out = rd_str_lit("", 0);
     for (int64_t i = 0; i < parts.as.list->len; i++) {
-        if (i) out = rd_concat(out, newv);
-        out = rd_concat(out, rd_list_get(parts, rd_i64(i)));
+        if (i) out = rd_str_append(out, newv);
+        out = rd_str_append(out, rd_list_get(parts, rd_i64(i)));
     }
     return out;
 }
@@ -919,6 +944,7 @@ RdVal rd_str_slice(RdVal s, RdVal start, RdVal end) {
     RdStr a = rd_as_str(s);
     int64_t i = rd_as_i64(start), j = rd_as_i64(end);
     if (i < 0 || j < i || j > a.len) rd_abort("string slice out of bounds");
+    if (str_is_malloc(a)) return rd_str_lit(a.ptr + i, j - i);
     return str_view(a.ptr + i, j - i);
 }
 RdVal rd_str_lower(RdVal s) {
