@@ -134,6 +134,7 @@ pub struct MatchArm {
 pub enum ArmBody {
     Expr(Expr),
     Block(Block),
+    Stmt(Box<Stmt>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
