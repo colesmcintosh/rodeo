@@ -1,0 +1,79 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn rodeo() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rodeo"))
+}
+
+fn saddle(script: &str) -> (i32, String, String) {
+    let mut child = rodeo()
+        .arg("saddle")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.code().unwrap_or(1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn definitions_then_use() {
+    let (code, stdout, stderr) = saddle(
+        "fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\nlet n: i64 = add(20, 22)\nn\n:quit\n",
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("=> 42 : i64"), "stdout: {stdout}");
+}
+
+#[test]
+fn errors_then_recovery() {
+    let (code, stdout, stderr) = saddle("let n: i64 = true\nlet n: i64 = 7\nn\n:quit\n");
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    let combined = format!("{stdout}{stderr}");
+    assert!(combined.contains("fix:"), "combined: {combined}");
+    assert!(stdout.contains("=> 7 : i64"), "stdout: {stdout}");
+}
+
+#[test]
+fn earlier_print_does_not_run_again() {
+    let (code, stdout, stderr) = saddle("print(\"once\")\nlet n: i64 = 1\nn + 1\n:quit\n");
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert_eq!(stdout.matches("once").count(), 1, "stdout: {stdout}");
+    assert!(stdout.contains("=> 2 : i64"), "stdout: {stdout}");
+}
+
+#[test]
+fn repl_alias_works() {
+    let mut child = rodeo()
+        .arg("repl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"40 + 2\n:quit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("=> 42 : i64"), "stdout: {stdout}");
+}

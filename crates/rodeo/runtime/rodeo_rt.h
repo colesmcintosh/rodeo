@@ -184,6 +184,9 @@ RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
 RdVal rd_json_parse(RdVal s, const char *desc);
 RdVal rd_json_stringify(RdVal v);
 
+void rd_repl_write_snapshot(const char *path, int n, const char **names, RdVal *vals);
+void rd_repl_write_display(const char *path, RdVal v);
+
 RdVal rd_task_spawn(RdFn1 fn, RdVal arg);
 RdVal rd_task_join(RdVal handle);
 RdVal rd_task_map(RdVal list, RdFn1 fn);

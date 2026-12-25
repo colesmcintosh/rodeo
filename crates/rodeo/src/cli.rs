@@ -1,8 +1,8 @@
 //! Command-line interface for the Rodeo toolchain.
 //!
 //! Personality lives in the command names (`ride`, `brand`, `wrangle`, `rope`,
-//! `corral`). Each command also answers to a plain alias (`run`, `build`, `fmt`,
-//! `check`, `pkg`).
+//! `corral`, `saddle`). Each command also answers to a plain alias (`run`, `build`,
+//! `fmt`, `check`, `pkg`, `repl`).
 
 use std::env;
 use std::ffi::OsString;
@@ -27,6 +27,7 @@ pub enum Command {
     Wrangle,
     Rope,
     Corral,
+    Saddle,
     Help,
     Version,
 }
@@ -39,6 +40,7 @@ impl Command {
             Command::Wrangle => "wrangle",
             Command::Rope => "rope",
             Command::Corral => "corral",
+            Command::Saddle => "saddle",
             Command::Help => "help",
             Command::Version => "version",
         }
@@ -51,6 +53,7 @@ impl Command {
             Command::Wrangle => Some("fmt"),
             Command::Rope => Some("check"),
             Command::Corral => Some("pkg"),
+            Command::Saddle => Some("repl"),
             Command::Help | Command::Version => None,
         }
     }
@@ -62,6 +65,7 @@ impl Command {
             Command::Wrangle => "format a .rodeo file",
             Command::Rope => "type-check a .rodeo file",
             Command::Corral => "package manager (stub in v0)",
+            Command::Saddle => "start an interactive session",
             Command::Help => "show this help",
             Command::Version => "print the compiler version",
         }
@@ -76,6 +80,7 @@ pub fn parse_command(name: &str) -> Option<Command> {
         "wrangle" | "fmt" => Some(Command::Wrangle),
         "rope" | "check" => Some(Command::Rope),
         "corral" | "pkg" => Some(Command::Corral),
+        "saddle" | "repl" => Some(Command::Saddle),
         "help" | "-h" | "--help" => Some(Command::Help),
         "version" | "-V" | "--version" => Some(Command::Version),
         _ => None,
@@ -98,7 +103,7 @@ where
 
     let Some(command) = parse_command(&first) else {
         return Err(format!(
-            "unknown command `{first}`\nfix: run `rodeo help` and use ride, brand, wrangle, rope, or corral (or the aliases run, build, fmt, check, pkg)"
+            "unknown command `{first}`\nfix: run `rodeo help` and use ride, brand, wrangle, rope, saddle, or corral (or the aliases run, build, fmt, check, repl, pkg)"
         ));
     };
 
@@ -121,6 +126,7 @@ pub fn help_text() -> String {
         Command::Wrangle,
         Command::Rope,
         Command::Corral,
+        Command::Saddle,
         Command::Help,
         Command::Version,
     ] {
@@ -170,7 +176,17 @@ fn dispatch(invocation: Invocation) -> ExitCode {
         Command::Brand => cmd_brand(&invocation.args),
         Command::Wrangle => cmd_wrangle(&invocation.args),
         Command::Rope => cmd_rope(&invocation.args),
+        Command::Saddle => cmd_saddle(&invocation.args),
     }
+}
+
+fn cmd_saddle(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("rodeo saddle (repl) — start an interactive session");
+        println!("usage: rodeo saddle");
+        return ExitCode::SUCCESS;
+    }
+    ExitCode::from(crate::repl::run_stdio() as u8)
 }
 
 fn cmd_corral(args: &[String]) -> ExitCode {
@@ -377,6 +393,8 @@ mod tests {
         assert_eq!(parse_command("check"), Some(Command::Rope));
         assert_eq!(parse_command("corral"), Some(Command::Corral));
         assert_eq!(parse_command("pkg"), Some(Command::Corral));
+        assert_eq!(parse_command("saddle"), Some(Command::Saddle));
+        assert_eq!(parse_command("repl"), Some(Command::Saddle));
     }
 
     #[test]
@@ -398,6 +416,7 @@ mod tests {
         let text = help_text();
         for token in [
             "ride", "run", "brand", "build", "wrangle", "fmt", "rope", "check", "corral", "pkg",
+            "saddle", "repl",
         ] {
             assert!(text.contains(token), "help missing {token}");
         }

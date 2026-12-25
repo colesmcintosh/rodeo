@@ -256,6 +256,363 @@ impl Session {
             }
         }
     }
+
+    fn binding_snapshot_names(&self, extra_let: Option<&str>) -> Vec<String> {
+        let mut names: Vec<String> = self.bindings.iter().map(|b| b.name.clone()).collect();
+        if let Some(name) = extra_let {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+        names
+    }
+}
+
+/// Outcome of evaluating one REPL input.
+#[derive(Debug, Clone)]
+pub struct EvalResult {
+    pub ok: bool,
+    pub value: Option<String>,
+    pub ty: Option<String>,
+    pub stdout: String,
+    pub stderr: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Session {
+    /// Type-check and, when needed, compile and run `source` in this session.
+    pub fn eval_input(&mut self, source: &str) -> EvalResult {
+        let typed = self.check_input(source);
+        if typed.kind == InputKind::Empty {
+            return EvalResult {
+                ok: true,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                diagnostics: Vec::new(),
+            };
+        }
+        if !typed.diagnostics.is_empty() {
+            return EvalResult {
+                ok: false,
+                value: None,
+                ty: typed.expr_ty.as_ref().map(type_label),
+                stdout: String::new(),
+                stderr: String::new(),
+                diagnostics: typed.diagnostics,
+            };
+        }
+        if typed.kind == InputKind::Item {
+            self.accept(&typed);
+            return EvalResult {
+                ok: true,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                diagnostics: Vec::new(),
+            };
+        }
+
+        let lexed = lexer::lex(REPL_FILE, source);
+        let parsed = parser::parse_repl(REPL_FILE, lexed.tokens);
+        let ReplInput::Stmt(stmt) = parsed.input else {
+            return EvalResult {
+                ok: false,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                diagnostics: parsed.diagnostics,
+            };
+        };
+
+        let mut extra = Vec::new();
+        let mut result_name = None;
+        if typed.kind == InputKind::Expr {
+            if let (Stmt::Expr { expr, span }, Some(ty)) = (&stmt, typed.expr_ty.clone()) {
+                if ty != Ty::Void {
+                    extra.push(Stmt::Let {
+                        mutable: false,
+                        name: "__repl_value".into(),
+                        ty: ty_ast(&ty),
+                        value: expr.clone(),
+                        span: *span,
+                    });
+                    result_name = Some("__repl_value".to_string());
+                } else {
+                    extra.push(stmt.clone());
+                }
+            } else {
+                extra.push(stmt.clone());
+            }
+        } else {
+            extra.push(stmt.clone());
+        }
+
+        let new_let = match &stmt {
+            Stmt::Let { name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        let snap_names = self.binding_snapshot_names(new_let);
+        match self.run_extra(&extra, &snap_names, result_name.as_deref()) {
+            Ok(run) => {
+                if !run.ok {
+                    return EvalResult {
+                        ok: false,
+                        value: None,
+                        ty: typed.expr_ty.as_ref().map(type_label),
+                        stdout: run.stdout,
+                        stderr: run.stderr,
+                        diagnostics: Vec::new(),
+                    };
+                }
+                self.accept(&typed);
+                if let Ok(bytes) = std::fs::read(&run.snap_path) {
+                    if let Ok(vals) = crate::snap::read_snapshot(&bytes) {
+                        let mut lits = Vec::new();
+                        for (name, val) in vals {
+                            if name == "__repl_value" {
+                                continue;
+                            }
+                            if let Some(b) = self.bindings.iter().find(|b| b.name == name) {
+                                match crate::snap::literal_of(&val, &b.ty, &self.items) {
+                                    Ok(lit) => lits.push((name, lit)),
+                                    Err(msg) => {
+                                        return EvalResult {
+                                            ok: false,
+                                            value: None,
+                                            ty: None,
+                                            stdout: run.stdout,
+                                            stderr: run.stderr,
+                                            diagnostics: vec![Diagnostic::error(
+                                                "E0503",
+                                                REPL_FILE,
+                                                Span::dummy(),
+                                                msg,
+                                                "avoid binding task.Handle values across REPL inputs",
+                                            )],
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                        self.update_literals(&lits);
+                    }
+                }
+                EvalResult {
+                    ok: true,
+                    value: run.value,
+                    ty: typed.expr_ty.as_ref().map(type_label),
+                    stdout: run.stdout,
+                    stderr: run.stderr,
+                    diagnostics: Vec::new(),
+                }
+            }
+            Err(diagnostics) => EvalResult {
+                ok: false,
+                value: None,
+                ty: typed.expr_ty.as_ref().map(type_label),
+                stdout: String::new(),
+                stderr: String::new(),
+                diagnostics,
+            },
+        }
+    }
+
+    fn run_extra(
+        &self,
+        extra: &[Stmt],
+        snap_names: &[String],
+        result_name: Option<&str>,
+    ) -> Result<RunBits, Vec<Diagnostic>> {
+        let program = self.eval_program(extra);
+        let source = crate::fmt::format_program(&program);
+        let (diagnostics, checked) = crate::check::compile_check_with(REPL_FILE, &source, true);
+        if !diagnostics.is_empty() {
+            return Err(diagnostics);
+        }
+        let dir = session_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let snap_path = dir.join("snap.bin");
+        let result_path = dir.join("result.txt");
+        let _ = std::fs::remove_file(&snap_path);
+        let _ = std::fs::remove_file(&result_path);
+        let epilogue = snapshot_epilogue(&snap_path, &result_path, snap_names, result_name);
+        let c_src = crate::codegen::emit_c_with_epilogue(&checked, Some(&epilogue));
+        let compiled =
+            crate::driver::compile_c(std::path::Path::new(REPL_FILE), &source, &c_src, &epilogue)?;
+        let output = crate::driver::run_binary_capture(&compiled.binary, &[]);
+        if output.code != 0 {
+            return Ok(RunBits {
+                ok: false,
+                value: None,
+                stdout: output.stdout,
+                stderr: output.stderr,
+                snap_path,
+            });
+        }
+        let value = if result_name.is_some() {
+            std::fs::read_to_string(&result_path).ok()
+        } else {
+            None
+        };
+        Ok(RunBits {
+            ok: true,
+            value,
+            stdout: output.stdout,
+            stderr: output.stderr,
+            snap_path,
+        })
+    }
+}
+
+struct RunBits {
+    ok: bool,
+    value: Option<String>,
+    stdout: String,
+    stderr: String,
+    snap_path: std::path::PathBuf,
+}
+
+fn session_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("rodeo-saddle-{}", std::process::id()))
+}
+
+fn snapshot_epilogue(
+    snap_path: &std::path::Path,
+    result_path: &std::path::Path,
+    names: &[String],
+    result_name: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    if names.is_empty() {
+        out.push_str(&format!(
+            "    rd_repl_write_snapshot(\"{}\", 0, NULL, NULL);\n",
+            escape_c_path(snap_path)
+        ));
+    } else {
+        let c_names = names
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let c_vals = names.join(", ");
+        out.push_str(&format!(
+            "    {{\n        const char *__repl_names[] = {{{c_names}}};\n        RdVal __repl_vals[] = {{{c_vals}}};\n        rd_repl_write_snapshot(\"{}\", {}, __repl_names, __repl_vals);\n    }}\n",
+            escape_c_path(snap_path),
+            names.len()
+        ));
+    }
+    if let Some(name) = result_name {
+        out.push_str(&format!(
+            "    rd_repl_write_display(\"{}\", {name});\n",
+            escape_c_path(result_path)
+        ));
+    }
+    out
+}
+
+fn escape_c_path(path: &std::path::Path) -> String {
+    path.display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
+fn ty_ast(ty: &Ty) -> Type {
+    let kind = match ty {
+        Ty::I64 => TypeKind::Named {
+            name: "i64".into(),
+            args: Vec::new(),
+        },
+        Ty::F64 => TypeKind::Named {
+            name: "f64".into(),
+            args: Vec::new(),
+        },
+        Ty::Bool => TypeKind::Named {
+            name: "bool".into(),
+            args: Vec::new(),
+        },
+        Ty::Str => TypeKind::Named {
+            name: "str".into(),
+            args: Vec::new(),
+        },
+        Ty::Void => TypeKind::Named {
+            name: "void".into(),
+            args: Vec::new(),
+        },
+        Ty::Duration => TypeKind::Named {
+            name: "Duration".into(),
+            args: Vec::new(),
+        },
+        Ty::Error => TypeKind::Named {
+            name: "Error".into(),
+            args: Vec::new(),
+        },
+        Ty::List(inner) => TypeKind::List(Box::new(ty_ast(inner))),
+        Ty::Map(k, v) => TypeKind::Map {
+            key: Box::new(ty_ast(k)),
+            value: Box::new(ty_ast(v)),
+        },
+        Ty::Result(inner) => TypeKind::Result(Box::new(ty_ast(inner))),
+        Ty::Struct(n) | Ty::Enum(n) => TypeKind::Named {
+            name: n.clone(),
+            args: Vec::new(),
+        },
+        Ty::Handle(inner) => TypeKind::Named {
+            name: "task.Handle".into(),
+            args: vec![ty_ast(inner)],
+        },
+        Ty::Fn { .. } | Ty::Unknown => TypeKind::Named {
+            name: "i64".into(),
+            args: Vec::new(),
+        },
+    };
+    Type {
+        kind,
+        span: Span::dummy(),
+    }
+}
+
+/// Run the REPL on stdin/stdout. Used by `rodeo saddle`.
+pub fn run_stdio() -> i32 {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    let mut session = Session::new();
+    let mut pending = String::new();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if !pending.is_empty() {
+            pending.push('\n');
+        }
+        pending.push_str(&line);
+        if parser::repl_needs_more(&pending) {
+            continue;
+        }
+        let input = std::mem::take(&mut pending);
+        if input.trim() == ":quit" {
+            break;
+        }
+        let result = session.eval_input(&input);
+        if !result.stdout.is_empty() {
+            let _ = write!(stdout, "{}", result.stdout);
+        }
+        if !result.diagnostics.is_empty() {
+            eprint!("{}", crate::diag::render_human(&result.diagnostics));
+        } else if !result.stderr.is_empty() {
+            eprint!("{}", result.stderr);
+        }
+        if let (Some(value), Some(ty)) = (result.value, result.ty) {
+            let _ = writeln!(stdout, "=> {value} : {ty}");
+        }
+        let _ = stdout.flush();
+    }
+    0
 }
 
 fn session_main(stmts: Vec<Stmt>) -> Item {

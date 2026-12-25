@@ -24,7 +24,7 @@ fn version_succeeds() {
 #[test]
 fn aliases_are_accepted() {
     for cmd in [
-        "ride", "run", "brand", "build", "wrangle", "fmt", "rope", "check",
+        "ride", "run", "brand", "build", "wrangle", "fmt", "rope", "check", "saddle", "repl",
     ] {
         let output = rodeo().args([cmd, "--help"]).output().unwrap();
         assert!(
