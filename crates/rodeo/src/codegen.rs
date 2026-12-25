@@ -26,6 +26,8 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         current_native_abi: false,
         locals: HashMap::new(),
         unbox: epilogue.is_none(),
+        stream_lets: HashMap::new(),
+        stream_only: HashMap::new(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -91,6 +93,15 @@ struct Gen {
     /// REPL snapshots read locals by their Rodeo names as `RdVal`. Keep boxed
     /// locals when an epilogue is present so those names stay valid.
     unbox: bool,
+    stream_lets: HashMap<String, StreamSrc>,
+    stream_only: HashMap<String, bool>,
+}
+
+#[derive(Clone)]
+struct StreamSrc {
+    text: Expr,
+    sep: Option<Expr>,
+    lines: bool,
 }
 
 #[derive(Clone)]
@@ -216,6 +227,8 @@ impl Gen {
         self.current_native_abi = false;
         self.natives.clear();
         self.locals.clear();
+        self.stream_lets.clear();
+        self.stream_only = stream_only_lets(&f.body);
         for p in &f.params {
             self.locals.insert(p.name.clone(), p.ty.clone());
         }
@@ -276,6 +289,8 @@ impl Gen {
         self.current_native_abi = true;
         self.natives.clear();
         self.locals.clear();
+        self.stream_lets.clear();
+        self.stream_only = stream_only_lets(&f.body);
         for p in &f.params {
             self.locals.insert(p.name.clone(), p.ty.clone());
         }
@@ -382,6 +397,13 @@ impl Gen {
                             native_c_type(native)
                         );
                         self.natives.insert(name.clone(), native);
+                        self.locals.insert(name.clone(), ty.clone());
+                        return;
+                    }
+                }
+                if self.stream_only.get(name).copied().unwrap_or(false) {
+                    if let Some(src) = stream_src(value) {
+                        self.stream_lets.insert(name.clone(), src);
                         self.locals.insert(name.clone(), ty.clone());
                         return;
                     }
@@ -582,6 +604,10 @@ impl Gen {
                 self.out.push_str("    }\n");
             }
             ForIter::Expr(expr) => {
+                if let Some(src) = self.stream_for(expr) {
+                    self.emit_stream_for(name, ty, &src, filter, body);
+                    return;
+                }
                 let list_expr = self.emit_expr(expr);
                 let list = self.fresh("list");
                 let _ = writeln!(self.out, "    RdVal {list} = {list_expr};");
@@ -597,6 +623,14 @@ impl Gen {
                         native_name(name)
                     );
                     self.natives.insert(name.to_string(), Native::I64);
+                } else if is_str_list(ty) {
+                    let _ = writeln!(
+                        self.out,
+                        "        RdVal {}; {}.tag = RD_STR; {}.as.s = rd_list_get_str({list}, {i});",
+                        sanitize(name),
+                        sanitize(name),
+                        sanitize(name)
+                    );
                 } else {
                     let _ = writeln!(
                         self.out,
@@ -1424,6 +1458,92 @@ impl Gen {
         }
     }
 
+    fn stream_for(&self, expr: &Expr) -> Option<StreamSrc> {
+        if let Some(src) = stream_src(expr) {
+            return Some(src);
+        }
+        if let ExprKind::Ident(name) = &expr.kind {
+            return self.stream_lets.get(name).cloned();
+        }
+        None
+    }
+
+    fn emit_stream_for(
+        &mut self,
+        name: &str,
+        ty: &Type,
+        src: &StreamSrc,
+        filter: Option<&Expr>,
+        body: &Block,
+    ) {
+        let text = self.emit_expr(&src.text);
+        let sep = if src.lines {
+            "rd_str_lit(\"\\n\", 1)".to_string()
+        } else if let Some(sep) = &src.sep {
+            self.emit_expr(sep)
+        } else {
+            "rd_str_lit(\"\", 0)".to_string()
+        };
+        let source = self.fresh("src");
+        let needle = self.fresh("sep");
+        let start = self.fresh("start");
+        let i = self.fresh("i");
+        let _ = writeln!(self.out, "    RdStr {source} = rd_as_str({text});");
+        let _ = writeln!(self.out, "    RdStr {needle} = rd_as_str({sep});");
+        let _ = writeln!(self.out, "    int64_t {start} = 0;");
+        let _ = writeln!(
+            self.out,
+            "    for (int64_t {i} = 0; {i} <= {source}.len; ) {{"
+        );
+        let _ = writeln!(self.out, "        int _at_end = {i} == {source}.len;");
+        let _ = writeln!(
+            self.out,
+            "        int _match_sep = !_at_end && {needle}.len > 0 && {i} + {needle}.len <= {source}.len && memcmp({source}.ptr + {i}, {needle}.ptr, (size_t){needle}.len) == 0;"
+        );
+        let _ = writeln!(
+            self.out,
+            "        if (!_at_end && !_match_sep) {{ {i}++; continue; }}"
+        );
+        if src.lines {
+            let _ = writeln!(
+                self.out,
+                "        if (_at_end && {start} == {source}.len && {source}.len > 0 && {source}.ptr[{source}.len - 1] == '\\n') break;"
+            );
+            let _ = writeln!(self.out, "        if (_at_end && {source}.len == 0) break;");
+        }
+        let _ = writeln!(self.out, "        RdVal {};", sanitize(name));
+        let _ = writeln!(self.out, "        {}.tag = RD_STR;", sanitize(name));
+        let _ = writeln!(
+            self.out,
+            "        {}.as.s.ptr = {source}.ptr + {start};",
+            sanitize(name)
+        );
+        let _ = writeln!(
+            self.out,
+            "        {}.as.s.len = {i} - {start};",
+            sanitize(name)
+        );
+        self.locals.insert(name.to_string(), ty.clone());
+        if let Some(filter) = filter {
+            let c = self.emit_expr(filter);
+            let _ = writeln!(self.out, "        if (!{c}.as.b) {{");
+            let _ = writeln!(self.out, "            if (_at_end) break;");
+            let _ = writeln!(
+                self.out,
+                "            {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i}; continue;"
+            );
+            let _ = writeln!(self.out, "        }}");
+        }
+        self.emit_block(body);
+        self.locals.remove(name);
+        let _ = writeln!(self.out, "        if (_at_end) break;");
+        let _ = writeln!(
+            self.out,
+            "        {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i};"
+        );
+        let _ = writeln!(self.out, "    }}");
+    }
+
     fn emit_native_peek(&self, expr: &Expr) -> Option<Native> {
         match &expr.kind {
             ExprKind::Int(_) => Some(Native::I64),
@@ -1597,6 +1717,197 @@ fn flatten_add<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
 
 fn is_i64_list(ty: &Type) -> bool {
     matches!(&ty.kind, TypeKind::List(inner) if native_of(inner) == Some(Native::I64))
+}
+
+fn is_str_list(ty: &Type) -> bool {
+    matches!(&ty.kind, TypeKind::List(inner) if matches!(&inner.kind, TypeKind::Named { name, .. } if name == "str"))
+}
+
+fn stream_src(expr: &Expr) -> Option<StreamSrc> {
+    let ExprKind::Call { callee, args, .. } = &expr.kind else {
+        return None;
+    };
+    let ExprKind::Field { base, name } = &callee.kind else {
+        return None;
+    };
+    if name == "lines" && args.is_empty() {
+        return Some(StreamSrc {
+            text: (**base).clone(),
+            sep: None,
+            lines: true,
+        });
+    }
+    if name == "split" && args.len() == 1 {
+        return Some(StreamSrc {
+            text: (**base).clone(),
+            sep: Some(args[0].value.clone()),
+            lines: false,
+        });
+    }
+    None
+}
+
+fn stmt_span(stmt: &Stmt) -> crate::span::Span {
+    match stmt {
+        Stmt::Let { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::Return { span, .. }
+        | Stmt::Break { span }
+        | Stmt::Continue { span }
+        | Stmt::If { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::For { span, .. }
+        | Stmt::Match { span, .. }
+        | Stmt::Expr { span, .. } => *span,
+    }
+}
+
+fn stream_only_lets(block: &Block) -> HashMap<String, bool> {
+    let mut lets = HashMap::new();
+    let mut value_uses = HashMap::new();
+    collect_stream_lets(block, &mut lets, &mut value_uses);
+    lets.into_keys()
+        .map(|name| {
+            let used = value_uses.get(&name).copied().unwrap_or(0);
+            (name, used == 0)
+        })
+        .collect()
+}
+
+fn collect_stream_lets(
+    block: &Block,
+    lets: &mut HashMap<String, ()>,
+    value_uses: &mut HashMap<String, u32>,
+) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                if stream_src(value).is_some() {
+                    lets.insert(name.clone(), ());
+                }
+                count_value_uses(value, value_uses);
+            }
+            Stmt::Assign { target, value, .. } => {
+                count_value_uses(target, value_uses);
+                count_value_uses(value, value_uses);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    count_value_uses(value, value_uses);
+                }
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                count_value_uses(cond, value_uses);
+                collect_stream_lets(then_block, lets, value_uses);
+                match else_branch {
+                    Some(ElseBranch::Else(block)) => collect_stream_lets(block, lets, value_uses),
+                    Some(ElseBranch::ElseIf(stmt)) => {
+                        collect_stream_lets(
+                            &Block {
+                                stmts: vec![(**stmt).clone()],
+                                span: stmt_span(stmt),
+                            },
+                            lets,
+                            value_uses,
+                        );
+                    }
+                    None => {}
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                count_value_uses(cond, value_uses);
+                collect_stream_lets(body, lets, value_uses);
+            }
+            Stmt::For {
+                iter, filter, body, ..
+            } => {
+                if let ForIter::Expr(expr) = iter {
+                    if let ExprKind::Ident(name) = &expr.kind {
+                        // Iteration does not count as a value use.
+                        let _ = name;
+                    } else {
+                        count_value_uses(expr, value_uses);
+                    }
+                } else if let ForIter::Range { start, end, .. } = iter {
+                    count_value_uses(start, value_uses);
+                    count_value_uses(end, value_uses);
+                }
+                if let Some(filter) = filter {
+                    count_value_uses(filter, value_uses);
+                }
+                collect_stream_lets(body, lets, value_uses);
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                count_value_uses(scrutinee, value_uses);
+                for arm in arms {
+                    match &arm.body {
+                        ArmBody::Expr(expr) => count_value_uses(expr, value_uses),
+                        ArmBody::Block(block) => collect_stream_lets(block, lets, value_uses),
+                        ArmBody::Stmt(stmt) => collect_stream_lets(
+                            &Block {
+                                stmts: vec![(**stmt).clone()],
+                                span: stmt_span(stmt),
+                            },
+                            lets,
+                            value_uses,
+                        ),
+                    }
+                }
+            }
+            Stmt::Expr { expr, .. } => count_value_uses(expr, value_uses),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+}
+
+fn count_value_uses(expr: &Expr, uses: &mut HashMap<String, u32>) {
+    match &expr.kind {
+        ExprKind::Ident(name) => {
+            *uses.entry(name.clone()).or_insert(0) += 1;
+        }
+        ExprKind::List(items) => {
+            for item in items {
+                count_value_uses(item, uses);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                count_value_uses(k, uses);
+                count_value_uses(v, uses);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, value) in fields {
+                count_value_uses(value, uses);
+            }
+        }
+        ExprKind::Unary { expr, .. } | ExprKind::Group(expr) | ExprKind::Try { expr } => {
+            count_value_uses(expr, uses);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            count_value_uses(left, uses);
+            count_value_uses(right, uses);
+        }
+        ExprKind::Call { callee, args, .. } => {
+            count_value_uses(callee, uses);
+            for arg in args {
+                count_value_uses(&arg.value, uses);
+            }
+        }
+        ExprKind::Field { base, .. } => count_value_uses(base, uses),
+        ExprKind::Index { base, index } => {
+            count_value_uses(base, uses);
+            count_value_uses(index, uses);
+        }
+        _ => {}
+    }
 }
 
 fn native_of(ty: &Type) -> Option<Native> {
