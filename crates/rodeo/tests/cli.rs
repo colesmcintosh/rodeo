@@ -59,6 +59,37 @@ fn unknown_command_exits_2() {
 }
 
 #[test]
+fn rope_checks_a_valid_file() {
+    let dir = std::env::temp_dir();
+    let path = dir.join("rodeo_rope_ok.rodeo");
+    std::fs::write(&path, "fn main() -> !void {\n    print(\"hello\")\n}\n").unwrap();
+    let output = rodeo()
+        .args(["rope", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn rope_json_reports_fix() {
+    let dir = std::env::temp_dir();
+    let path = dir.join("rodeo_rope_bad.rodeo");
+    std::fs::write(&path, "fn main() -> void {\n    let n: i64 = true\n}\n").unwrap();
+    let output = rodeo()
+        .args(["check", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"ok\": false"));
+    assert!(stdout.contains("\"fix\""));
+}
+
+#[test]
 fn ride_without_file_names_the_fix() {
     let output = rodeo().arg("ride").output().unwrap();
     assert_eq!(output.status.code(), Some(2));

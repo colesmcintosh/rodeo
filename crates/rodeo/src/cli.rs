@@ -169,7 +169,7 @@ fn dispatch(invocation: Invocation) -> ExitCode {
         Command::Ride => cmd_not_ready("ride", "run", &invocation.args),
         Command::Brand => cmd_not_ready("brand", "build", &invocation.args),
         Command::Wrangle => cmd_not_ready("wrangle", "fmt", &invocation.args),
-        Command::Rope => cmd_not_ready("rope", "check", &invocation.args),
+        Command::Rope => cmd_rope(&invocation.args),
     }
 }
 
@@ -182,6 +182,45 @@ fn cmd_corral(args: &[String]) -> ExitCode {
     println!("rodeo corral: package manager is a stub in v0");
     println!("fix: Rodeo v0 programs use the built-in standard library; no packages are required");
     ExitCode::SUCCESS
+}
+
+fn cmd_rope(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("rodeo rope (check) — type-check a .rodeo file");
+        println!("usage: rodeo rope [--json] file.rodeo");
+        return ExitCode::SUCCESS;
+    }
+    let json = args.iter().any(|a| a == "--json");
+    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
+        let _ = writeln!(
+            io::stderr(),
+            "error: `rodeo rope` needs a .rodeo file\nfix: rodeo rope script.rodeo"
+        );
+        return ExitCode::from(2);
+    };
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = writeln!(
+                io::stderr(),
+                "error: cannot read `{path}`: {err}\nfix: pass a readable .rodeo file"
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let (diagnostics, _) = crate::check::compile_check(path, &source);
+    if json {
+        print!("{}", crate::diag::render_json(path, &diagnostics));
+    } else if diagnostics.is_empty() {
+        println!("ok");
+    } else {
+        eprint!("{}", crate::diag::render_human(&diagnostics));
+    }
+    if diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
 }
 
 fn cmd_not_ready(themed: &str, alias: &str, args: &[String]) -> ExitCode {
