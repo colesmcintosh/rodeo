@@ -57,6 +57,7 @@ impl fmt::Display for Ty {
             Ty::Map(k, v) => write!(f, "{{{k}: {v}}}"),
             Ty::Result(t) => write!(f, "!{t}"),
             Ty::Struct(n) | Ty::Enum(n) => write!(f, "{n}"),
+            Ty::Handle(t) if matches!(**t, Ty::Unknown) => write!(f, "task.Handle"),
             Ty::Handle(t) => write!(f, "task.Handle<{t}>"),
             Ty::Fn { params, ret } => {
                 write!(f, "fn(")?;
@@ -68,7 +69,7 @@ impl fmt::Display for Ty {
                 }
                 write!(f, ") -> {ret}")
             }
-            Ty::Unknown => write!(f, "<unknown>"),
+            Ty::Unknown => write!(f, "unknown"),
         }
     }
 }

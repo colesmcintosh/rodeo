@@ -84,9 +84,10 @@ json.stringify<T>(value: T) -> str
 http.get(url: str) -> !http.Response      // Response has status, body, ok; 404 is not an Error
 http.get_timeout(url: str, timeout: Duration) -> !http.Response
 http.post(url: str, body: str) -> !http.Response
-task.spawn(f, arg) -> task.Handle
-task.join(handle)
+task.spawn(f, arg) -> task.Handle<U>
+task.join(handle: task.Handle<U>) -> U
 task.map(xs, f)                           // parallel map; f is a named function
+// let h: task.Handle<i64> = task.spawn(double, 21)
 ```
 
 Methods: `xs.push(x)`, `xs.len()`, `s.lines()`, `s.split(sep)`, `m.keys()`, `m.get_or(k, default)`.

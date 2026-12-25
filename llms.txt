@@ -132,9 +132,11 @@ http.post(url: str, body: str) -> !http.Response
 http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
 // Response: status, body, ok. HTTP 404 is NOT an Error. Check res.ok.
 
-task.spawn(f, arg) -> task.Handle
-task.join(h)
+task.spawn(f, arg) -> task.Handle<U>
+task.join(h: task.Handle<U>) -> U
 task.map(xs, f)   // parallel, preserves order; f is a named function
+// let h: task.Handle<i64> = task.spawn(double, 21)
+// let n: i64 = task.join(h)
 ```
 
 ## Do not write
