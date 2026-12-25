@@ -2,10 +2,14 @@ use crate::check::compile_check;
 use crate::codegen::emit_c;
 use crate::diag::{render_human, Diagnostic};
 use std::collections::hash_map::DefaultHasher;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub struct CompileOk {
     pub binary: PathBuf,
@@ -28,55 +32,164 @@ pub fn compile_source(
     }
     let c_src = emit_c(&program);
     let cache = cache_dir();
-    fs::create_dir_all(&cache).ok();
+    fs::create_dir_all(&cache).map_err(|err| io_diag(path, err))?;
     let hash = hash_source(source);
     let work = cache.join(&hash);
-    fs::create_dir_all(&work).map_err(|err| io_diag(path, err))?;
-    let c_path = work.join("out.c");
-    let rt_c = work.join("rodeo_rt.c");
-    let rt_h = work.join("rodeo_rt.h");
-    fs::write(&c_path, c_src).map_err(|err| io_diag(path, err))?;
-    fs::write(&rt_c, include_str!("../runtime/rodeo_rt.c")).map_err(|err| io_diag(path, err))?;
-    fs::write(&rt_h, include_str!("../runtime/rodeo_rt.h")).map_err(|err| io_diag(path, err))?;
-    let binary = out
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| work.join("a.out"));
-    if binary.exists() && out.is_none() {
-        return Ok(CompileOk { binary });
+    let cached = work.join("a.out");
+    if out.is_none() && cached.is_file() {
+        return Ok(CompileOk { binary: cached });
     }
+    let binary = compile_cached(path, &file, &cache, &hash, &c_src, out)?;
+    Ok(CompileOk { binary })
+}
+
+fn compile_cached(
+    path: &Path,
+    file: &str,
+    cache: &Path,
+    hash: &str,
+    c_src: &str,
+    out: Option<&Path>,
+) -> Result<PathBuf, Vec<Diagnostic>> {
+    let work = cache.join(hash);
+    let cached = work.join("a.out");
+    let lock_path = cache.join(format!("{hash}.lock"));
+    let _lock = CacheLock::acquire(&lock_path).map_err(|err| io_diag(path, err))?;
+    if out.is_none() && cached.is_file() {
+        return Ok(cached);
+    }
+
+    let tmp = cache.join(format!("{hash}.tmp.{}", unique_suffix()));
+    fs::create_dir_all(&tmp).map_err(|err| io_diag(path, err))?;
+    let c_path = tmp.join("out.c");
+    let rt_c = tmp.join("rodeo_rt.c");
+    let rt_h = tmp.join("rodeo_rt.h");
+    let tmp_bin = tmp.join("a.out");
+    let write_result = (|| {
+        fs::write(&c_path, c_src)?;
+        fs::write(&rt_c, include_str!("../runtime/rodeo_rt.c"))?;
+        fs::write(&rt_h, include_str!("../runtime/rodeo_rt.h"))?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(io_diag(path, err));
+    }
+
+    let dest = out
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| tmp_bin.clone());
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let status = Command::new(&cc)
         .args([
             "-O2",
             "-std=c11",
             "-o",
-            binary.to_str().unwrap_or("a.out"),
+            dest.to_str().unwrap_or("a.out"),
             c_path.to_str().unwrap(),
             rt_c.to_str().unwrap(),
             "-I",
-            work.to_str().unwrap(),
+            tmp.to_str().unwrap(),
             "-pthread",
         ])
         .status()
         .map_err(|err| {
+            let _ = fs::remove_dir_all(&tmp);
             vec![crate::diag::Diagnostic::error(
                 "E0401",
-                file.clone(),
+                file.to_string(),
                 crate::span::Span::dummy(),
                 format!("failed to invoke C compiler `{cc}`: {err}"),
                 "install clang or gcc and ensure `cc` is on PATH",
             )]
         })?;
     if !status.success() {
+        let _ = fs::remove_dir_all(&tmp);
         return Err(vec![crate::diag::Diagnostic::error(
             "E0402",
-            file,
+            file.to_string(),
             crate::span::Span::dummy(),
             "C compiler failed",
             "re-run with the generated C if you are debugging the compiler",
         )]);
     }
-    Ok(CompileOk { binary })
+
+    if out.is_some() {
+        let _ = fs::remove_dir_all(&tmp);
+        return Ok(dest);
+    }
+
+    fs::create_dir_all(&work).map_err(|err| io_diag(path, err))?;
+    match fs::rename(&tmp_bin, &cached) {
+        Ok(()) => {}
+        Err(_) if cached.is_file() => {}
+        Err(err) => {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(io_diag(path, err));
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(cached)
+}
+
+struct CacheLock {
+    path: PathBuf,
+}
+
+impl CacheLock {
+    fn acquire(path: &Path) -> std::io::Result<Self> {
+        for _ in 0..1200 {
+            match OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(mut file) => {
+                    let _ = writeln!(file, "{}", std::process::id());
+                    return Ok(Self {
+                        path: path.to_path_buf(),
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if lock_is_stale(path) {
+                        let _ = fs::remove_file(path);
+                    } else {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timed out waiting for cache lock",
+        ))
+    }
+}
+
+impl Drop for CacheLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    modified
+        .elapsed()
+        .map(|age| age > Duration::from_secs(60))
+        .unwrap_or(false)
+}
+
+fn unique_suffix() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{}-{}", std::process::id(), nanos, n)
 }
 
 pub fn run_binary(binary: &Path, args: &[String]) -> i32 {
