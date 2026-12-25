@@ -18,6 +18,9 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         current_ret: None,
         main_epilogue: epilogue.map(str::to_string),
         in_main: false,
+        json_ids: HashMap::new(),
+        json_protos: String::new(),
+        json_defs: String::new(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -32,11 +35,17 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         }
     }
     g.out.push('\n');
+    let mut body = String::new();
+    std::mem::swap(&mut g.out, &mut body);
     for item in &program.items {
         if let Item::Fn(f) = item {
             g.emit_fn(f);
         }
     }
+    std::mem::swap(&mut g.out, &mut body);
+    g.out.push_str(&g.json_protos);
+    g.out.push_str(&body);
+    g.out.push_str(&g.json_defs);
     g.out.push_str(
         "int main(int argc, char **argv) {\n    rd_init(argc, argv);\n    return rd_main_status(rd_fn_main());\n}\n",
     );
@@ -52,6 +61,9 @@ struct Gen {
     current_ret: Option<Type>,
     main_epilogue: Option<String>,
     in_main: bool,
+    json_ids: HashMap<String, u32>,
+    json_protos: String,
+    json_defs: String,
 }
 
 impl Gen {
@@ -74,6 +86,38 @@ impl Gen {
         self.structs.insert(
             "http.Response".into(),
             vec!["status".into(), "body".into(), "ok".into()],
+        );
+        self.field_tys.insert(
+            "Error".into(),
+            vec![
+                ("msg".into(), named_ty("str")),
+                ("code".into(), named_ty("str")),
+            ],
+        );
+        self.field_tys.insert(
+            "fs.Entry".into(),
+            vec![
+                ("path".into(), named_ty("str")),
+                ("is_file".into(), named_ty("bool")),
+                ("is_dir".into(), named_ty("bool")),
+                ("size".into(), named_ty("i64")),
+            ],
+        );
+        self.field_tys.insert(
+            "proc.Output".into(),
+            vec![
+                ("stdout".into(), named_ty("str")),
+                ("stderr".into(), named_ty("str")),
+                ("status".into(), named_ty("i64")),
+            ],
+        );
+        self.field_tys.insert(
+            "http.Response".into(),
+            vec![
+                ("status".into(), named_ty("i64")),
+                ("body".into(), named_ty("str")),
+                ("ok".into(), named_ty("bool")),
+            ],
         );
         for item in &program.items {
             match item {
@@ -548,15 +592,15 @@ impl Gen {
             argv.push(self.emit_expr(&a.value));
         }
         if call_name(callee).as_deref() == Some("json.parse") {
-            let desc = type_args
-                .first()
-                .map(|t| self.type_desc(t))
-                .unwrap_or_else(|| "any".into());
             let s = argv
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "rd_str_lit(\"\", 0)".into());
-            return format!("rd_json_parse({s}, \"{}\")", escape_c(&desc));
+            if let Some(ty) = type_args.first() {
+                let parser = self.ensure_json_parser(ty);
+                return format!("{parser}({s})");
+            }
+            return format!("rd_json_parse({s}, \"any\")");
         }
         if call_name(callee).as_deref() == Some("json.stringify") {
             let v = argv.first().cloned().unwrap_or_else(|| "rd_void()".into());
@@ -718,6 +762,158 @@ impl Gen {
         }
     }
 
+    fn ensure_json_parser(&mut self, ty: &Type) -> String {
+        let key = self.type_desc(ty);
+        if let Some(id) = self.json_ids.get(&key) {
+            return format!("rd_jp_{id}");
+        }
+        let id = self.json_ids.len() as u32;
+        self.json_ids.insert(key.clone(), id);
+        let _ = writeln!(self.json_protos, "static RdVal rd_jp_{id}(RdVal s);");
+        let _ = writeln!(self.json_protos, "static RdVal rd_jpi_{id}(RdJson *j);");
+        let inner = self.emit_json_inner(ty);
+        let _ = writeln!(
+            self.json_defs,
+            "static RdVal rd_jpi_{id}(RdJson *j) {{\n{inner}}}\n"
+        );
+        let _ = writeln!(
+            self.json_defs,
+            "static RdVal rd_jp_{id}(RdVal s) {{\n    RdJson j;\n    rd_json_init(&j, s);\n    RdVal v = rd_jpi_{id}(&j);\n    if (j.err) return rd_json_finish(&j, v);\n    return rd_json_finish(&j, v);\n}}\n"
+        );
+        format!("rd_jp_{id}")
+    }
+
+    fn emit_json_inner(&mut self, ty: &Type) -> String {
+        match &ty.kind {
+            TypeKind::Result(inner) => self.emit_json_inner(inner),
+            TypeKind::List(inner) => {
+                let elem = self.json_read_expr(inner);
+                format!(
+                    "    if (!rd_json_take(j, '[')) {{ j->err = \"JSON array does not match expected type\"; return rd_void(); }}\n    RdVal list = rd_list_new();\n    rd_json_ws(j);\n    if (*j->p == ']') {{ j->p++; return list; }}\n    for (;;) {{\n        RdVal item = {elem};\n        if (j->err) return rd_void();\n        rd_list_push(list, item);\n        rd_json_ws(j);\n        if (*j->p == ',') {{ j->p++; continue; }}\n        if (*j->p == ']') {{ j->p++; return list; }}\n        j->err = \"expected `,` or `]` in JSON array\";\n        return rd_void();\n    }}\n"
+                )
+            }
+            TypeKind::Map { value, .. } => {
+                let elem = self.json_read_expr(value);
+                format!(
+                    "    if (!rd_json_take(j, '{{')) {{ j->err = \"JSON object does not match expected type\"; return rd_void(); }}\n    RdVal map = rd_map_new();\n    rd_json_ws(j);\n    if (*j->p != '}}') {{\n        for (;;) {{\n            RdVal key = rd_json_read_str(j);\n            if (j->err) return rd_void();\n            if (!rd_json_take(j, ':')) {{ j->err = \"expected `:` in JSON object\"; return rd_void(); }}\n            RdVal val = {elem};\n            if (j->err) return rd_void();\n            rd_map_set(map, key, val);\n            rd_json_ws(j);\n            if (*j->p == ',') {{ j->p++; continue; }}\n            break;\n        }}\n    }}\n    if (!rd_json_take(j, '}}')) {{ j->err = \"expected `}}` in JSON object\"; return rd_void(); }}\n    return map;\n"
+                )
+            }
+            TypeKind::Named { name, .. } => {
+                if name == "i64" {
+                    return "    return rd_json_read_i64(j);\n".into();
+                }
+                if name == "f64" {
+                    return "    return rd_json_read_f64(j);\n".into();
+                }
+                if name == "bool" {
+                    return "    return rd_json_read_bool(j);\n".into();
+                }
+                if name == "str" {
+                    return "    return rd_json_read_str(j);\n".into();
+                }
+                if let Some(fields) = self.field_tys.get(name).cloned() {
+                    return self.emit_json_struct(name, &fields);
+                }
+                let desc = self.type_desc(ty);
+                format!(
+                    "    return rd_json_read_desc(j, \"{}\");\n",
+                    escape_c(&desc)
+                )
+            }
+        }
+    }
+
+    fn json_read_expr(&mut self, ty: &Type) -> String {
+        match &ty.kind {
+            TypeKind::Named { name, .. } if name == "i64" => "rd_json_read_i64(j)".into(),
+            TypeKind::Named { name, .. } if name == "f64" => "rd_json_read_f64(j)".into(),
+            TypeKind::Named { name, .. } if name == "bool" => "rd_json_read_bool(j)".into(),
+            TypeKind::Named { name, .. } if name == "str" => "rd_json_read_str(j)".into(),
+            TypeKind::Result(inner) => self.json_read_expr(inner),
+            _ => {
+                let parser = self.ensure_json_parser(ty);
+                format!("rd_jpi_{}(j)", parser.trim_start_matches("rd_jp_"))
+            }
+        }
+    }
+
+    fn emit_json_struct(&mut self, name: &str, fields: &[(String, Type)]) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "    if (!rd_json_take(j, '{{')) {{ j->err = \"expected JSON object for struct\"; return rd_void(); }}"
+        );
+        let _ = writeln!(
+            out,
+            "    RdVal st = rd_struct_new(\"{}\", {});",
+            escape_c(name),
+            fields.len()
+        );
+        for (i, (fname, _)) in fields.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "    rd_struct_set(st, {i}, \"{}\", rd_void());",
+                escape_c(fname)
+            );
+            let _ = writeln!(out, "    int seen_{i} = 0;");
+        }
+        out.push_str("    rd_json_ws(j);\n");
+        out.push_str("    if (*j->p != '}') {\n");
+        out.push_str("        for (;;) {\n");
+        out.push_str("            const char *k = NULL; int64_t kn = 0;\n");
+        out.push_str("            if (!rd_json_read_key(j, &k, &kn)) return rd_void();\n");
+        out.push_str(
+            "            if (!rd_json_take(j, ':')) { j->err = \"expected `:` in JSON object\"; return rd_void(); }\n",
+        );
+        for (i, (fname, fty)) in fields.iter().enumerate() {
+            let read = self.json_read_expr(fty);
+            let _ = writeln!(
+                out,
+                "            {} (kn == {} && memcmp(k, \"{}\", {}) == 0) {{",
+                if i == 0 { "if" } else { "else if" },
+                fname.len(),
+                escape_c(fname),
+                fname.len()
+            );
+            let _ = writeln!(out, "                RdVal fv = {read};");
+            out.push_str("                if (j->err) return rd_void();\n");
+            out.push_str(
+                "                if (fv.tag == RD_NULL) { j->err = \"JSON null is not allowed\"; return rd_void(); }\n",
+            );
+            let _ = writeln!(
+                out,
+                "                rd_struct_set(st, {i}, \"{}\", fv);",
+                escape_c(fname)
+            );
+            let _ = writeln!(out, "                seen_{i} = 1;");
+            out.push_str("            }\n");
+        }
+        if fields.is_empty() {
+            out.push_str("            rd_json_skip_value(j);\n");
+        } else {
+            out.push_str("            else {\n");
+            out.push_str("                rd_json_skip_value(j);\n");
+            out.push_str("                if (j->err) return rd_void();\n");
+            out.push_str("            }\n");
+        }
+        out.push_str("            rd_json_ws(j);\n");
+        out.push_str("            if (*j->p == ',') { j->p++; continue; }\n");
+        out.push_str("            break;\n");
+        out.push_str("        }\n");
+        out.push_str("    }\n");
+        out.push_str(
+            "    if (!rd_json_take(j, '}')) { j->err = \"expected `}` in JSON object\"; return rd_void(); }\n",
+        );
+        for i in 0..fields.len() {
+            let _ = writeln!(
+                out,
+                "    if (!seen_{i}) {{ j->err = \"missing JSON field\"; return rd_void(); }}"
+            );
+        }
+        out.push_str("    return st;\n");
+        out
+    }
+
     fn type_desc(&self, ty: &Type) -> String {
         match &ty.kind {
             TypeKind::List(inner) => format!("[{}]", self.type_desc(inner)),
@@ -797,6 +993,16 @@ fn escape_c(s: &str) -> String {
 
 fn duration_ms(amount: i64, unit: DurationUnit) -> i64 {
     unit.millis(amount).unwrap_or(0)
+}
+
+fn named_ty(name: &str) -> Type {
+    Type {
+        kind: TypeKind::Named {
+            name: name.into(),
+            args: Vec::new(),
+        },
+        span: crate::span::Span::dummy(),
+    }
 }
 
 fn ident_name(expr: &Expr) -> Option<String> {
