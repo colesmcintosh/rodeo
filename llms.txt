@@ -61,6 +61,9 @@ fn main() -> !void {
         Err(error: Error) => print(error.msg),
     }
 }
+
+// !void success: reach the end of the function, or write `return`.
+// Do not write `Ok(value: void)`. `void` is not a value.
 ```
 
 Match arms for `!T` are always `Ok(value: T)` and `Err(error: Error)`.

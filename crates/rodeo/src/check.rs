@@ -1004,6 +1004,13 @@ impl Checker {
                     "`Ok` takes one value",
                     "write `Ok(value)`",
                 );
+            } else if matches!(&args[0].value.kind, ExprKind::Ident(n) if n == "void") {
+                self.error(
+                    args[0].span,
+                    "E0246",
+                    "`void` is not a value, so `Ok(value: void)` is invalid",
+                    "a `!void` function succeeds with `return` or by reaching the end of the body",
+                );
             } else {
                 let t = self.check_expr(&args[0].value, Some(&inner));
                 if inner != Ty::Unknown {
@@ -1498,6 +1505,9 @@ impl Checker {
                 format!(
                     "convert the value with `str(...)`, or change the declared type to `{actual}`"
                 )
+            }
+            (Ty::Handle(inner), Ty::Handle(_)) if matches!(**inner, Ty::Unknown) => {
+                format!("change the declared type to `{actual}`")
             }
             _ => format!(
                 "change the declared type to `{actual}`, or convert the {what} to `{expected}`"

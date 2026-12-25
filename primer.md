@@ -50,6 +50,8 @@ fn main() -> !void {
 ```
 
 Construct errors with `Error("message")`. Match `!T` as `Ok(value: T)` / `Err(error: Error)`.
+Returning a plain `T` from a `!T` function is treated as `Ok`.
+A `!void` function succeeds by reaching the end of its body or by `return`. Do not write `Ok(value: void)`.
 A `!T` may be stored in a binding and must be consumed by `?`, `match`, or `return`.
 
 ## Control flow
