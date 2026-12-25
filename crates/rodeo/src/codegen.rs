@@ -1033,7 +1033,8 @@ impl Gen {
                 Some(ExprKind::Ident(n)) => format!("rd_fn_{}", sanitize(n)),
                 _ => "NULL".into(),
             };
-            return format!("rd_task_map({xs}, {f})");
+            let workers = argv.get(2).cloned().unwrap_or_else(|| "rd_i64(0)".into());
+            return format!("rd_task_map({xs}, {f}, {workers})");
         }
         if let Some(name) = call_name(callee) {
             if name == "Ok" {

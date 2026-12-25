@@ -1087,12 +1087,23 @@ RdVal rd_fs_mkdir(RdVal path) {
     return rd_ok(rd_void());
 }
 
+static const char *entry_field_names[] = {"path", "is_file", "is_dir", "size"};
+
 static RdVal entry_vals(const char *path, int is_file, int is_dir, int64_t size) {
-    RdVal e = rd_struct_new("fs.Entry", 4);
-    rd_struct_set(e, 0, "path", rd_str_lit(path, (int64_t)strlen(path)));
-    rd_struct_set(e, 1, "is_file", rd_bool(is_file));
-    rd_struct_set(e, 2, "is_dir", rd_bool(is_dir));
-    rd_struct_set(e, 3, "size", rd_i64(size));
+    RdStruct *st = (RdStruct *)rd_alloc(sizeof(RdStruct));
+    st->type_name = "fs.Entry";
+    st->len = 4;
+    st->names = entry_field_names;
+    st->fields = (RdVal *)rd_alloc(sizeof(RdVal) * 4);
+    RdVal e; e.tag = RD_STRUCT; e.as.st = st;
+    int64_t n = (int64_t)strlen(path);
+    char *copy = (char *)rd_alloc((size_t)n + 1);
+    memcpy(copy, path, (size_t)n + 1);
+    RdVal pv; pv.tag = RD_STR; pv.as.s.ptr = copy; pv.as.s.len = n; pv.as.s.cap = n + 1;
+    st->fields[0] = pv;
+    st->fields[1] = rd_bool(is_file);
+    st->fields[2] = rd_bool(is_dir);
+    st->fields[3] = rd_i64(size);
     return e;
 }
 
@@ -1441,7 +1452,7 @@ static void *map_worker(void *p) {
     return NULL;
 }
 
-RdVal rd_task_map(RdVal list, RdFn1 fn) {
+RdVal rd_task_map(RdVal list, RdFn1 fn, RdVal workers) {
     if (list.tag != RD_LIST) rd_abort("task.map needs a list");
     list_ensure_boxed(list.as.list);
     int64_t n = list.as.list->len;
@@ -1456,10 +1467,14 @@ RdVal rd_task_map(RdVal list, RdFn1 fn) {
     atomic_store(&job.next, 0);
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     if (ncpu < 1) ncpu = 1;
-    int64_t workers = n < ncpu ? n : (int64_t)ncpu;
-    pthread_t *threads = (pthread_t *)rd_alloc(sizeof(pthread_t) * (size_t)workers);
+    int64_t want = workers.tag == RD_I64 ? workers.as.i : 0;
+    if (want < 0) rd_abort("task.map workers must be >= 0");
+    int64_t limit = want > 0 ? want : (int64_t)ncpu;
+    int64_t nworkers = n < limit ? n : limit;
+    if (nworkers < 1) nworkers = 1;
+    pthread_t *threads = (pthread_t *)rd_alloc(sizeof(pthread_t) * (size_t)nworkers);
     int64_t started = 0;
-    for (int64_t i = 0; i < workers; i++) {
+    for (int64_t i = 0; i < nworkers; i++) {
         if (pthread_create(&threads[i], NULL, map_worker, &job) != 0) break;
         started++;
     }
