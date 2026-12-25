@@ -1,3 +1,5 @@
+#define _DEFAULT_SOURCE
+#define _POSIX_C_SOURCE 200809L
 #include "rodeo_rt.h"
 
 #include <ctype.h>
@@ -5,6 +7,8 @@
 #include <errno.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -679,9 +683,96 @@ RdVal rd_env_cwd(void) {
     if (!getcwd(buf, sizeof buf)) return io_err("cannot read cwd", ".");
     return rd_ok(rd_str_lit(buf, (int64_t)strlen(buf)));
 }
-RdVal rd_proc_run(RdVal args) { (void)args; return unimplemented("proc.run"); }
-RdVal rd_time_sleep(RdVal d) { (void)d; return unimplemented("time.sleep"); }
-RdVal rd_time_now_ms(void) { return unimplemented("time.now_ms"); }
+static char *read_fd_all(int fd, int64_t *out_len) {
+    size_t cap = 256, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) rd_abort("out of memory");
+    for (;;) {
+        if (len == cap) {
+            cap *= 2;
+            char *n = (char *)realloc(buf, cap);
+            if (!n) rd_abort("out of memory");
+            buf = n;
+        }
+        ssize_t n = read(fd, buf + len, cap - len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        len += (size_t)n;
+    }
+    *out_len = (int64_t)len;
+    return buf;
+}
+
+RdVal rd_proc_run(RdVal args) {
+    if (args.tag != RD_LIST || args.as.list->len < 1) {
+        return rd_err(rd_error(rd_str_lit("proc.run needs a non-empty argument list", 39)));
+    }
+    int64_t n = args.as.list->len;
+    char **argv = (char **)rd_alloc(sizeof(char *) * (size_t)(n + 1));
+    for (int64_t i = 0; i < n; i++) {
+        RdVal a = args.as.list->data[i];
+        if (a.tag != RD_STR) return rd_err(rd_error(rd_str_lit("proc.run arguments must be str", 30)));
+        argv[i] = (char *)a.as.s.ptr;
+    }
+    argv[n] = NULL;
+
+    int outp[2], errp[2];
+    if (pipe(outp) != 0 || pipe(errp) != 0) {
+        return rd_err(rd_error(rd_str_lit("proc.run failed to create pipes", 31)));
+    }
+    pid_t pid = fork();
+    if (pid < 0) return rd_err(rd_error(rd_str_lit("proc.run failed to fork", 23)));
+    if (pid == 0) {
+        dup2(outp[1], STDOUT_FILENO);
+        dup2(errp[1], STDERR_FILENO);
+        close(outp[0]); close(outp[1]); close(errp[0]); close(errp[1]);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(outp[1]);
+    close(errp[1]);
+    int64_t out_len = 0, err_len = 0;
+    char *out_buf = read_fd_all(outp[0], &out_len);
+    char *err_buf = read_fd_all(errp[0], &err_len);
+    close(outp[0]);
+    close(errp[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    RdVal stdout_s = rd_str_lit(out_buf, out_len);
+    RdVal stderr_s = rd_str_lit(err_buf, err_len);
+    free(out_buf);
+    free(err_buf);
+    if (code != 0) {
+        char buf[256];
+        snprintf(buf, sizeof buf, "command exited with status %d: %.*s", code, (int)stderr_s.as.s.len, stderr_s.as.s.ptr);
+        return rd_err(rd_error(rd_str_lit(buf, (int64_t)strlen(buf))));
+    }
+    RdVal out = rd_struct_new("proc.Output", 3);
+    rd_struct_set(out, 0, "stdout", stdout_s);
+    rd_struct_set(out, 1, "stderr", stderr_s);
+    rd_struct_set(out, 2, "status", rd_i64(code));
+    return rd_ok(out);
+}
+
+RdVal rd_time_sleep(RdVal d) {
+    int64_t ms = rd_as_i64(d);
+    if (ms < 0) ms = 0;
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000;
+    nanosleep(&ts, NULL);
+    return rd_void();
+}
+
+RdVal rd_time_now_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return rd_i64((int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000);
+}
 RdVal rd_time_duration_ms(RdVal d) {
     return rd_i64(rd_as_i64(d));
 }

@@ -114,6 +114,24 @@ fn ride_fs_and_env() {
 }
 
 #[test]
+fn ride_proc_and_time() {
+    let path = write_src(
+        "proc.rodeo",
+        "fn main() -> !void {\n    let out: proc.Output = proc.run([\"echo\", \"hi\"])?\n    print(out.stdout.trim())\n    time.sleep(1ms)\n    print(str(time.duration_ms(5s)))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "hi\n5000\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

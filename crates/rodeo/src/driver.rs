@@ -112,6 +112,8 @@ fn hash_source(source: &str) -> String {
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    include_str!("../runtime/rodeo_rt.c").hash(&mut hasher);
+    include_str!("../runtime/rodeo_rt.h").hash(&mut hasher);
     format!("{:x}", hasher.finish())
 }
 
