@@ -402,15 +402,57 @@ The compiler reports every diagnostic it can in one pass and never panics on bad
 | `rodeo brand file.rodeo [-o path]` | `build` | compile to a native binary |
 | `rodeo wrangle file.rodeo` | `fmt` | format in place |
 | `rodeo rope file.rodeo [--json]` | `check` | type-check |
+| `rodeo saddle [--json]` | `repl` | start an interactive session |
 | `rodeo corral` | `pkg` | package manager (stub in v0) |
 
 `ride` caches native binaries by content hash so a second run of an unchanged file starts immediately.
 
-## 18. Not in Rodeo
+## 18. REPL
+
+`rodeo saddle` (alias `rodeo repl`) keeps a session. Top-level `fn`, `struct`, and `enum` definitions accumulate. Statements such as `let` and `var` accumulate. Each input is type-checked in the current session.
+
+Rodeo is ahead-of-time compiled, so the session does **not** re-run earlier statements. After each successful input, the runtime snapshots every binding. The next input restores those values as literals, then runs only the new input. A `print` in an earlier line does not print again. Mutations to lists, maps, and structs are part of the snapshot. `task.Handle` values do not persist across inputs.
+
+Failed inputs print the normal diagnostics, including the fix, and leave the session unchanged. Runtime aborts also leave the session unchanged.
+
+Expressions print their value and type:
+
+```
+saddle> 40 + 2
+=> 42 : i64
+```
+
+A top-level `!T` expression may be printed without `?`, `match`, or `return`.
+
+Input continues while `(`, `[`, or `{` is still open. Commands:
+
+| Command | Action |
+| --- | --- |
+| `:help` | list commands |
+| `:type <expr>` | print the type of an expression |
+| `:defs` | list session definitions and bindings |
+| `:reset` | clear the session |
+| `:load <file>` | load definitions and run `main` from a `.rodeo` file |
+| `:save <file>` | write the session as a runnable `.rodeo` program |
+| `:quit` | exit |
+
+`:save` writes the original successful inputs, so running the saved file starts from a fresh process and performs those statements again.
+
+When stdin is a TTY, the REPL uses line editing and history. When stdin is not a TTY, it reads plain lines and prints no prompt.
+
+`rodeo saddle --json` is agent mode. It reads one input per line, or one JSON object per line with an `input` string. It writes one JSON object per result:
+
+```
+{ "ok": true, "value": "42", "type": "i64", "stdout": "", "diagnostics": [] }
+```
+
+`value` and `type` are `null` when the input is not an expression. `diagnostics` uses the same `code`, `severity`, `message`, and `fix` fields as `rope --json`.
+
+## 19. Not in Rodeo
 
 Do not write: semicolons, `let mut`, `mut`, `fn(...) -> T { }` closures, `|x|`, `async`/`await`, `null`/`nil`/`None`, `Option`, `Result`, `?` as a ternary, `+=`, `++`, single-quoted strings, `import`, `package`, `while let`, `loop`, `1..=n`, tuple destructuring, `panic`, `try`/`catch`, `interface`, `class`, `pub`, `mut` parameters.
 
-## 19. Grammar (compact)
+## 20. Grammar (compact)
 
 ```
 program     := { item }
