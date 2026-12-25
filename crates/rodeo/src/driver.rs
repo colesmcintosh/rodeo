@@ -82,13 +82,13 @@ fn compile_cached(
     let tmp = cache.join(format!("{hash}.tmp.{}", unique_suffix()));
     fs::create_dir_all(&tmp).map_err(|err| io_diag(path, err))?;
     let c_path = tmp.join("out.c");
-    let rt_c = tmp.join("rodeo_rt.c");
-    let rt_h = tmp.join("rodeo_rt.h");
     let tmp_bin = tmp.join("a.out");
     let write_result = (|| {
         fs::write(&c_path, c_src)?;
-        fs::write(&rt_c, include_str!("../runtime/rodeo_rt.c"))?;
-        fs::write(&rt_h, include_str!("../runtime/rodeo_rt.h"))?;
+        fs::write(
+            tmp.join("rodeo_rt.h"),
+            include_str!("../runtime/rodeo_rt.h"),
+        )?;
         Ok::<(), std::io::Error>(())
     })();
     if let Err(err) = write_result {
@@ -100,6 +100,7 @@ fn compile_cached(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| tmp_bin.clone());
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let rt_obj = ensure_runtime_object(path, file, cache, &cc)?;
     let status = Command::new(&cc)
         .args([
             "-O2",
@@ -107,7 +108,7 @@ fn compile_cached(
             "-o",
             dest.to_str().unwrap_or("a.out"),
             c_path.to_str().unwrap(),
-            rt_c.to_str().unwrap(),
+            rt_obj.to_str().unwrap(),
             "-I",
             tmp.to_str().unwrap(),
             "-pthread",
@@ -304,6 +305,101 @@ pub fn print_diags(file: &str, diags: &[Diagnostic], json: bool) {
     } else {
         eprint!("{}", render_human(diags));
     }
+}
+
+fn runtime_object_key(cc: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    include_str!("../runtime/rodeo_rt.c").hash(&mut hasher);
+    include_str!("../runtime/rodeo_rt.h").hash(&mut hasher);
+    cc.hash(&mut hasher);
+    "-O2".hash(&mut hasher);
+    "-std=c11".hash(&mut hasher);
+    "-pthread".hash(&mut hasher);
+    if let Ok(output) = Command::new(cc).arg("--version").output() {
+        output.stdout.hash(&mut hasher);
+        output.stderr.hash(&mut hasher);
+    }
+    format!("{:x}", hasher.finish())
+}
+
+fn ensure_runtime_object(
+    path: &Path,
+    file: &str,
+    cache: &Path,
+    cc: &str,
+) -> Result<PathBuf, Vec<Diagnostic>> {
+    let key = runtime_object_key(cc);
+    let dir = cache.join(format!("rt-{key}"));
+    let obj = dir.join("rodeo_rt.o");
+    if obj.is_file() {
+        return Ok(obj);
+    }
+    let lock_path = cache.join(format!("rt-{key}.lock"));
+    let _lock = CacheLock::acquire(&lock_path).map_err(|err| io_diag(path, err))?;
+    if obj.is_file() {
+        return Ok(obj);
+    }
+
+    let tmp = cache.join(format!("rt-{key}.tmp.{}", unique_suffix()));
+    fs::create_dir_all(&tmp).map_err(|err| io_diag(path, err))?;
+    let rt_c = tmp.join("rodeo_rt.c");
+    let rt_h = tmp.join("rodeo_rt.h");
+    let tmp_obj = tmp.join("rodeo_rt.o");
+    let write_result = (|| {
+        fs::write(&rt_c, include_str!("../runtime/rodeo_rt.c"))?;
+        fs::write(&rt_h, include_str!("../runtime/rodeo_rt.h"))?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(io_diag(path, err));
+    }
+
+    let status = Command::new(cc)
+        .args([
+            "-O2",
+            "-std=c11",
+            "-c",
+            rt_c.to_str().unwrap(),
+            "-o",
+            tmp_obj.to_str().unwrap(),
+            "-I",
+            tmp.to_str().unwrap(),
+            "-pthread",
+        ])
+        .status()
+        .map_err(|err| {
+            let _ = fs::remove_dir_all(&tmp);
+            vec![crate::diag::Diagnostic::error(
+                "E0401",
+                file.to_string(),
+                crate::span::Span::dummy(),
+                format!("failed to invoke C compiler `{cc}`: {err}"),
+                "install clang or gcc and ensure `cc` is on PATH",
+            )]
+        })?;
+    if !status.success() {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(vec![crate::diag::Diagnostic::error(
+            "E0402",
+            file.to_string(),
+            crate::span::Span::dummy(),
+            "C compiler failed",
+            "re-run with the generated C if you are debugging the compiler",
+        )]);
+    }
+
+    fs::create_dir_all(&dir).map_err(|err| io_diag(path, err))?;
+    match fs::rename(&tmp_obj, &obj) {
+        Ok(()) => {}
+        Err(_) if obj.is_file() => {}
+        Err(err) => {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(io_diag(path, err));
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(obj)
 }
 
 fn cache_dir() -> PathBuf {

@@ -110,6 +110,80 @@ fn wrangle_formats_file() {
 }
 
 #[test]
+fn cold_brand_reuses_precompiled_runtime() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rodeo-rt-cache-{stamp}"));
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let src = dir.join("hello.rodeo");
+    std::fs::write(&src, "fn main() -> !void {\n    print(\"hello\")\n}\n").unwrap();
+
+    let first = dir.join("hello1");
+    let start = std::time::Instant::now();
+    let output = rodeo()
+        .env("RODEO_CACHE", &cache)
+        .args([
+            "brand",
+            src.to_str().unwrap(),
+            "-o",
+            first.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let first_elapsed = start.elapsed();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let objs: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("rt-"))
+        .collect();
+    assert!(
+        !objs.is_empty(),
+        "expected a cached runtime object directory"
+    );
+    assert!(
+        first_elapsed < std::time::Duration::from_secs(8),
+        "cold brand took {first_elapsed:?}"
+    );
+
+    let second_src = dir.join("hello2.rodeo");
+    std::fs::write(
+        &second_src,
+        "fn main() -> !void {\n    print(\"again\")\n}\n",
+    )
+    .unwrap();
+    let second = dir.join("hello2");
+    let start = std::time::Instant::now();
+    let output = rodeo()
+        .env("RODEO_CACHE", &cache)
+        .args([
+            "brand",
+            second_src.to_str().unwrap(),
+            "-o",
+            second.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let second_elapsed = start.elapsed();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        second_elapsed < std::time::Duration::from_secs(3),
+        "warm-runtime brand took {second_elapsed:?}"
+    );
+}
+
+#[test]
 fn ride_without_file_names_the_fix() {
     let output = rodeo().arg("ride").output().unwrap();
     assert_eq!(output.status.code(), Some(2));
