@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -12,6 +13,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 typedef struct ArenaBlock {
@@ -47,9 +49,11 @@ static ArenaBlock *arena_new_block(size_t need) {
     return block;
 }
 
+static char crash_stack[64 * 1024];
+
 static void rd_crash(int sig) {
     const char *msg = "error: runtime crash\n";
-    if (sig == SIGSEGV) msg = "error: runtime crash (segmentation fault or stack overflow)\n";
+    if (sig == SIGSEGV) msg = "error: stack overflow (recursion too deep)\n";
     else if (sig == SIGFPE) msg = "error: runtime crash (arithmetic fault)\n";
     else if (sig == SIGABRT) msg = "error: runtime crash (aborted)\n";
     write(2, msg, strlen(msg));
@@ -59,9 +63,27 @@ static void rd_crash(int sig) {
 void rd_init(int argc, char **argv) {
     g_argc = argc;
     g_argv = argv;
-    signal(SIGSEGV, rd_crash);
-    signal(SIGFPE, rd_crash);
-    signal(SIGABRT, rd_crash);
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_STACK, &lim) == 0) {
+        rlim_t want = 64 * 1024 * 1024;
+        if (lim.rlim_cur < want) {
+            lim.rlim_cur = want;
+            if (lim.rlim_max != RLIM_INFINITY && lim.rlim_cur > lim.rlim_max) lim.rlim_cur = lim.rlim_max;
+            setrlimit(RLIMIT_STACK, &lim);
+        }
+    }
+    stack_t ss;
+    ss.ss_sp = crash_stack;
+    ss.ss_size = sizeof crash_stack;
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = rd_crash;
+    sa.sa_flags = SA_ONSTACK;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
     arena_head = arena_new_block(1024 * 1024);
 }
 
@@ -996,7 +1018,9 @@ RdVal rd_task_spawn(RdFn1 fn, RdVal arg) {
     t->arg = arg;
     t->done = 0;
     t->result = rd_void();
-    pthread_create(&t->thread, NULL, task_trampoline, t);
+    if (pthread_create(&t->thread, NULL, task_trampoline, t) != 0) {
+        rd_abort("task.spawn failed to start a thread");
+    }
     RdVal v = rd_struct_new("task.Handle", 1);
     rd_struct_set(v, 0, "ptr", rd_i64((int64_t)(intptr_t)t));
     return v;
@@ -1009,17 +1033,50 @@ RdVal rd_task_join(RdVal handle) {
     return t->result;
 }
 
+typedef struct {
+    RdVal *in;
+    RdVal *out;
+    int64_t n;
+    RdFn1 fn;
+    atomic_llong next;
+} RdMapJob;
+
+static void *map_worker(void *p) {
+    RdMapJob *job = (RdMapJob *)p;
+    for (;;) {
+        int64_t i = (int64_t)atomic_fetch_add(&job->next, 1);
+        if (i >= job->n) break;
+        job->out[i] = job->fn(job->in[i]);
+    }
+    return NULL;
+}
+
 RdVal rd_task_map(RdVal list, RdFn1 fn) {
     if (list.tag != RD_LIST) rd_abort("task.map needs a list");
     int64_t n = list.as.list->len;
-    RdVal handles = rd_list_new();
-    for (int64_t i = 0; i < n; i++) {
-        rd_list_push(handles, rd_task_spawn(fn, list.as.list->data[i]));
-    }
     RdVal out = rd_list_new();
-    for (int64_t i = 0; i < n; i++) {
-        rd_list_push(out, rd_task_join(handles.as.list->data[i]));
+    if (n == 0) return out;
+    RdVal *results = (RdVal *)rd_alloc(sizeof(RdVal) * (size_t)n);
+    RdMapJob job;
+    job.in = list.as.list->data;
+    job.out = results;
+    job.n = n;
+    job.fn = fn;
+    atomic_store(&job.next, 0);
+    int64_t workers = n < 8 ? n : 8;
+    pthread_t *threads = (pthread_t *)rd_alloc(sizeof(pthread_t) * (size_t)workers);
+    int64_t started = 0;
+    for (int64_t i = 0; i < workers; i++) {
+        if (pthread_create(&threads[i], NULL, map_worker, &job) != 0) break;
+        started++;
     }
+    if (started == 0) {
+        map_worker(&job);
+    } else {
+        for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
+        map_worker(&job);
+    }
+    for (int64_t i = 0; i < n; i++) rd_list_push(out, results[i]);
     return out;
 }
 typedef struct {
