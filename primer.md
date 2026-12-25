@@ -24,9 +24,11 @@ let timeout: Duration = 5s         // also 200ms, 2m, 1h
 struct Repo { name: str, stars: i64 }
 struct User { login: str, repos: [Repo] }
 enum Status { Ready, Failed(msg: str) }
+enum Shape { Rect(width: f64, height: f64) }
 
 let repo: Repo = Repo { name: "rodeo", stars: 1 }
 let s: Status = Failed(msg: "nope")
+let r: Shape = Rect(width: 2.0, height: 3.0)
 ```
 Primitive types: `i64`, `f64`, `bool`, `str`, `void`, `Duration`, `Error`. `[T]` is a list, `{K: V}` is a map. `!T` means `T` or `Error`.
 

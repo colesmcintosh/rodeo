@@ -41,8 +41,14 @@ fn format_enum(out: &mut String, e: &EnumDecl) {
             out.push(',');
         }
         let _ = write!(out, " {}", v.name);
-        if let Some(p) = &v.payload {
-            let _ = write!(out, "({}: {})", p.name, format_type(&p.ty));
+        if !v.payload.is_empty() {
+            let fields = v
+                .payload
+                .iter()
+                .map(|p| format!("{}: {}", p.name, format_type(&p.ty)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(out, "({fields})");
         }
     }
     if !e.variants.is_empty() {
@@ -191,10 +197,15 @@ fn format_pattern(p: &Pattern) -> String {
         Pattern::Wildcard { .. } => "_".into(),
         Pattern::Bool { value, .. } => value.to_string(),
         Pattern::Variant { name, binding, .. } => {
-            if let Some((b, ty)) = binding {
-                format!("{name}({b}: {})", format_type(ty))
-            } else {
+            if binding.is_empty() {
                 name.clone()
+            } else {
+                let fields = binding
+                    .iter()
+                    .map(|(b, ty)| format!("{b}: {}", format_type(ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{name}({fields})")
             }
         }
     }

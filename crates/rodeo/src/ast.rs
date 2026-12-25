@@ -37,7 +37,7 @@ pub struct EnumDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Variant {
     pub name: String,
-    pub payload: Option<Field>,
+    pub payload: Vec<Field>,
     pub span: Span,
 }
 
@@ -148,7 +148,7 @@ pub enum Pattern {
     },
     Variant {
         name: String,
-        binding: Option<(String, Type)>,
+        binding: Vec<(String, Type)>,
         span: Span,
     },
 }

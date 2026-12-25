@@ -76,14 +76,16 @@ fn main() -> !void {
 ```
 struct Repo { name: str, stars: i64 }
 enum Status { Ready, Failed(msg: str) }
+enum Shape { Rect(width: f64, height: f64) }
 
 let repo: Repo = Repo { name: "rodeo", stars: 1 }
 let s: Status = Failed(msg: "nope")
+let r: Shape = Rect(width: 2.0, height: 3.0)
 ```
 
 - Struct literal: `T { field: value, ... }`. Every field is required. Field order does not matter. Trailing commas are allowed. No extra fields.
 - Enum variant with no payload: `Ready`.
-- Enum variant with payload: `Failed(msg: "nope")`. Payload names and types are required at the declaration and at construction.
+- Enum variant with payload: `Failed(msg: "nope")` or `Rect(width: 2.0, height: 3.0)`. Payload names and types are required at the declaration, construction, and match. Field order must match the declaration.
 - Field access: `repo.name`.
 
 Built-in `Error` is a struct:
@@ -138,7 +140,7 @@ match status {
 - `where cond` keeps items for which `cond` is `true`. `cond` may use the loop variable.
 - `break` and `continue` work in `for` and `while`.
 - `match` is exhaustive. Every variant of an enum, both `Ok` and `Err` of a `!T`, or both `true` and `false` must appear. `_` is a wildcard arm and must be last if present.
-- Match payload bindings are typed: `Failed(msg: str)`, `Ok(value: T)`, `Err(error: Error)`.
+- Match payload bindings are typed: `Failed(msg: str)`, `Rect(width: f64, height: f64)`, `Ok(value: T)`, `Err(error: Error)`.
 
 ## 8. Strings
 
@@ -410,7 +412,7 @@ program     := { item }
 item        := struct_decl | enum_decl | fn_decl
 struct_decl := "struct" IDENT "{" { IDENT ":" type [","] } "}"
 enum_decl   := "enum" IDENT "{" { variant [","] } "}"
-variant     := IDENT [ "(" IDENT ":" type ")" ]
+variant     := IDENT [ "(" IDENT ":" type { "," IDENT ":" type } ")" ]
 fn_decl     := "fn" IDENT "(" [ params ] ")" "->" type block
 params      := param { "," param } [","]
 param       := IDENT ":" type

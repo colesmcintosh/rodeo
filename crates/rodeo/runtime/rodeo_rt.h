@@ -133,6 +133,7 @@ void rd_struct_set(RdVal st, int64_t i, const char *name, RdVal v);
 RdVal rd_struct_get(RdVal st, const char *name);
 
 RdVal rd_enum_new(const char *name, int has_payload, RdVal payload);
+RdVal rd_enum_fields(const char *name, int n, const char **fields, RdVal *vals);
 
 RdVal rd_str_len(RdVal s);
 RdVal rd_str_lines(RdVal s);

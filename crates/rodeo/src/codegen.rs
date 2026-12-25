@@ -296,19 +296,23 @@ impl Gen {
                             escape_c(name)
                         );
                     }
-                    if let Some((b, _)) = binding {
-                        if name == "Ok" {
+                    if name == "Ok" {
+                        if let Some((b, _)) = binding.first() {
                             let _ = writeln!(
                                 self.out,
                                 "        RdVal {} = _m.as.st->fields[0];",
                                 sanitize(b)
                             );
-                        } else if name == "Err" {
+                        }
+                    } else if name == "Err" {
+                        if let Some((b, _)) = binding.first() {
                             let _ = writeln!(self.out, "        RdVal {} = _m;", sanitize(b));
-                        } else {
+                        }
+                    } else {
+                        for (i, (b, _)) in binding.iter().enumerate() {
                             let _ = writeln!(
                                 self.out,
-                                "        RdVal {} = _m.as.st->fields[0];",
+                                "        RdVal {} = _m.as.st->fields[{i}];",
                                 sanitize(b)
                             );
                         }
@@ -559,11 +563,24 @@ impl Gen {
                 return format!("{c}({})", argv.join(", "));
             }
             if self.enums.contains_key(&name) {
-                let payload = argv.first().cloned().unwrap_or_else(|| "rd_void()".into());
+                if argv.len() <= 1 {
+                    let payload = argv.first().cloned().unwrap_or_else(|| "rd_void()".into());
+                    return format!(
+                        "rd_enum_new(\"{}\", {}, {payload})",
+                        escape_c(&name),
+                        if argv.is_empty() { 0 } else { 1 }
+                    );
+                }
+                let names = args
+                    .iter()
+                    .map(|a| format!("\"{}\"", escape_c(a.name.as_deref().unwrap_or("payload"))))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return format!(
-                    "rd_enum_new(\"{}\", {}, {payload})",
+                    "rd_enum_fields(\"{}\", {}, (const char *[]){{{names}}}, (RdVal[]){{{}}})",
                     escape_c(&name),
-                    if argv.is_empty() { 0 } else { 1 }
+                    argv.len(),
+                    argv.join(", ")
                 );
             }
             if self.structs.contains_key(&name) || name.contains('.') && !name.starts_with("rd_") {
