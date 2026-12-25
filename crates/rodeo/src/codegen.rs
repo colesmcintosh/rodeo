@@ -24,6 +24,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         natives: HashMap::new(),
         fns: HashMap::new(),
         current_native_abi: false,
+        locals: HashMap::new(),
         unbox: epilogue.is_none(),
     };
     g.collect(program);
@@ -86,6 +87,7 @@ struct Gen {
     natives: HashMap<String, Native>,
     fns: HashMap<String, FnSig>,
     current_native_abi: bool,
+    locals: HashMap<String, Type>,
     unbox: bool,
 }
 
@@ -211,6 +213,10 @@ impl Gen {
         self.in_main = f.name == "main";
         self.current_native_abi = false;
         self.natives.clear();
+        self.locals.clear();
+        for p in &f.params {
+            self.locals.insert(p.name.clone(), p.ty.clone());
+        }
         let _ = writeln!(
             self.out,
             "RdVal rd_fn_{}({}) {{",
@@ -267,6 +273,10 @@ impl Gen {
         self.current_ret = Some(f.ret.clone());
         self.current_native_abi = true;
         self.natives.clear();
+        self.locals.clear();
+        for p in &f.params {
+            self.locals.insert(p.name.clone(), p.ty.clone());
+        }
         let _ = writeln!(
             self.out,
             "{} rd_impl_{}({}) {{",
@@ -370,11 +380,13 @@ impl Gen {
                             native_c_type(native)
                         );
                         self.natives.insert(name.clone(), native);
+                        self.locals.insert(name.clone(), ty.clone());
                         return;
                     }
                 }
                 let v = self.emit_expr(value);
                 let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
+                self.locals.insert(name.clone(), ty.clone());
             }
             Stmt::Assign { target, value, .. } => {
                 if let ExprKind::Ident(name) = &target.kind {
@@ -503,11 +515,12 @@ impl Gen {
             }
             Stmt::For {
                 name,
+                ty,
                 iter,
                 filter,
                 body,
                 ..
-            } => self.emit_for(name, iter, filter.as_ref(), body),
+            } => self.emit_for(name, ty, iter, filter.as_ref(), body),
             Stmt::Match {
                 scrutinee, arms, ..
             } => self.emit_match(scrutinee, arms),
@@ -518,7 +531,14 @@ impl Gen {
         }
     }
 
-    fn emit_for(&mut self, name: &str, iter: &ForIter, filter: Option<&Expr>, body: &Block) {
+    fn emit_for(
+        &mut self,
+        name: &str,
+        ty: &Type,
+        iter: &ForIter,
+        filter: Option<&Expr>,
+        body: &Block,
+    ) {
         match iter {
             ForIter::Range { start, end, .. } => {
                 let a = self.emit_expr(start);
@@ -535,6 +555,7 @@ impl Gen {
                 } else {
                     let _ = writeln!(self.out, "        RdVal {} = rd_i64({i});", sanitize(name));
                 }
+                self.locals.insert(name.to_string(), ty.clone());
                 if let Some(filter) = filter {
                     if let Some((Native::Bool, c)) = self.emit_native(filter) {
                         let _ = writeln!(self.out, "        if (!({c})) continue;");
@@ -561,11 +582,25 @@ impl Gen {
                     "        RdVal {} = {list}.as.list->data[{i}];",
                     sanitize(name)
                 );
+                self.locals.insert(name.to_string(), ty.clone());
+                if let Some(native) = native_of(ty) {
+                    let _ = writeln!(
+                        self.out,
+                        "        {} {} = {}.{};",
+                        native_c_type(native),
+                        native_name(name),
+                        sanitize(name),
+                        native_field(native)
+                    );
+                    self.natives.insert(name.to_string(), native);
+                }
                 if let Some(filter) = filter {
                     let c = self.emit_expr(filter);
                     let _ = writeln!(self.out, "        if (!{}.as.b) continue;", c);
                 }
                 self.emit_block(body);
+                self.natives.remove(name);
+                self.locals.remove(name);
                 self.out.push_str("    }\n");
             }
         }
@@ -644,13 +679,17 @@ impl Gen {
             }
             ExprKind::Field { base, name } => {
                 let b = self.emit_expr(base);
-                let _ = writeln!(
-                    self.out,
-                    "    {{ RdVal _b = {}; for (int64_t _i = 0; _i < _b.as.st->len; _i++) if (strcmp(_b.as.st->names[_i], \"{}\") == 0) _b.as.st->fields[_i] = {}; }}",
-                    b,
-                    escape_c(name),
-                    value
-                );
+                if let Some(idx) = self.field_offset(base, name) {
+                    let _ = writeln!(self.out, "    {b}.as.st->fields[{idx}] = {value};");
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "    {{ RdVal _b = {}; for (int64_t _i = 0; _i < _b.as.st->len; _i++) if (strcmp(_b.as.st->names[_i], \"{}\") == 0) _b.as.st->fields[_i] = {}; }}",
+                        b,
+                        escape_c(name),
+                        value
+                    );
+                }
             }
             ExprKind::Index { base, index } => {
                 let b = self.emit_expr(base);
@@ -769,8 +808,8 @@ impl Gen {
                 self.emit_short_circuit(*op, left, right)
             }
             ExprKind::Binary { op, left, right } => {
-                if let Some((native, expr)) = self.emit_native(expr) {
-                    return box_native(native, &expr);
+                if let Some((native, cexpr)) = self.emit_native(expr) {
+                    return box_native(native, &cexpr);
                 }
                 let a = self.emit_expr(left);
                 let b = self.emit_expr(right);
@@ -798,7 +837,11 @@ impl Gen {
                     }
                 }
                 let b = self.emit_expr(base);
-                format!("rd_struct_get({b}, \"{}\")", escape_c(name))
+                if let Some(idx) = self.field_offset(base, name) {
+                    format!("{b}.as.st->fields[{idx}]")
+                } else {
+                    format!("rd_struct_get({b}, \"{}\")", escape_c(name))
+                }
             }
             ExprKind::Index { base, index } => {
                 let b = self.emit_expr(base);
@@ -1222,6 +1265,16 @@ impl Gen {
                 .get(name)
                 .copied()
                 .map(|native| (native, native_name(name))),
+            ExprKind::Field { base, name } => {
+                let idx = self.field_offset(base, name)?;
+                let fty = self.field_type(base, name)?;
+                let native = native_of(&fty)?;
+                let b = self.emit_expr(base);
+                Some((
+                    native,
+                    format!("{b}.as.st->fields[{idx}].{}", native_field(native)),
+                ))
+            }
             ExprKind::Call {
                 callee,
                 args,
@@ -1317,6 +1370,51 @@ impl Gen {
                     _ => None,
                 }
             }
+            _ => None,
+        }
+    }
+
+    fn field_offset(&self, base: &Expr, name: &str) -> Option<usize> {
+        let ty = self.expr_struct_name(base)?;
+        self.structs
+            .get(&ty)?
+            .iter()
+            .position(|field| field == name)
+    }
+
+    fn field_type(&self, base: &Expr, name: &str) -> Option<Type> {
+        let ty = self.expr_struct_name(base)?;
+        self.field_tys
+            .get(&ty)?
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, t)| t.clone())
+    }
+
+    fn expr_struct_name(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => match self.locals.get(name).map(|t| &t.kind) {
+                Some(TypeKind::Named { name, .. }) if self.structs.contains_key(name) => {
+                    Some(name.clone())
+                }
+                _ => None,
+            },
+            ExprKind::Field { base, name } => {
+                let parent = self.expr_struct_name(base)?;
+                self.field_tys.get(&parent)?.iter().find_map(|(field, ty)| {
+                    if field == name {
+                        match &ty.kind {
+                            TypeKind::Named { name, .. } if self.structs.contains_key(name) => {
+                                Some(name.clone())
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            }
+            ExprKind::Group(inner) => self.expr_struct_name(inner),
             _ => None,
         }
     }
