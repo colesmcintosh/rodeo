@@ -32,7 +32,8 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/rodeo dist/rodeo
-          tar -C dist -czf rodeo-${{ matrix.target }}.tar.gz rodeo
+          cp LICENSE dist/LICENSE
+          tar -C dist -czf rodeo-${{ matrix.target }}.tar.gz rodeo LICENSE
       - name: Upload
         uses: softprops/action-gh-release@v2
         with:
