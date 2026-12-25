@@ -1,4 +1,4 @@
-struct Repo { name: str, stargazers_count: i64, language: str }
+struct Repo { name: str, stargazers_count: i64 }
 
 fn name_key(repo: Repo) -> str {
     return repo.name
@@ -38,7 +38,7 @@ fn main() -> !void {
         if shown >= limit {
             break
         }
-        print("{repo.name}  stars={repo.stargazers_count}  language={repo.language}")
+        print("{repo.name}  stars={repo.stargazers_count}")
         shown = shown + 1
     }
 }
