@@ -49,6 +49,86 @@ pub fn parse(file: &str, tokens: Vec<Token>) -> ParseOutput {
     .parse_program()
 }
 
+/// One REPL input: a top-level item, a statement, or a bare expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReplInput {
+    Empty,
+    Item(Item),
+    Stmt(Stmt),
+}
+
+pub struct ReplParseOutput {
+    pub input: ReplInput,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parse a single REPL entry. Top-level `struct` / `enum` / `fn` are items;
+/// everything else is parsed as a statement (bindings, control flow, expressions).
+pub fn parse_repl(file: &str, tokens: Vec<Token>) -> ReplParseOutput {
+    Parser {
+        file: file.to_string(),
+        tokens,
+        index: 0,
+        diagnostics: Vec::new(),
+        allow_struct_lit: true,
+        depth: 0,
+    }
+    .parse_repl_input()
+}
+
+/// True when the source looks unfinished: open delimiters, or a trailing
+/// operator / comma / `.` / `:` that the grammar treats as a continued line.
+pub fn repl_needs_more(source: &str) -> bool {
+    let mut paren = 0i32;
+    let mut brace = 0i32;
+    let mut bracket = 0i32;
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' if chars.peek() == Some(&'/') => {
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                while let Some(n) = chars.next() {
+                    if n == '\\' {
+                        let _ = chars.next();
+                    } else if n == '"' {
+                        break;
+                    }
+                }
+            }
+            '(' => paren += 1,
+            ')' => paren -= 1,
+            '{' => brace += 1,
+            '}' => brace -= 1,
+            '[' => bracket += 1,
+            ']' => bracket -= 1,
+            _ => {}
+        }
+    }
+    if paren > 0 || brace > 0 || bracket > 0 {
+        return true;
+    }
+    let trimmed = source.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    matches!(
+        trimmed.chars().last(),
+        Some('+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '&' | '|' | ',' | '.' | ':')
+    ) || trimmed.ends_with("&&")
+        || trimmed.ends_with("||")
+        || trimmed.ends_with("==")
+        || trimmed.ends_with("!=")
+        || trimmed.ends_with("<=")
+        || trimmed.ends_with(">=")
+        || trimmed.ends_with("->")
+}
+
 const MAX_NESTING: u32 = 256;
 
 struct Parser {
@@ -74,6 +154,40 @@ impl Parser {
         }
         ParseOutput {
             program: Program { items },
+            diagnostics: self.diagnostics,
+        }
+    }
+
+    fn parse_repl_input(mut self) -> ReplParseOutput {
+        self.skip_newlines();
+        if self.at_eof() {
+            return ReplParseOutput {
+                input: ReplInput::Empty,
+                diagnostics: self.diagnostics,
+            };
+        }
+        let input = match self.peek_kind() {
+            TokenKind::Struct | TokenKind::Enum | TokenKind::Fn => match self.parse_item() {
+                Some(item) => ReplInput::Item(item),
+                None => ReplInput::Empty,
+            },
+            _ => match self.parse_stmt() {
+                Some(stmt) => ReplInput::Stmt(stmt),
+                None => ReplInput::Empty,
+            },
+        };
+        self.skip_newlines();
+        if !self.at_eof() {
+            let span = self.peek_span();
+            self.error(
+                span,
+                "E0167",
+                "unexpected input after the REPL entry",
+                "enter one definition, statement, or expression at a time",
+            );
+        }
+        ReplParseOutput {
+            input,
             diagnostics: self.diagnostics,
         }
     }
@@ -1377,6 +1491,36 @@ mod tests {
             parsed.diagnostics
         );
         parsed.program
+    }
+
+    #[test]
+    fn parse_repl_accepts_stmt_and_item() {
+        let lexed = lex("t.rodeo", "let n: i64 = 42");
+        let parsed = parse_repl("t.rodeo", lexed.tokens);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        match parsed.input {
+            ReplInput::Stmt(Stmt::Let { name, .. }) => assert_eq!(name, "n"),
+            other => panic!("expected let, got {other:?}"),
+        }
+
+        let lexed = lex(
+            "t.rodeo",
+            "fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}",
+        );
+        let parsed = parse_repl("t.rodeo", lexed.tokens);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        match parsed.input {
+            ReplInput::Item(Item::Fn(f)) => assert_eq!(f.name, "add"),
+            other => panic!("expected fn, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn repl_needs_more_when_braces_are_open() {
+        assert!(repl_needs_more("fn add(a: i64, b: i64) -> i64 {"));
+        assert!(repl_needs_more("if true {"));
+        assert!(!repl_needs_more("let n: i64 = 42"));
+        assert!(repl_needs_more("1 +"));
     }
 
     #[test]

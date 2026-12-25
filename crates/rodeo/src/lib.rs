@@ -9,6 +9,7 @@ pub mod driver;
 pub mod fmt;
 pub mod lexer;
 pub mod parser;
+pub mod repl;
 pub mod span;
 pub mod stdlib;
 pub mod types;

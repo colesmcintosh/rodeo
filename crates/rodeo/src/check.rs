@@ -12,6 +12,12 @@ pub struct CheckOutput {
 type EnumVariants = Vec<(String, Vec<(String, Ty)>)>;
 
 pub fn check(file: &str, program: &Program) -> CheckOutput {
+    check_with(file, program, false)
+}
+
+/// Type-check a program. When `repl` is true, a top-level `!T` expression in
+/// `main` may be left unused so the REPL can print the result.
+pub fn check_with(file: &str, program: &Program, repl: bool) -> CheckOutput {
     let mut cx = Checker {
         file: file.to_string(),
         diagnostics: Vec::new(),
@@ -21,11 +27,43 @@ pub fn check(file: &str, program: &Program) -> CheckOutput {
         scopes: vec![HashMap::new()],
         current_ret: Ty::Void,
         in_loop: 0,
+        repl,
+        repl_main: false,
+        last_expr_ty: None,
     };
     cx.collect(program);
     cx.check_program(program);
     CheckOutput {
         diagnostics: cx.diagnostics,
+    }
+}
+
+pub struct ReplCheckOutput {
+    pub diagnostics: Vec<Diagnostic>,
+    pub expr_ty: Option<Ty>,
+}
+
+/// Type-check a synthetic REPL program and return the type of the last
+/// top-level expression in `main`, if any.
+pub fn check_repl(file: &str, program: &Program) -> ReplCheckOutput {
+    let mut cx = Checker {
+        file: file.to_string(),
+        diagnostics: Vec::new(),
+        structs: HashMap::new(),
+        enums: HashMap::new(),
+        fns: HashMap::new(),
+        scopes: vec![HashMap::new()],
+        current_ret: Ty::Void,
+        in_loop: 0,
+        repl: true,
+        repl_main: false,
+        last_expr_ty: None,
+    };
+    cx.collect(program);
+    cx.check_program(program);
+    ReplCheckOutput {
+        diagnostics: cx.diagnostics,
+        expr_ty: cx.last_expr_ty,
     }
 }
 
@@ -43,6 +81,9 @@ struct Checker {
     scopes: Vec<HashMap<String, Binding>>,
     current_ret: Ty,
     in_loop: i32,
+    repl: bool,
+    repl_main: bool,
+    last_expr_ty: Option<Ty>,
 }
 
 impl Checker {
@@ -197,6 +238,7 @@ impl Checker {
 
     fn check_fn(&mut self, f: &FnDecl) {
         self.scopes = vec![HashMap::new()];
+        self.repl_main = self.repl && f.name == "main";
         self.current_ret = self.resolve_type(&f.ret);
         for p in &f.params {
             let ty = self.resolve_type(&p.ty);
@@ -369,7 +411,10 @@ impl Checker {
             } => self.check_match(scrutinee, arms, *span),
             Stmt::Expr { expr, span } => {
                 let ty = self.check_expr(expr, None);
-                if ty.is_result() {
+                if self.repl_main && self.scopes.len() == 1 {
+                    self.last_expr_ty = Some(ty.clone());
+                }
+                if ty.is_result() && !(self.repl_main && self.scopes.len() == 1) {
                     self.error(
                         *span,
                         "E0213",
@@ -1731,12 +1776,16 @@ fn stmt_returns(stmt: &Stmt) -> bool {
 }
 
 pub fn compile_check(file: &str, source: &str) -> (Vec<Diagnostic>, Program) {
+    compile_check_with(file, source, false)
+}
+
+pub fn compile_check_with(file: &str, source: &str, repl: bool) -> (Vec<Diagnostic>, Program) {
     let lexed = crate::lexer::lex(file, source);
     let parsed = crate::parser::parse(file, lexed.tokens);
     let mut diagnostics = lexed.diagnostics;
     diagnostics.extend(parsed.diagnostics);
     if diagnostics.is_empty() {
-        let checked = check(file, &parsed.program);
+        let checked = check_with(file, &parsed.program, repl);
         diagnostics.extend(checked.diagnostics);
     }
     (diagnostics, parsed.program)

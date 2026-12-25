@@ -304,7 +304,7 @@ fn format_expr(expr: &Expr) -> String {
     }
 }
 
-fn format_type(ty: &Type) -> String {
+pub fn format_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::List(inner) => format!("[{}]", format_type(inner)),
         TypeKind::Map { key, value } => format!("{{{}: {}}}", format_type(key), format_type(value)),
