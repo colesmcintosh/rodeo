@@ -48,9 +48,15 @@ typedef struct RdVal {
 
 struct RdList {
     RdVal *data;
+    int64_t *idata;
     int64_t len;
     int64_t cap;
+    int elem; /* 0 = boxed RdVal, 1 = unboxed i64 */
 };
+
+RdVal rd_list_new_i64(void);
+RdVal rd_list_push_i64(RdVal list, int64_t item);
+int64_t rd_list_get_i64(RdVal list, int64_t index);
 
 typedef struct {
     RdStr key_s;
@@ -181,6 +187,22 @@ RdVal rd_http_get(RdVal url);
 RdVal rd_http_get_timeout(RdVal url, RdVal timeout);
 RdVal rd_http_post(RdVal url, RdVal body);
 RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
+typedef struct {
+    const char *p;
+    const char *err;
+} RdJson;
+
+void rd_json_init(RdJson *j, RdVal s);
+RdVal rd_json_finish(RdJson *j, RdVal v);
+void rd_json_ws(RdJson *j);
+int rd_json_take(RdJson *j, char c);
+RdVal rd_json_read_str(RdJson *j);
+RdVal rd_json_read_i64(RdJson *j);
+RdVal rd_json_read_f64(RdJson *j);
+RdVal rd_json_read_bool(RdJson *j);
+void rd_json_skip_value(RdJson *j);
+int rd_json_read_key(RdJson *j, const char **name, int64_t *len);
+RdVal rd_json_read_desc(RdJson *j, const char *desc);
 RdVal rd_json_parse(RdVal s, const char *desc);
 RdVal rd_json_stringify(RdVal v);
 

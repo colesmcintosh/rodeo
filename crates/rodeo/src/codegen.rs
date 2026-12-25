@@ -18,11 +18,34 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         current_ret: None,
         main_epilogue: epilogue.map(str::to_string),
         in_main: false,
+        json_ids: HashMap::new(),
+        json_protos: String::new(),
+        json_defs: String::new(),
+        natives: HashMap::new(),
+        fns: HashMap::new(),
+        current_native_abi: false,
+        locals: HashMap::new(),
+        unbox: epilogue.is_none(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
     for item in &program.items {
         if let Item::Fn(f) = item {
+            let sig = g.fns.get(&f.name).cloned().unwrap_or(FnSig {
+                params: vec![],
+                ret_native: None,
+                ret_void: true,
+                native_abi: false,
+            });
+            if sig.native_abi {
+                let _ = writeln!(
+                    g.out,
+                    "{} rd_impl_{}({});",
+                    native_ret_c(&sig),
+                    sanitize(&f.name),
+                    native_params_decl(f)
+                );
+            }
             let _ = writeln!(
                 g.out,
                 "RdVal rd_fn_{}({});",
@@ -32,11 +55,17 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         }
     }
     g.out.push('\n');
+    let mut body = String::new();
+    std::mem::swap(&mut g.out, &mut body);
     for item in &program.items {
         if let Item::Fn(f) = item {
             g.emit_fn(f);
         }
     }
+    std::mem::swap(&mut g.out, &mut body);
+    g.out.push_str(&g.json_protos);
+    g.out.push_str(&body);
+    g.out.push_str(&g.json_defs);
     g.out.push_str(
         "int main(int argc, char **argv) {\n    rd_init(argc, argv);\n    return rd_main_status(rd_fn_main());\n}\n",
     );
@@ -52,6 +81,31 @@ struct Gen {
     current_ret: Option<Type>,
     main_epilogue: Option<String>,
     in_main: bool,
+    json_ids: HashMap<String, u32>,
+    json_protos: String,
+    json_defs: String,
+    natives: HashMap<String, Native>,
+    fns: HashMap<String, FnSig>,
+    current_native_abi: bool,
+    locals: HashMap<String, Type>,
+    /// REPL snapshots read locals by their Rodeo names as `RdVal`. Keep boxed
+    /// locals when an epilogue is present so those names stay valid.
+    unbox: bool,
+}
+
+#[derive(Clone)]
+struct FnSig {
+    params: Vec<Option<Native>>,
+    ret_native: Option<Native>,
+    ret_void: bool,
+    native_abi: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Native {
+    I64,
+    F64,
+    Bool,
 }
 
 impl Gen {
@@ -75,6 +129,38 @@ impl Gen {
             "http.Response".into(),
             vec!["status".into(), "body".into(), "ok".into()],
         );
+        self.field_tys.insert(
+            "Error".into(),
+            vec![
+                ("msg".into(), named_ty("str")),
+                ("code".into(), named_ty("str")),
+            ],
+        );
+        self.field_tys.insert(
+            "fs.Entry".into(),
+            vec![
+                ("path".into(), named_ty("str")),
+                ("is_file".into(), named_ty("bool")),
+                ("is_dir".into(), named_ty("bool")),
+                ("size".into(), named_ty("i64")),
+            ],
+        );
+        self.field_tys.insert(
+            "proc.Output".into(),
+            vec![
+                ("stdout".into(), named_ty("str")),
+                ("stderr".into(), named_ty("str")),
+                ("status".into(), named_ty("i64")),
+            ],
+        );
+        self.field_tys.insert(
+            "http.Response".into(),
+            vec![
+                ("status".into(), named_ty("i64")),
+                ("body".into(), named_ty("str")),
+                ("ok".into(), named_ty("bool")),
+            ],
+        );
         for item in &program.items {
             match item {
                 Item::Struct(s) => {
@@ -95,20 +181,68 @@ impl Gen {
                         self.enums.insert(v.name.clone(), e.name.clone());
                     }
                 }
-                Item::Fn(_) => {}
+                Item::Fn(f) => {
+                    let params: Vec<Option<Native>> =
+                        f.params.iter().map(|p| native_of(&p.ty)).collect();
+                    let ret_void = returns_voidish(&f.ret);
+                    let ret_native = if ret_void { None } else { native_of(&f.ret) };
+                    let native_abi = f.name != "main"
+                        && params.iter().all(|p| p.is_some())
+                        && (ret_void || ret_native.is_some())
+                        && !is_result_type(&f.ret);
+                    self.fns.insert(
+                        f.name.clone(),
+                        FnSig {
+                            params,
+                            ret_native,
+                            ret_void,
+                            native_abi,
+                        },
+                    );
+                }
             }
         }
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
+        let sig = self.fns.get(&f.name).cloned();
+        if sig.as_ref().is_some_and(|s| s.native_abi) {
+            self.emit_native_fn(f, sig.as_ref().unwrap());
+            self.emit_trampoline(f, sig.as_ref().unwrap());
+            return;
+        }
         self.current_ret = Some(f.ret.clone());
         self.in_main = f.name == "main";
+        self.current_native_abi = false;
+        self.natives.clear();
+        self.locals.clear();
+        for p in &f.params {
+            self.locals.insert(p.name.clone(), p.ty.clone());
+        }
         let _ = writeln!(
             self.out,
             "RdVal rd_fn_{}({}) {{",
             sanitize(&f.name),
             params_decl(f)
         );
+        for p in &f.params {
+            if let Some(native) = native_of(&p.ty) {
+                let src = sanitize(&p.name);
+                let dst = native_name(&p.name);
+                match native {
+                    Native::I64 => {
+                        let _ = writeln!(self.out, "    int64_t {dst} = {src}.as.i;");
+                    }
+                    Native::F64 => {
+                        let _ = writeln!(self.out, "    double {dst} = {src}.as.f;");
+                    }
+                    Native::Bool => {
+                        let _ = writeln!(self.out, "    int {dst} = {src}.as.b;");
+                    }
+                }
+                self.natives.insert(p.name.clone(), native);
+            }
+        }
         self.emit_block(&f.body);
         self.emit_main_epilogue();
         if is_result_type(&f.ret) && returns_voidish(&f.ret) {
@@ -122,6 +256,8 @@ impl Gen {
         self.out.push_str("}\n\n");
         self.current_ret = None;
         self.in_main = false;
+        self.current_native_abi = false;
+        self.natives.clear();
     }
 
     fn emit_main_epilogue(&mut self) {
@@ -135,6 +271,84 @@ impl Gen {
         }
     }
 
+    fn emit_native_fn(&mut self, f: &FnDecl, sig: &FnSig) {
+        self.current_ret = Some(f.ret.clone());
+        self.current_native_abi = true;
+        self.natives.clear();
+        self.locals.clear();
+        for p in &f.params {
+            self.locals.insert(p.name.clone(), p.ty.clone());
+        }
+        let _ = writeln!(
+            self.out,
+            "{} rd_impl_{}({}) {{",
+            native_ret_c(sig),
+            sanitize(&f.name),
+            native_params_decl(f)
+        );
+        for p in &f.params {
+            if let Some(native) = native_of(&p.ty) {
+                self.natives.insert(p.name.clone(), native);
+                let _ = writeln!(
+                    self.out,
+                    "    {} {} = {};",
+                    native_c_type(native),
+                    native_name(&p.name),
+                    sanitize(&p.name)
+                );
+            }
+        }
+        self.emit_block(&f.body);
+        if sig.ret_void {
+            self.out.push_str("    return;\n");
+        } else {
+            self.out
+                .push_str("    rd_abort(\"missing return\");\n    return 0;\n");
+        }
+        self.out.push_str("}\n\n");
+        self.current_ret = None;
+        self.current_native_abi = false;
+        self.natives.clear();
+    }
+
+    fn emit_trampoline(&mut self, f: &FnDecl, sig: &FnSig) {
+        let _ = writeln!(
+            self.out,
+            "RdVal rd_fn_{}({}) {{",
+            sanitize(&f.name),
+            params_decl(f)
+        );
+        let args = f
+            .params
+            .iter()
+            .map(|p| {
+                let n = sanitize(&p.name);
+                match native_of(&p.ty) {
+                    Some(Native::I64) => format!("{n}.as.i"),
+                    Some(Native::F64) => format!("{n}.as.f"),
+                    Some(Native::Bool) => format!("{n}.as.b"),
+                    None => n,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if sig.ret_void {
+            let _ = writeln!(self.out, "    rd_impl_{}({args});", sanitize(&f.name));
+            if is_result_type(&f.ret) {
+                self.out.push_str("    return rd_ok(rd_void());\n");
+            } else {
+                self.out.push_str("    return rd_void();\n");
+            }
+        } else if let Some(native) = sig.ret_native {
+            let _ = writeln!(
+                self.out,
+                "    return {};",
+                box_native(native, &format!("rd_impl_{}({args})", sanitize(&f.name)))
+            );
+        }
+        self.out.push_str("}\n\n");
+    }
+
     fn emit_block(&mut self, block: &Block) {
         for stmt in &block.stmts {
             self.emit_stmt(stmt);
@@ -143,29 +357,82 @@ impl Gen {
 
     fn emit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { name, value, .. } => {
-                let v = self.emit_expr(value);
-                let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
-            }
-            Stmt::Assign { target, value, .. } => {
-                if let (
-                    ExprKind::Ident(name),
-                    ExprKind::Binary {
-                        op: BinaryOp::Add,
-                        left,
-                        right,
-                    },
-                ) = (&target.kind, &value.kind)
-                {
-                    if matches!(&left.kind, ExprKind::Ident(n) if n == name) {
-                        let rhs = self.emit_expr(right);
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                if self.unbox {
+                    if let Some(native) = native_of(ty) {
+                        let dst = native_name(name);
+                        if let Some((got, expr)) = self.emit_native(value) {
+                            if got == native {
+                                let _ = writeln!(
+                                    self.out,
+                                    "    {} {dst} = {expr};",
+                                    native_c_type(native)
+                                );
+                                self.natives.insert(name.clone(), native);
+                                return;
+                            }
+                        }
+                        let v = self.emit_expr(value);
+                        let field = native_field(native);
                         let _ = writeln!(
                             self.out,
-                            "    {} = rd_str_append({}, {});",
-                            sanitize(name),
-                            sanitize(name),
-                            rhs
+                            "    {} {dst} = {v}.{field};",
+                            native_c_type(native)
                         );
+                        self.natives.insert(name.clone(), native);
+                        self.locals.insert(name.clone(), ty.clone());
+                        return;
+                    }
+                }
+                if is_i64_list(ty)
+                    && matches!(value.kind, ExprKind::List(ref items) if items.is_empty())
+                {
+                    let _ = writeln!(
+                        self.out,
+                        "    RdVal {} = rd_list_new_i64();",
+                        sanitize(name)
+                    );
+                    self.locals.insert(name.clone(), ty.clone());
+                } else {
+                    let v = self.emit_expr(value);
+                    let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
+                    self.locals.insert(name.clone(), ty.clone());
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let ExprKind::Ident(name) = &target.kind {
+                    if let Some(native) = self.natives.get(name).copied() {
+                        if let Some((got, expr)) = self.emit_native(value) {
+                            if got == native {
+                                let _ = writeln!(self.out, "    {} = {expr};", native_name(name));
+                                return;
+                            }
+                        }
+                        let v = self.emit_expr(value);
+                        let _ = writeln!(
+                            self.out,
+                            "    {} = {v}.{};",
+                            native_name(name),
+                            native_field(native)
+                        );
+                        return;
+                    }
+                    let mut parts = Vec::new();
+                    flatten_add(value, &mut parts);
+                    if parts.len() >= 2 && matches!(&parts[0].kind, ExprKind::Ident(n) if n == name)
+                    {
+                        for part in parts.iter().skip(1) {
+                            let rhs = self.emit_expr(part);
+                            let _ = writeln!(
+                                self.out,
+                                "    {} = rd_str_append({}, {});",
+                                sanitize(name),
+                                sanitize(name),
+                                rhs
+                            );
+                        }
                         return;
                     }
                 }
@@ -175,8 +442,8 @@ impl Gen {
             Stmt::Return { value, .. } => {
                 self.emit_main_epilogue();
                 if let Some(value) = value {
-                    let v = self.emit_expr(value);
                     if self.current_ret.as_ref().is_some_and(is_result_type) {
+                        let v = self.emit_expr(value);
                         let tmp = self.fresh("ret");
                         let _ = writeln!(self.out, "    RdVal {tmp} = {v};");
                         let _ = writeln!(
@@ -184,7 +451,22 @@ impl Gen {
                             "    if ({tmp}.tag == RD_OK || {tmp}.tag == RD_ERR) return {tmp};"
                         );
                         let _ = writeln!(self.out, "    return rd_ok({tmp});");
+                    } else if let Some(ret) = self.current_ret.as_ref().and_then(native_of) {
+                        if self.emitting_native_ret() {
+                            if let Some((got, expr)) = self.emit_native(value) {
+                                if got == ret {
+                                    let _ = writeln!(self.out, "    return {expr};");
+                                    return;
+                                }
+                            }
+                            let v = self.emit_expr(value);
+                            let _ = writeln!(self.out, "    return {v}.{};", native_field(ret));
+                        } else {
+                            let v = self.emit_expr(value);
+                            let _ = writeln!(self.out, "    return {};", v);
+                        }
                     } else {
+                        let v = self.emit_expr(value);
                         let _ = writeln!(self.out, "    return {};", v);
                     }
                 } else if self
@@ -192,7 +474,13 @@ impl Gen {
                     .as_ref()
                     .is_some_and(|ty| is_result_type(ty) && returns_voidish(ty))
                 {
-                    self.out.push_str("    return rd_ok(rd_void());\n");
+                    if self.emitting_native_void() {
+                        self.out.push_str("    return;\n");
+                    } else {
+                        self.out.push_str("    return rd_ok(rd_void());\n");
+                    }
+                } else if self.emitting_native_void() {
+                    self.out.push_str("    return;\n");
                 } else {
                     self.out.push_str("    return rd_void();\n");
                 }
@@ -205,8 +493,12 @@ impl Gen {
                 else_branch,
                 ..
             } => {
-                let c = self.emit_expr(cond);
-                let _ = writeln!(self.out, "    if ({}.as.b) {{", c);
+                if let Some((Native::Bool, c)) = self.emit_native(cond) {
+                    let _ = writeln!(self.out, "    if ({c}) {{");
+                } else {
+                    let c = self.emit_expr(cond);
+                    let _ = writeln!(self.out, "    if ({c}.as.b) {{");
+                }
                 self.emit_block(then_block);
                 self.out.push_str("    }");
                 match else_branch {
@@ -225,18 +517,23 @@ impl Gen {
             }
             Stmt::While { cond, body, .. } => {
                 self.out.push_str("    while (1) {\n");
-                let c = self.emit_expr(cond);
-                let _ = writeln!(self.out, "        if (!{}.as.b) break;", c);
+                if let Some((Native::Bool, c)) = self.emit_native(cond) {
+                    let _ = writeln!(self.out, "        if (!({c})) break;");
+                } else {
+                    let c = self.emit_expr(cond);
+                    let _ = writeln!(self.out, "        if (!{c}.as.b) break;");
+                }
                 self.emit_block(body);
                 self.out.push_str("    }\n");
             }
             Stmt::For {
                 name,
+                ty,
                 iter,
                 filter,
                 body,
                 ..
-            } => self.emit_for(name, iter, filter.as_ref(), body),
+            } => self.emit_for(name, ty, iter, filter.as_ref(), body),
             Stmt::Match {
                 scrutinee, arms, ..
             } => self.emit_match(scrutinee, arms),
@@ -247,7 +544,14 @@ impl Gen {
         }
     }
 
-    fn emit_for(&mut self, name: &str, iter: &ForIter, filter: Option<&Expr>, body: &Block) {
+    fn emit_for(
+        &mut self,
+        name: &str,
+        ty: &Type,
+        iter: &ForIter,
+        filter: Option<&Expr>,
+        body: &Block,
+    ) {
         match iter {
             ForIter::Range { start, end, .. } => {
                 let a = self.emit_expr(start);
@@ -258,33 +562,69 @@ impl Gen {
                     "    for (int64_t {i} = {}.as.i; {i} < {}.as.i; {i}++) {{",
                     a, b
                 );
-                let _ = writeln!(self.out, "        RdVal {} = rd_i64({i});", sanitize(name));
+                if self.unbox {
+                    let _ = writeln!(self.out, "        int64_t {} = {i};", native_name(name));
+                    self.natives.insert(name.to_string(), Native::I64);
+                } else {
+                    let _ = writeln!(self.out, "        RdVal {} = rd_i64({i});", sanitize(name));
+                }
+                self.locals.insert(name.to_string(), ty.clone());
                 if let Some(filter) = filter {
-                    let c = self.emit_expr(filter);
-                    let _ = writeln!(self.out, "        if (!{}.as.b) continue;", c);
+                    if let Some((Native::Bool, c)) = self.emit_native(filter) {
+                        let _ = writeln!(self.out, "        if (!({c})) continue;");
+                    } else {
+                        let c = self.emit_expr(filter);
+                        let _ = writeln!(self.out, "        if (!{c}.as.b) continue;");
+                    }
                 }
                 self.emit_block(body);
+                self.natives.remove(name);
                 self.out.push_str("    }\n");
             }
             ForIter::Expr(expr) => {
-                let list = self.emit_expr(expr);
+                let list_expr = self.emit_expr(expr);
+                let list = self.fresh("list");
+                let _ = writeln!(self.out, "    RdVal {list} = {list_expr};");
                 let i = self.fresh("i");
                 let _ = writeln!(
                     self.out,
-                    "    for (int64_t {i} = 0; {i} < {}.as.list->len; {i}++) {{",
-                    list
+                    "    for (int64_t {i} = 0; {i} < {list}.as.list->len; {i}++) {{"
                 );
-                let _ = writeln!(
-                    self.out,
-                    "        RdVal {} = {}.as.list->data[{i}];",
-                    sanitize(name),
-                    list
-                );
+                if self.unbox && is_i64_list(ty) {
+                    let _ = writeln!(
+                        self.out,
+                        "        int64_t {} = rd_list_get_i64({list}, {i});",
+                        native_name(name)
+                    );
+                    self.natives.insert(name.to_string(), Native::I64);
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "        RdVal {} = rd_list_get({list}, rd_i64({i}));",
+                        sanitize(name)
+                    );
+                }
+                self.locals.insert(name.to_string(), ty.clone());
+                if self.unbox {
+                    if let Some(native) = native_of(ty) {
+                        let _ = writeln!(
+                            self.out,
+                            "        {} {} = {}.{};",
+                            native_c_type(native),
+                            native_name(name),
+                            sanitize(name),
+                            native_field(native)
+                        );
+                        self.natives.insert(name.to_string(), native);
+                    }
+                }
                 if let Some(filter) = filter {
                     let c = self.emit_expr(filter);
                     let _ = writeln!(self.out, "        if (!{}.as.b) continue;", c);
                 }
                 self.emit_block(body);
+                self.natives.remove(name);
+                self.locals.remove(name);
                 self.out.push_str("    }\n");
             }
         }
@@ -363,13 +703,17 @@ impl Gen {
             }
             ExprKind::Field { base, name } => {
                 let b = self.emit_expr(base);
-                let _ = writeln!(
-                    self.out,
-                    "    {{ RdVal _b = {}; for (int64_t _i = 0; _i < _b.as.st->len; _i++) if (strcmp(_b.as.st->names[_i], \"{}\") == 0) _b.as.st->fields[_i] = {}; }}",
-                    b,
-                    escape_c(name),
-                    value
-                );
+                if let Some(idx) = self.field_offset(base, name) {
+                    let _ = writeln!(self.out, "    {b}.as.st->fields[{idx}] = {value};");
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "    {{ RdVal _b = {}; for (int64_t _i = 0; _i < _b.as.st->len; _i++) if (strcmp(_b.as.st->names[_i], \"{}\") == 0) _b.as.st->fields[_i] = {}; }}",
+                        b,
+                        escape_c(name),
+                        value
+                    );
+                }
             }
             ExprKind::Index { base, index } => {
                 let b = self.emit_expr(base);
@@ -424,16 +768,30 @@ impl Gen {
             ExprKind::Ident(name) => {
                 if self.enums.contains_key(name) {
                     format!("rd_enum_new(\"{}\", 0, rd_void())", escape_c(name))
+                } else if let Some(native) = self.natives.get(name).copied() {
+                    box_native(native, &native_name(name))
                 } else {
                     sanitize(name)
                 }
             }
             ExprKind::List(items) => {
                 let t = self.fresh("list");
-                let _ = writeln!(self.out, "    RdVal {t} = rd_list_new();");
-                for item in items {
-                    let v = self.emit_expr(item);
-                    let _ = writeln!(self.out, "    rd_list_push({t}, {v});");
+                let all_i64 = !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| matches!(self.emit_native_peek(item), Some(Native::I64)));
+                if all_i64 {
+                    let _ = writeln!(self.out, "    RdVal {t} = rd_list_new_i64();");
+                    for item in items {
+                        let (_, v) = self.emit_native(item).unwrap();
+                        let _ = writeln!(self.out, "    rd_list_push_i64({t}, {v});");
+                    }
+                } else {
+                    let _ = writeln!(self.out, "    RdVal {t} = rd_list_new();");
+                    for item in items {
+                        let v = self.emit_expr(item);
+                        let _ = writeln!(self.out, "    rd_list_push({t}, {v});");
+                    }
                 }
                 t
             }
@@ -486,6 +844,9 @@ impl Gen {
                 self.emit_short_circuit(*op, left, right)
             }
             ExprKind::Binary { op, left, right } => {
+                if let Some((native, cexpr)) = self.emit_native(expr) {
+                    return box_native(native, &cexpr);
+                }
                 let a = self.emit_expr(left);
                 let b = self.emit_expr(right);
                 let f = match op {
@@ -512,16 +873,34 @@ impl Gen {
                     }
                 }
                 let b = self.emit_expr(base);
-                format!("rd_struct_get({b}, \"{}\")", escape_c(name))
+                if let Some(idx) = self.field_offset(base, name) {
+                    format!("{b}.as.st->fields[{idx}]")
+                } else {
+                    format!("rd_struct_get({b}, \"{}\")", escape_c(name))
+                }
             }
             ExprKind::Index { base, index } => {
                 let b = self.emit_expr(base);
                 let i = self.emit_expr(index);
                 let t = self.fresh("idx");
-                let _ = writeln!(
-                    self.out,
-                    "    RdVal {t} = ({b}.tag == RD_MAP) ? rd_map_get({b}, {i}) : rd_list_get({b}, {i});"
-                );
+                if self.expr_is_i64_list(base) {
+                    if let Some((_, iv)) = self.emit_native(index) {
+                        let _ = writeln!(
+                            self.out,
+                            "    RdVal {t} = rd_i64(rd_list_get_i64({b}, {iv}));"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.out,
+                            "    RdVal {t} = rd_i64(rd_list_get_i64({b}, {i}.as.i));"
+                        );
+                    }
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "    RdVal {t} = ({b}.tag == RD_MAP) ? rd_map_get({b}, {i}) : rd_list_get({b}, {i});"
+                    );
+                }
                 t
             }
             ExprKind::Try { expr } => {
@@ -548,15 +927,15 @@ impl Gen {
             argv.push(self.emit_expr(&a.value));
         }
         if call_name(callee).as_deref() == Some("json.parse") {
-            let desc = type_args
-                .first()
-                .map(|t| self.type_desc(t))
-                .unwrap_or_else(|| "any".into());
             let s = argv
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "rd_str_lit(\"\", 0)".into());
-            return format!("rd_json_parse({s}, \"{}\")", escape_c(&desc));
+            if let Some(ty) = type_args.first() {
+                let parser = self.ensure_json_parser(ty);
+                return format!("{parser}({s})");
+            }
+            return format!("rd_json_parse({s}, \"any\")");
         }
         if call_name(callee).as_deref() == Some("json.stringify") {
             let v = argv.first().cloned().unwrap_or_else(|| "rd_void()".into());
@@ -636,6 +1015,36 @@ impl Gen {
                 // not a function
             }
             if !name.contains('.') {
+                if let Some(sig) = self.fns.get(&name).cloned() {
+                    if sig.native_abi {
+                        let mut native_args = Vec::new();
+                        for (i, a) in args.iter().enumerate() {
+                            if let Some(native) = sig.params.get(i).copied().flatten() {
+                                if let Some((got, expr)) = self.emit_native(&a.value) {
+                                    if got == native {
+                                        native_args.push(expr);
+                                        continue;
+                                    }
+                                }
+                                let v = self.emit_expr(&a.value);
+                                native_args.push(format!("{v}.{}", native_field(native)));
+                            } else {
+                                native_args.push(self.emit_expr(&a.value));
+                            }
+                        }
+                        let call =
+                            format!("rd_impl_{}({})", sanitize(&name), native_args.join(", "));
+                        if sig.ret_void {
+                            let t = self.fresh("call");
+                            let _ = writeln!(self.out, "    {call};");
+                            let _ = writeln!(self.out, "    RdVal {t} = rd_void();");
+                            return t;
+                        }
+                        if let Some(ret) = sig.ret_native {
+                            return box_native(ret, &call);
+                        }
+                    }
+                }
                 return format!("rd_fn_{}({})", sanitize(&name), argv.join(", "));
             }
         }
@@ -718,6 +1127,158 @@ impl Gen {
         }
     }
 
+    fn ensure_json_parser(&mut self, ty: &Type) -> String {
+        let key = self.type_desc(ty);
+        if let Some(id) = self.json_ids.get(&key) {
+            return format!("rd_jp_{id}");
+        }
+        let id = self.json_ids.len() as u32;
+        self.json_ids.insert(key.clone(), id);
+        let _ = writeln!(self.json_protos, "static RdVal rd_jp_{id}(RdVal s);");
+        let _ = writeln!(self.json_protos, "static RdVal rd_jpi_{id}(RdJson *j);");
+        let inner = self.emit_json_inner(ty);
+        let _ = writeln!(
+            self.json_defs,
+            "static RdVal rd_jpi_{id}(RdJson *j) {{\n{inner}}}\n"
+        );
+        let _ = writeln!(
+            self.json_defs,
+            "static RdVal rd_jp_{id}(RdVal s) {{\n    RdJson j;\n    rd_json_init(&j, s);\n    RdVal v = rd_jpi_{id}(&j);\n    if (j.err) return rd_json_finish(&j, v);\n    return rd_json_finish(&j, v);\n}}\n"
+        );
+        format!("rd_jp_{id}")
+    }
+
+    fn emit_json_inner(&mut self, ty: &Type) -> String {
+        match &ty.kind {
+            TypeKind::Result(inner) => self.emit_json_inner(inner),
+            TypeKind::List(inner) => {
+                let elem = self.json_read_expr(inner);
+                format!(
+                    "    if (!rd_json_take(j, '[')) {{ j->err = \"JSON array does not match expected type\"; return rd_void(); }}\n    RdVal list = rd_list_new();\n    rd_json_ws(j);\n    if (*j->p == ']') {{ j->p++; return list; }}\n    for (;;) {{\n        RdVal item = {elem};\n        if (j->err) return rd_void();\n        rd_list_push(list, item);\n        rd_json_ws(j);\n        if (*j->p == ',') {{ j->p++; continue; }}\n        if (*j->p == ']') {{ j->p++; return list; }}\n        j->err = \"expected `,` or `]` in JSON array\";\n        return rd_void();\n    }}\n"
+                )
+            }
+            TypeKind::Map { value, .. } => {
+                let elem = self.json_read_expr(value);
+                format!(
+                    "    if (!rd_json_take(j, '{{')) {{ j->err = \"JSON object does not match expected type\"; return rd_void(); }}\n    RdVal map = rd_map_new();\n    rd_json_ws(j);\n    if (*j->p != '}}') {{\n        for (;;) {{\n            RdVal key = rd_json_read_str(j);\n            if (j->err) return rd_void();\n            if (!rd_json_take(j, ':')) {{ j->err = \"expected `:` in JSON object\"; return rd_void(); }}\n            RdVal val = {elem};\n            if (j->err) return rd_void();\n            rd_map_set(map, key, val);\n            rd_json_ws(j);\n            if (*j->p == ',') {{ j->p++; continue; }}\n            break;\n        }}\n    }}\n    if (!rd_json_take(j, '}}')) {{ j->err = \"expected `}}` in JSON object\"; return rd_void(); }}\n    return map;\n"
+                )
+            }
+            TypeKind::Named { name, .. } => {
+                if name == "i64" {
+                    return "    return rd_json_read_i64(j);\n".into();
+                }
+                if name == "f64" {
+                    return "    return rd_json_read_f64(j);\n".into();
+                }
+                if name == "bool" {
+                    return "    return rd_json_read_bool(j);\n".into();
+                }
+                if name == "str" {
+                    return "    return rd_json_read_str(j);\n".into();
+                }
+                if let Some(fields) = self.field_tys.get(name).cloned() {
+                    return self.emit_json_struct(name, &fields);
+                }
+                let desc = self.type_desc(ty);
+                format!(
+                    "    return rd_json_read_desc(j, \"{}\");\n",
+                    escape_c(&desc)
+                )
+            }
+        }
+    }
+
+    fn json_read_expr(&mut self, ty: &Type) -> String {
+        match &ty.kind {
+            TypeKind::Named { name, .. } if name == "i64" => "rd_json_read_i64(j)".into(),
+            TypeKind::Named { name, .. } if name == "f64" => "rd_json_read_f64(j)".into(),
+            TypeKind::Named { name, .. } if name == "bool" => "rd_json_read_bool(j)".into(),
+            TypeKind::Named { name, .. } if name == "str" => "rd_json_read_str(j)".into(),
+            TypeKind::Result(inner) => self.json_read_expr(inner),
+            _ => {
+                let parser = self.ensure_json_parser(ty);
+                format!("rd_jpi_{}(j)", parser.trim_start_matches("rd_jp_"))
+            }
+        }
+    }
+
+    fn emit_json_struct(&mut self, name: &str, fields: &[(String, Type)]) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "    if (!rd_json_take(j, '{{')) {{ j->err = \"expected JSON object for struct\"; return rd_void(); }}"
+        );
+        let _ = writeln!(
+            out,
+            "    RdVal st = rd_struct_new(\"{}\", {});",
+            escape_c(name),
+            fields.len()
+        );
+        for (i, (fname, _)) in fields.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "    rd_struct_set(st, {i}, \"{}\", rd_void());",
+                escape_c(fname)
+            );
+            let _ = writeln!(out, "    int seen_{i} = 0;");
+        }
+        out.push_str("    rd_json_ws(j);\n");
+        out.push_str("    if (*j->p != '}') {\n");
+        out.push_str("        for (;;) {\n");
+        out.push_str("            const char *k = NULL; int64_t kn = 0;\n");
+        out.push_str("            if (!rd_json_read_key(j, &k, &kn)) return rd_void();\n");
+        out.push_str(
+            "            if (!rd_json_take(j, ':')) { j->err = \"expected `:` in JSON object\"; return rd_void(); }\n",
+        );
+        for (i, (fname, fty)) in fields.iter().enumerate() {
+            let read = self.json_read_expr(fty);
+            let _ = writeln!(
+                out,
+                "            {} (kn == {} && memcmp(k, \"{}\", {}) == 0) {{",
+                if i == 0 { "if" } else { "else if" },
+                fname.len(),
+                escape_c(fname),
+                fname.len()
+            );
+            let _ = writeln!(out, "                RdVal fv = {read};");
+            out.push_str("                if (j->err) return rd_void();\n");
+            out.push_str(
+                "                if (fv.tag == RD_NULL) { j->err = \"JSON null is not allowed\"; return rd_void(); }\n",
+            );
+            let _ = writeln!(
+                out,
+                "                rd_struct_set(st, {i}, \"{}\", fv);",
+                escape_c(fname)
+            );
+            let _ = writeln!(out, "                seen_{i} = 1;");
+            out.push_str("            }\n");
+        }
+        if fields.is_empty() {
+            out.push_str("            rd_json_skip_value(j);\n");
+        } else {
+            out.push_str("            else {\n");
+            out.push_str("                rd_json_skip_value(j);\n");
+            out.push_str("                if (j->err) return rd_void();\n");
+            out.push_str("            }\n");
+        }
+        out.push_str("            rd_json_ws(j);\n");
+        out.push_str("            if (*j->p == ',') { j->p++; continue; }\n");
+        out.push_str("            break;\n");
+        out.push_str("        }\n");
+        out.push_str("    }\n");
+        out.push_str(
+            "    if (!rd_json_take(j, '}')) { j->err = \"expected `}` in JSON object\"; return rd_void(); }\n",
+        );
+        for i in 0..fields.len() {
+            let _ = writeln!(
+                out,
+                "    if (!seen_{i}) {{ j->err = \"missing JSON field\"; return rd_void(); }}"
+            );
+        }
+        out.push_str("    return st;\n");
+        out
+    }
+
     fn type_desc(&self, ty: &Type) -> String {
         match &ty.kind {
             TypeKind::List(inner) => format!("[{}]", self.type_desc(inner)),
@@ -744,9 +1305,229 @@ impl Gen {
         }
     }
 
+    fn emit_native(&mut self, expr: &Expr) -> Option<(Native, String)> {
+        match &expr.kind {
+            ExprKind::Int(v) => Some((Native::I64, format!("{v}"))),
+            ExprKind::Float(v) => Some((Native::F64, format!("{v:?}"))),
+            ExprKind::Bool(v) => Some((Native::Bool, if *v { "1".into() } else { "0".into() })),
+            ExprKind::Ident(name) => self
+                .natives
+                .get(name)
+                .copied()
+                .map(|native| (native, native_name(name))),
+            ExprKind::Field { base, name } => {
+                let idx = self.field_offset(base, name)?;
+                let fty = self.field_type(base, name)?;
+                let native = native_of(&fty)?;
+                let b = self.emit_expr(base);
+                Some((
+                    native,
+                    format!("{b}.as.st->fields[{idx}].{}", native_field(native)),
+                ))
+            }
+            ExprKind::Call {
+                callee,
+                args,
+                type_args: _,
+            } => {
+                let name = call_name(callee)?;
+                let sig = self.fns.get(&name)?.clone();
+                if !sig.native_abi {
+                    return None;
+                }
+                let ret = sig.ret_native?;
+                let mut native_args = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let want = sig.params.get(i).copied().flatten()?;
+                    if let Some((got, expr)) = self.emit_native(&a.value) {
+                        if got == want {
+                            native_args.push(expr);
+                            continue;
+                        }
+                    }
+                    return None;
+                }
+                Some((
+                    ret,
+                    format!("rd_impl_{}({})", sanitize(&name), native_args.join(", ")),
+                ))
+            }
+            ExprKind::Group(inner) => self.emit_native(inner),
+            ExprKind::Unary { op, expr } => {
+                let (native, v) = self.emit_native(expr)?;
+                match (op, native) {
+                    (UnaryOp::Neg, Native::I64) => {
+                        let t = self.fresh("n");
+                        let _ = writeln!(self.out, "    int64_t {t} = -({v});");
+                        Some((Native::I64, t))
+                    }
+                    (UnaryOp::Neg, Native::F64) => Some((Native::F64, format!("(-({v}))"))),
+                    (UnaryOp::Not, Native::Bool) => Some((Native::Bool, format!("(!({v}))"))),
+                    _ => None,
+                }
+            }
+            ExprKind::Binary { op, left, right } if !matches!(op, BinaryOp::And | BinaryOp::Or) => {
+                let (ln, lv) = self.emit_native(left)?;
+                let (rn, rv) = self.emit_native(right)?;
+                if ln != rn {
+                    return None;
+                }
+                match (op, ln) {
+                    (BinaryOp::Add, Native::I64)
+                    | (BinaryOp::Sub, Native::I64)
+                    | (BinaryOp::Mul, Native::I64) => {
+                        let t = self.fresh("n");
+                        let builtin = match op {
+                            BinaryOp::Add => "__builtin_add_overflow",
+                            BinaryOp::Sub => "__builtin_sub_overflow",
+                            _ => "__builtin_mul_overflow",
+                        };
+                        let _ = writeln!(self.out, "    int64_t {t};");
+                        let _ = writeln!(
+                            self.out,
+                            "    if ({builtin}({lv}, {rv}, &{t})) rd_abort(\"integer overflow\");"
+                        );
+                        Some((Native::I64, t))
+                    }
+                    (BinaryOp::Div, Native::I64) | (BinaryOp::Rem, Native::I64) => {
+                        let t = self.fresh("n");
+                        let _ = writeln!(
+                            self.out,
+                            "    if (({rv}) == 0) rd_abort(\"division by zero\");"
+                        );
+                        let op_s = if *op == BinaryOp::Div { "/" } else { "%" };
+                        let _ = writeln!(self.out, "    int64_t {t} = ({lv}) {op_s} ({rv});");
+                        Some((Native::I64, t))
+                    }
+                    (BinaryOp::Add, Native::F64) => {
+                        Some((Native::F64, format!("(({lv}) + ({rv}))")))
+                    }
+                    (BinaryOp::Sub, Native::F64) => {
+                        Some((Native::F64, format!("(({lv}) - ({rv}))")))
+                    }
+                    (BinaryOp::Mul, Native::F64) => {
+                        Some((Native::F64, format!("(({lv}) * ({rv}))")))
+                    }
+                    (BinaryOp::Div, Native::F64) => {
+                        Some((Native::F64, format!("(({lv}) / ({rv}))")))
+                    }
+                    (BinaryOp::Eq, _) => Some((Native::Bool, format!("{lv} == {rv}"))),
+                    (BinaryOp::Ne, _) => Some((Native::Bool, format!("{lv} != {rv}"))),
+                    (BinaryOp::Lt, _) => Some((Native::Bool, format!("{lv} < {rv}"))),
+                    (BinaryOp::Le, _) => Some((Native::Bool, format!("{lv} <= {rv}"))),
+                    (BinaryOp::Gt, _) => Some((Native::Bool, format!("{lv} > {rv}"))),
+                    (BinaryOp::Ge, _) => Some((Native::Bool, format!("{lv} >= {rv}"))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn emit_native_peek(&self, expr: &Expr) -> Option<Native> {
+        match &expr.kind {
+            ExprKind::Int(_) => Some(Native::I64),
+            ExprKind::Float(_) => Some(Native::F64),
+            ExprKind::Bool(_) => Some(Native::Bool),
+            ExprKind::Ident(name) => self.natives.get(name).copied(),
+            ExprKind::Group(inner) => self.emit_native_peek(inner),
+            _ => None,
+        }
+    }
+
+    fn expr_is_i64_list(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.locals.get(name).is_some_and(is_i64_list),
+            ExprKind::Group(inner) => self.expr_is_i64_list(inner),
+            _ => false,
+        }
+    }
+
+    fn field_offset(&self, base: &Expr, name: &str) -> Option<usize> {
+        let ty = self.expr_struct_name(base)?;
+        self.structs
+            .get(&ty)?
+            .iter()
+            .position(|field| field == name)
+    }
+
+    fn field_type(&self, base: &Expr, name: &str) -> Option<Type> {
+        let ty = self.expr_struct_name(base)?;
+        self.field_tys
+            .get(&ty)?
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, t)| t.clone())
+    }
+
+    fn expr_struct_name(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => match self.locals.get(name).map(|t| &t.kind) {
+                Some(TypeKind::Named { name, .. }) if self.structs.contains_key(name) => {
+                    Some(name.clone())
+                }
+                _ => None,
+            },
+            ExprKind::Field { base, name } => {
+                let parent = self.expr_struct_name(base)?;
+                self.field_tys.get(&parent)?.iter().find_map(|(field, ty)| {
+                    if field == name {
+                        match &ty.kind {
+                            TypeKind::Named { name, .. } if self.structs.contains_key(name) => {
+                                Some(name.clone())
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            }
+            ExprKind::Group(inner) => self.expr_struct_name(inner),
+            _ => None,
+        }
+    }
+
+    fn emitting_native_ret(&self) -> bool {
+        self.current_native_abi
+            && self
+                .current_ret
+                .as_ref()
+                .is_some_and(|ty| native_of(ty).is_some() && !is_result_type(ty))
+    }
+
+    fn emitting_native_void(&self) -> bool {
+        self.current_native_abi
+            && self.current_ret.as_ref().is_some_and(returns_voidish)
+            && !self.current_ret.as_ref().is_some_and(is_result_type)
+    }
+
     fn fresh(&mut self, prefix: &str) -> String {
         self.tmp += 1;
         format!("_{prefix}{}", self.tmp)
+    }
+}
+
+fn native_ret_c(sig: &FnSig) -> &'static str {
+    if sig.ret_void {
+        "void"
+    } else {
+        native_c_type(sig.ret_native.unwrap_or(Native::I64))
+    }
+}
+
+fn native_params_decl(f: &FnDecl) -> String {
+    if f.params.is_empty() {
+        "void".into()
+    } else {
+        f.params
+            .iter()
+            .map(|p| {
+                let ty = native_of(&p.ty).map(native_c_type).unwrap_or("RdVal");
+                format!("{ty} {}", sanitize(&p.name))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -797,6 +1578,73 @@ fn escape_c(s: &str) -> String {
 
 fn duration_ms(amount: i64, unit: DurationUnit) -> i64 {
     unit.millis(amount).unwrap_or(0)
+}
+
+fn flatten_add<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match &expr.kind {
+        ExprKind::Group(inner) => flatten_add(inner, out),
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+        } => {
+            flatten_add(left, out);
+            flatten_add(right, out);
+        }
+        _ => out.push(expr),
+    }
+}
+
+fn is_i64_list(ty: &Type) -> bool {
+    matches!(&ty.kind, TypeKind::List(inner) if native_of(inner) == Some(Native::I64))
+}
+
+fn native_of(ty: &Type) -> Option<Native> {
+    match &ty.kind {
+        TypeKind::Named { name, .. } if name == "i64" => Some(Native::I64),
+        TypeKind::Named { name, .. } if name == "f64" => Some(Native::F64),
+        TypeKind::Named { name, .. } if name == "bool" => Some(Native::Bool),
+        TypeKind::Result(inner) => native_of(inner),
+        _ => None,
+    }
+}
+
+fn native_name(name: &str) -> String {
+    format!("_nv_{}", sanitize(name))
+}
+
+fn native_c_type(native: Native) -> &'static str {
+    match native {
+        Native::I64 => "int64_t",
+        Native::F64 => "double",
+        Native::Bool => "int",
+    }
+}
+
+fn native_field(native: Native) -> &'static str {
+    match native {
+        Native::I64 => "as.i",
+        Native::F64 => "as.f",
+        Native::Bool => "as.b",
+    }
+}
+
+fn box_native(native: Native, expr: &str) -> String {
+    match native {
+        Native::I64 => format!("rd_i64({expr})"),
+        Native::F64 => format!("rd_f64({expr})"),
+        Native::Bool => format!("rd_bool({expr})"),
+    }
+}
+
+fn named_ty(name: &str) -> Type {
+    Type {
+        kind: TypeKind::Named {
+            name: name.into(),
+            args: Vec::new(),
+        },
+        span: crate::span::Span::dummy(),
+    }
 }
 
 fn ident_name(expr: &Expr) -> Option<String> {

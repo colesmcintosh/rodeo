@@ -59,7 +59,7 @@ fn deep_recursion_reports_stack_overflow() {
     let path = dir.join("rec.rodeo");
     std::fs::write(
         &path,
-        "fn rec(n: i64) -> i64 {\n    if n == 0 { return 0 }\n    return rec(n - 1) + 1\n}\nfn main() -> !void {\n    print(str(rec(2000000)))\n}\n",
+        "fn rec(n: i64) -> i64 {\n    if n == 0 { return 0 }\n    return rec(n - 1) + 1\n}\nfn main() -> !void {\n    print(str(rec(20000000)))\n}\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
@@ -93,6 +93,7 @@ fn null_deref_reports_segmentation_fault() {
             "-I",
             runtime.to_str().unwrap(),
             "-pthread",
+            "-lcurl",
         ])
         .status()
         .unwrap();

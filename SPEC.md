@@ -355,7 +355,7 @@ struct http.Response { status: i64, body: str, ok: bool }
 - HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
 - Network failure and timeout are `Error`.
 - `http.post` sends `Content-Type: text/plain`.
-- HTTP uses the system `curl` binary. `curl` must be on `PATH`.
+- HTTP is performed in-process with libcurl. Building a program requires libcurl development headers and libraries.
 
 ### `task`
 
@@ -367,7 +367,7 @@ task.map<T, U>(xs: [T], f: fn(T) -> U) -> [U]
 
 - `f` is a named function, not a closure.
 - If `U` is `!V`, `task.join` returns `!V` and `task.map` returns `[!V]`.
-- `task.map` runs in parallel and preserves input order.
+- `task.map` runs in parallel and preserves input order. The worker count is the number of online CPUs, capped by the list length.
 - `task.Handle<U>` is opaque.
 
 ## 16. Diagnostics
