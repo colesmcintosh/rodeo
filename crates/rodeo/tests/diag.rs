@@ -67,6 +67,19 @@ fn unclosed_brace_fix_uses_character() {
 }
 
 #[test]
+fn bare_task_handle_asks_for_type_arg() {
+    let err = rope(
+        "handle.rodeo",
+        "fn double(n: i64) -> i64 {\n    return n * 2\n}\nfn main() -> void {\n    let h: task.Handle = task.spawn(double, 21)\n    print(str(task.join(h)))\n}\n",
+    );
+    assert!(
+        err.contains("task.Handle needs its result type, e.g. task.Handle<i64>"),
+        "{err}"
+    );
+    assert!(!err.contains("<unknown>"), "{err}");
+}
+
+#[test]
 fn unknown_method_says_no_method() {
     let err = rope(
         "method.rodeo",

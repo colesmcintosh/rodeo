@@ -1358,11 +1358,17 @@ impl Checker {
                 "Duration" => Ty::Duration,
                 "Error" => Ty::Error,
                 "task.Handle" => {
-                    let inner = args
-                        .first()
-                        .map(|t| self.resolve_type(t))
-                        .unwrap_or(Ty::Unknown);
-                    Ty::Handle(Box::new(inner))
+                    if args.is_empty() {
+                        self.error(
+                            ty.span,
+                            "E0260",
+                            "task.Handle needs its result type",
+                            "task.Handle needs its result type, e.g. task.Handle<i64>",
+                        );
+                        Ty::Handle(Box::new(Ty::Unknown))
+                    } else {
+                        Ty::Handle(Box::new(self.resolve_type(&args[0])))
+                    }
                 }
                 other => {
                     if self.structs.contains_key(other) {
