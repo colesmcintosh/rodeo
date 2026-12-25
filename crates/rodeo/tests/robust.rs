@@ -53,6 +53,25 @@ fn json_on_missing_file() {
 }
 
 #[test]
+fn deep_recursion_reports_stack_overflow() {
+    let dir = std::env::temp_dir().join("rodeo-robust");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rec.rodeo");
+    std::fs::write(
+        &path,
+        "fn rec(n: i64) -> i64 {\n    if n == 0 { return 0 }\n    return rec(n - 1) + 1\n}\nfn main() -> !void {\n    print(str(rec(2000000)))\n}\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("stack overflow (recursion too deep)"), "{err}");
+}
+
+#[test]
 fn runtime_crash_prints_error() {
     let dir = std::env::temp_dir().join("rodeo-robust");
     fs::create_dir_all(&dir).unwrap();

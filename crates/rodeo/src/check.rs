@@ -1421,11 +1421,29 @@ impl Checker {
         if expected == &Ty::Unknown || actual == &Ty::Unknown || expected == actual {
             return;
         }
+        let fix = match (expected, actual) {
+            (Ty::I64, Ty::Str) => {
+                "convert the value with `i64.parse(...)`, or change the declared type to `str`"
+                    .into()
+            }
+            (Ty::F64, Ty::Str) => {
+                "convert the value with `f64.parse(...)`, or change the declared type to `str`"
+                    .into()
+            }
+            (Ty::Str, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Duration) => {
+                format!(
+                    "convert the value with `str(...)`, or change the declared type to `{actual}`"
+                )
+            }
+            _ => format!(
+                "change the declared type to `{actual}`, or convert the {what} to `{expected}`"
+            ),
+        };
         self.error_ty(
             span,
             "E0301",
             format!("expected {expected}, got {actual}"),
-            format!("change the {what} value to type {expected}, or convert the value"),
+            fix,
             expected.to_string(),
             actual.to_string(),
         );
