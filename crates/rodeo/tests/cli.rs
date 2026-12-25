@@ -11,6 +11,8 @@ fn help_succeeds() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ride"));
     assert!(stdout.contains("run"));
+    assert!(stdout.contains("saddle"));
+    assert!(stdout.contains("repl"));
 }
 
 #[test]

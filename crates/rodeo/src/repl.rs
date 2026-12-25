@@ -863,11 +863,61 @@ fn json_string(s: &str) -> String {
 
 /// Run the REPL on stdin/stdout. Used by `rodeo saddle`.
 pub fn run_stdio() -> i32 {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && run_tty().is_ok() {
+        return 0;
+    }
+    run_lines(false)
+}
+
+fn run_tty() -> Result<(), ()> {
+    use std::io::Write;
+    let mut editor = rustyline::DefaultEditor::new().map_err(|_| ())?;
+    let mut stdout = std::io::stdout();
+    let mut session = Session::new();
+    let mut pending = String::new();
+    loop {
+        let prompt = if pending.is_empty() {
+            "saddle> "
+        } else {
+            "...... "
+        };
+        match editor.readline(prompt) {
+            Ok(line) => {
+                let _ = editor.add_history_entry(line.as_str());
+                if !pending.is_empty() {
+                    pending.push('\n');
+                }
+                pending.push_str(&line);
+                if parser::repl_needs_more(&pending) {
+                    continue;
+                }
+                let input = std::mem::take(&mut pending);
+                if !handle_input(&mut session, &input, &mut stdout) {
+                    break;
+                }
+                let _ = stdout.flush();
+            }
+            Err(rustyline::error::ReadlineError::Interrupted) => {
+                pending.clear();
+            }
+            Err(rustyline::error::ReadlineError::Eof) => break,
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(())
+}
+
+fn run_lines(prompts: bool) -> i32 {
     use std::io::{BufRead, Write};
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     let mut session = Session::new();
     let mut pending = String::new();
+    if prompts {
+        let _ = write!(stdout, "saddle> ");
+        let _ = stdout.flush();
+    }
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
             break;
@@ -877,11 +927,18 @@ pub fn run_stdio() -> i32 {
         }
         pending.push_str(&line);
         if parser::repl_needs_more(&pending) {
+            if prompts {
+                let _ = write!(stdout, "...... ");
+                let _ = stdout.flush();
+            }
             continue;
         }
         let input = std::mem::take(&mut pending);
         if !handle_input(&mut session, &input, &mut stdout) {
             break;
+        }
+        if prompts {
+            let _ = write!(stdout, "saddle> ");
         }
         let _ = stdout.flush();
     }
