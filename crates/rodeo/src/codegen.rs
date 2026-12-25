@@ -4,6 +4,11 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 pub fn emit_c(program: &Program) -> String {
+    emit_c_with_epilogue(program, None)
+}
+
+/// Emit C, optionally running `epilogue` at every exit from `main`.
+pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String {
     let mut g = Gen {
         out: String::new(),
         tmp: 0,
@@ -11,6 +16,8 @@ pub fn emit_c(program: &Program) -> String {
         structs: HashMap::new(),
         field_tys: HashMap::new(),
         current_ret: None,
+        main_epilogue: epilogue.map(str::to_string),
+        in_main: false,
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -43,6 +50,8 @@ struct Gen {
     structs: HashMap<String, Vec<String>>,
     field_tys: HashMap<String, Vec<(String, Type)>>,
     current_ret: Option<Type>,
+    main_epilogue: Option<String>,
+    in_main: bool,
 }
 
 impl Gen {
@@ -93,6 +102,7 @@ impl Gen {
 
     fn emit_fn(&mut self, f: &FnDecl) {
         self.current_ret = Some(f.ret.clone());
+        self.in_main = f.name == "main";
         let _ = writeln!(
             self.out,
             "RdVal rd_fn_{}({}) {{",
@@ -100,6 +110,7 @@ impl Gen {
             params_decl(f)
         );
         self.emit_block(&f.body);
+        self.emit_main_epilogue();
         if is_result_type(&f.ret) && returns_voidish(&f.ret) {
             self.out.push_str("    return rd_ok(rd_void());\n");
         } else if returns_voidish(&f.ret) {
@@ -110,6 +121,18 @@ impl Gen {
         }
         self.out.push_str("}\n\n");
         self.current_ret = None;
+        self.in_main = false;
+    }
+
+    fn emit_main_epilogue(&mut self) {
+        if self.in_main {
+            if let Some(epilogue) = self.main_epilogue.clone() {
+                self.out.push_str(&epilogue);
+                if !epilogue.ends_with('\n') {
+                    self.out.push('\n');
+                }
+            }
+        }
     }
 
     fn emit_block(&mut self, block: &Block) {
@@ -150,6 +173,7 @@ impl Gen {
                 self.emit_assign(target, &v);
             }
             Stmt::Return { value, .. } => {
+                self.emit_main_epilogue();
                 if let Some(value) = value {
                     let v = self.emit_expr(value);
                     if self.current_ret.as_ref().is_some_and(is_result_type) {

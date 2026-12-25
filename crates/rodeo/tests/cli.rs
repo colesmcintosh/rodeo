@@ -11,6 +11,8 @@ fn help_succeeds() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ride"));
     assert!(stdout.contains("run"));
+    assert!(stdout.contains("saddle"));
+    assert!(stdout.contains("repl"));
 }
 
 #[test]
@@ -24,7 +26,7 @@ fn version_succeeds() {
 #[test]
 fn aliases_are_accepted() {
     for cmd in [
-        "ride", "run", "brand", "build", "wrangle", "fmt", "rope", "check",
+        "ride", "run", "brand", "build", "wrangle", "fmt", "rope", "check", "saddle", "repl",
     ] {
         let output = rodeo().args([cmd, "--help"]).output().unwrap();
         assert!(
