@@ -104,7 +104,7 @@ fn compile_cached(
     let rt_obj = ensure_runtime_object(path, file, cache, &cc, uses_http)?;
     let mut link = Command::new(&cc);
     link.args([
-        "-O2",
+        "-O3",
         "-std=c11",
         "-o",
         dest.to_str().unwrap_or("a.out"),
@@ -344,7 +344,7 @@ fn runtime_object_key(cc: &str, uses_http: bool) -> String {
     include_str!("../runtime/rodeo_rt.c").hash(&mut hasher);
     include_str!("../runtime/rodeo_rt.h").hash(&mut hasher);
     cc.hash(&mut hasher);
-    "-O2".hash(&mut hasher);
+    "-O3".hash(&mut hasher);
     "-std=c11".hash(&mut hasher);
     "-pthread".hash(&mut hasher);
     uses_http.hash(&mut hasher);
@@ -404,7 +404,7 @@ fn ensure_runtime_object(
 
     let mut compile = Command::new(cc);
     compile.args([
-        "-O2",
+        "-O3",
         "-std=c11",
         "-c",
         rt_c.to_str().unwrap(),

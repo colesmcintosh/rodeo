@@ -217,6 +217,6 @@ void rd_repl_write_display(const char *path, RdVal v);
 
 RdVal rd_task_spawn(RdFn1 fn, RdVal arg);
 RdVal rd_task_join(RdVal handle);
-RdVal rd_task_map(RdVal list, RdFn1 fn);
+RdVal rd_task_map(RdVal list, RdFn1 fn, RdVal workers);
 
 #endif
