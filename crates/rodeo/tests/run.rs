@@ -398,6 +398,32 @@ fn ride_interpolation_quoted_arg() {
 }
 
 #[test]
+fn ride_chained_string_append_1e5() {
+    let path = write_src(
+        "chainappend.rodeo",
+        "fn main() -> !void {\n    var s: str = \"\"\n    for i: i64 in 0..100000 {\n        s = s + \"line-\" + str(i) + \": payload\\n\"\n    }\n    print(str(s.len()))\n}\n",
+    );
+    let start = std::time::Instant::now();
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let len: i64 = stdout.trim().parse().unwrap();
+    assert!(len > 1_000_000, "unexpected length {len}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(8),
+        "1e5 chained appends took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
 fn ride_string_append_1e6() {
     let path = write_src(
         "append1e6.rodeo",

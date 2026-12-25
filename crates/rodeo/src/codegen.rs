@@ -192,24 +192,21 @@ impl Gen {
                 let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
             }
             Stmt::Assign { target, value, .. } => {
-                if let (
-                    ExprKind::Ident(name),
-                    ExprKind::Binary {
-                        op: BinaryOp::Add,
-                        left,
-                        right,
-                    },
-                ) = (&target.kind, &value.kind)
-                {
-                    if matches!(&left.kind, ExprKind::Ident(n) if n == name) {
-                        let rhs = self.emit_expr(right);
-                        let _ = writeln!(
-                            self.out,
-                            "    {} = rd_str_append({}, {});",
-                            sanitize(name),
-                            sanitize(name),
-                            rhs
-                        );
+                if let ExprKind::Ident(name) = &target.kind {
+                    let mut parts = Vec::new();
+                    flatten_add(value, &mut parts);
+                    if parts.len() >= 2 && matches!(&parts[0].kind, ExprKind::Ident(n) if n == name)
+                    {
+                        for part in parts.iter().skip(1) {
+                            let rhs = self.emit_expr(part);
+                            let _ = writeln!(
+                                self.out,
+                                "    {} = rd_str_append({}, {});",
+                                sanitize(name),
+                                sanitize(name),
+                                rhs
+                            );
+                        }
                         return;
                     }
                 }
@@ -993,6 +990,21 @@ fn escape_c(s: &str) -> String {
 
 fn duration_ms(amount: i64, unit: DurationUnit) -> i64 {
     unit.millis(amount).unwrap_or(0)
+}
+
+fn flatten_add<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match &expr.kind {
+        ExprKind::Group(inner) => flatten_add(inner, out),
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+        } => {
+            flatten_add(left, out);
+            flatten_add(right, out);
+        }
+        _ => out.push(expr),
+    }
 }
 
 fn named_ty(name: &str) -> Type {
