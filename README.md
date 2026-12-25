@@ -103,4 +103,4 @@ fn main() -> !void {
 
 ## License
 
-To be decided.
+MIT. See [LICENSE](LICENSE).
