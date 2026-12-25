@@ -1531,6 +1531,95 @@ static void json_skip(JsonParser *j) {
     while (*j->p == ' ' || *j->p == '\n' || *j->p == '\t' || *j->p == '\r') j->p++;
 }
 
+static const char *json_kind_name(JsonParser *j) {
+    json_skip(j);
+    if (!*j->p) return "end";
+    if (*j->p == '"') return "str";
+    if (*j->p == '{') return "object";
+    if (*j->p == '[') return "array";
+    if (*j->p == 't' || *j->p == 'f') return "bool";
+    if (*j->p == 'n') return "null";
+    if (*j->p == '-' || (*j->p >= '0' && *j->p <= '9')) return "number";
+    return "invalid";
+}
+
+static void json_path_mark(JsonParser *j) {
+    if (j->path_depth < 32) j->path_mark[j->path_depth++] = j->path_len;
+}
+
+static void json_path_append(JsonParser *j, const char *text, int64_t len) {
+    if (len < 0) len = 0;
+    if (j->path_len + (int)len >= (int)sizeof j->path) return;
+    memcpy(j->path + j->path_len, text, (size_t)len);
+    j->path_len += (int)len;
+    j->path[j->path_len] = 0;
+}
+
+void rd_json_path_field(RdJson *j, const char *name, int64_t len) {
+    json_path_mark(j);
+    if (j->path_len > 0 && j->path[j->path_len - 1] != '[') json_path_append(j, ".", 1);
+    json_path_append(j, name, len);
+}
+
+void rd_json_path_index(RdJson *j, int64_t index) {
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "[%lld]", (long long)index);
+    json_path_mark(j);
+    json_path_append(j, buf, n);
+}
+
+void rd_json_path_pop(RdJson *j) {
+    if (j->path_depth <= 0) return;
+    j->path_len = j->path_mark[--j->path_depth];
+    j->path[j->path_len] = 0;
+}
+
+static void json_set_err(JsonParser *j, const char *msg) {
+    if (j->err) return;
+    size_t n = strlen(msg) + 1;
+    char *buf = (char *)malloc(n);
+    if (!buf) {
+        j->err = msg;
+        return;
+    }
+    memcpy(buf, msg, n);
+    free(j->err_buf);
+    j->err_buf = buf;
+    j->err = buf;
+}
+
+void rd_json_fail_got(RdJson *j, const char *expected, const char *got) {
+    if (j->err) return;
+    const char *fix = strcmp(got, "null") == 0
+        ? "omit the field from the struct so a null extra value is ignored"
+        : "change the declared type to match the JSON value";
+    char msg[512];
+    if (j->path_len > 0) {
+        snprintf(msg, sizeof msg, "json: field %s: expected %s, got %s\nfix: %s", j->path, expected, got, fix);
+    } else {
+        snprintf(msg, sizeof msg, "json: expected %s, got %s\nfix: %s", expected, got, fix);
+    }
+    json_set_err(j, msg);
+}
+
+void rd_json_fail(RdJson *j, const char *expected) {
+    rd_json_fail_got(j, expected, json_kind_name(j));
+}
+
+void rd_json_fail_missing(RdJson *j, const char *field, int64_t len) {
+    if (j->err) return;
+    char name[128];
+    if (len < 0) len = 0;
+    if (len >= (int64_t)sizeof name) len = (int64_t)sizeof name - 1;
+    memcpy(name, field, (size_t)len);
+    name[len] = 0;
+    rd_json_path_field(j, name, len);
+    char msg[512];
+    snprintf(msg, sizeof msg, "json: field %s: missing\nfix: add the missing field to the JSON object", j->path);
+    rd_json_path_pop(j);
+    json_set_err(j, msg);
+}
+
 static int json_eat(JsonParser *j, char c) {
     json_skip(j);
     if (*j->p == c) { j->p++; return 1; }
@@ -1552,7 +1641,7 @@ static RdVal json_str_from_buf(char *buf, int64_t n) {
 
 static RdVal json_parse_str(JsonParser *j) {
     json_skip(j);
-    if (*j->p != '"') { j->err = "expected JSON string"; return rd_void(); }
+    if (*j->p != '"') { rd_json_fail(j, "str"); return rd_void(); }
     const char *start = j->p + 1;
     const char *p = start;
     int64_t decoded = 0;
@@ -1787,18 +1876,18 @@ static RdVal json_parse_number(JsonParser *j, JsonType *ty) {
         double fv = strtod(start, &end);
         j->p = end;
         if (ty->kind == JT_ANY) return rd_f64(fv);
-        j->err = "JSON number does not match expected type";
+        rd_json_fail_got(j, ty->desc ? ty->desc : "value", "number");
         return rd_void();
     }
     j->p = end;
     if (ty->kind == JT_I64 || ty->kind == JT_ANY) return rd_i64((int64_t)v);
     if (ty->kind == JT_F64) return rd_f64((double)v);
-    j->err = "JSON number does not match expected type";
+    rd_json_fail_got(j, ty->desc ? ty->desc : "value", "number");
     return rd_void();
 }
 
 static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
-    if (!json_eat(j, '{')) { j->err = "expected JSON object for struct"; return rd_void(); }
+    if (!json_eat(j, '{')) { rd_json_fail(j, "object"); return rd_void(); }
     RdVal st = rd_struct_new(ty->struct_name ? ty->struct_name : "struct", ty->nfields);
     int64_t seen_words = (ty->nfields + 63) / 64;
     uint64_t seen_stack[4];
@@ -1847,9 +1936,11 @@ static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
             }
             if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; return rd_void(); }
             if (matched >= 0) {
+                rd_json_path_field(j, ty->fields[matched].name, ty->fields[matched].name_len);
                 RdVal fv = json_parse_typed(j, ty->fields[matched].ty);
+                rd_json_path_pop(j);
                 if (j->err) return rd_void();
-                if (fv.tag == RD_NULL) { j->err = "JSON null is not allowed"; return rd_void(); }
+                if (fv.tag == RD_NULL) { rd_json_fail_got(j, "value", "null"); return rd_void(); }
                 rd_struct_set(st, matched, ty->fields[matched].name, fv);
                 seen[matched / 64] |= (uint64_t)1 << (matched % 64);
             } else {
@@ -1864,7 +1955,7 @@ static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
     if (!json_eat(j, '}')) { j->err = "expected `}` in JSON object"; return rd_void(); }
     for (int64_t i = 0; i < ty->nfields; i++) {
         if ((seen[i / 64] & ((uint64_t)1 << (i % 64))) == 0) {
-            j->err = "missing JSON field";
+            rd_json_fail_missing(j, ty->fields[i].name, ty->fields[i].name_len);
             return rd_void();
         }
     }
@@ -1877,19 +1968,19 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
         RdVal s = json_parse_str(j);
         if (j->err) return rd_void();
         if (ty->kind == JT_STR || ty->kind == JT_ANY) return s;
-        j->err = "JSON string does not match expected type";
+        rd_json_fail_got(j, ty->desc ? ty->desc : "value", "str");
         return rd_void();
     }
     if (*j->p == 't' && strncmp(j->p, "true", 4) == 0) {
         j->p += 4;
         if (ty->kind == JT_BOOL || ty->kind == JT_ANY) return rd_bool(1);
-        j->err = "JSON bool does not match expected type";
+        rd_json_fail_got(j, ty->desc ? ty->desc : "value", "bool");
         return rd_void();
     }
     if (*j->p == 'f' && strncmp(j->p, "false", 5) == 0) {
         j->p += 5;
         if (ty->kind == JT_BOOL || ty->kind == JT_ANY) return rd_bool(0);
-        j->err = "JSON bool does not match expected type";
+        rd_json_fail_got(j, ty->desc ? ty->desc : "value", "bool");
         return rd_void();
     }
     if (*j->p == 'n' && strncmp(j->p, "null", 4) == 0) {
@@ -1897,7 +1988,7 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
         if (ty->kind == JT_ANY) {
             RdVal v; v.tag = RD_NULL; v.as.i = 0; return v;
         }
-        j->err = "JSON null is not allowed";
+        rd_json_fail_got(j, ty->desc ? ty->desc : "value", "null");
         return rd_void();
     }
     if (*j->p == '-' || (*j->p >= '0' && *j->p <= '9')) {
@@ -1905,7 +1996,7 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
     }
     if (*j->p == '[') {
         if (ty->kind != JT_LIST && ty->kind != JT_ANY) {
-            j->err = "JSON array does not match expected type";
+            rd_json_fail(j, ty->desc ? ty->desc : "array");
             return rd_void();
         }
         j->p++;
@@ -1913,10 +2004,14 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
         RdVal list = rd_list_new();
         json_skip(j);
         if (*j->p == ']') { j->p++; return list; }
+        int64_t index = 0;
         for (;;) {
+            rd_json_path_index(j, index);
             RdVal item = json_parse_typed(j, elem);
+            rd_json_path_pop(j);
             if (j->err) return rd_void();
             rd_list_push(list, item);
+            index++;
             json_skip(j);
             if (*j->p == ',') { j->p++; continue; }
             if (*j->p == ']') { j->p++; return list; }
@@ -1927,7 +2022,7 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
     if (*j->p == '{') {
         if (ty->kind == JT_STRUCT) return json_parse_struct(j, ty);
         if (ty->kind != JT_MAP && ty->kind != JT_ANY) {
-            j->err = "JSON object does not match expected type";
+            rd_json_fail(j, ty->desc ? ty->desc : "object");
             return rd_void();
         }
         j->p++;
@@ -1939,7 +2034,9 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
                 RdVal key = json_parse_str(j);
                 if (j->err) return rd_void();
                 if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; return rd_void(); }
+                rd_json_path_field(j, key.as.s.ptr, key.as.s.len);
                 RdVal val = json_parse_typed(j, inner);
+                rd_json_path_pop(j);
                 if (j->err) return rd_void();
                 rd_map_set(map, key, val);
                 json_skip(j);
@@ -1955,8 +2052,8 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
 }
 
 RdVal rd_json_parse(RdVal s, const char *desc) {
-    RdStr in = rd_as_str(s);
-    JsonParser j = { rd_cstr(in), NULL };
+    JsonParser j;
+    rd_json_init(&j, s);
     JsonType *ty = json_compile_desc(desc ? desc : "any");
     RdVal v = json_parse_typed(&j, ty);
     json_skip(&j);
@@ -1969,6 +2066,10 @@ void rd_json_init(RdJson *j, RdVal s) {
     RdStr in = rd_as_str(s);
     j->p = rd_cstr(in);
     j->err = NULL;
+    j->err_buf = NULL;
+    j->path[0] = 0;
+    j->path_len = 0;
+    j->path_depth = 0;
 }
 
 RdVal rd_json_finish(RdJson *j, RdVal v) {

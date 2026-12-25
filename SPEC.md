@@ -333,7 +333,7 @@ json.stringify<T>(value: T) -> str
 - Unknown or extra JSON object fields are ignored when parsing into a struct. Real APIs send extra fields.
 - A declared struct field that is missing is an `Error`.
 - JSON `null` is an `Error` for a declared field (no optional type). Extra fields may be `null`.
-- Type mismatches are `Error`.
+- Type mismatches are `Error`. Decode errors name the field path and the actual value kind, for example `json: field [3].language: expected str, got null`, and include a `fix:` hint.
 - Struct field names match JSON object keys exactly.
 
 ### `http`
