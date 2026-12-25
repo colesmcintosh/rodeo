@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <pthread.h>
 #include <time.h>
+#include <signal.h>
 #include <unistd.h>
 
 typedef struct ArenaBlock {
@@ -44,9 +45,21 @@ static ArenaBlock *arena_new_block(size_t need) {
     return block;
 }
 
+static void rd_crash(int sig) {
+    const char *msg = "error: runtime crash\n";
+    if (sig == SIGSEGV) msg = "error: runtime crash (segmentation fault or stack overflow)\n";
+    else if (sig == SIGFPE) msg = "error: runtime crash (arithmetic fault)\n";
+    else if (sig == SIGABRT) msg = "error: runtime crash (aborted)\n";
+    write(2, msg, strlen(msg));
+    _exit(1);
+}
+
 void rd_init(int argc, char **argv) {
     g_argc = argc;
     g_argv = argv;
+    signal(SIGSEGV, rd_crash);
+    signal(SIGFPE, rd_crash);
+    signal(SIGABRT, rd_crash);
     arena_head = arena_new_block(1024 * 1024);
 }
 
