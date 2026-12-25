@@ -1042,27 +1042,49 @@ static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
         if (colon) {
             snprintf(name, sizeof name, "%.*s", (int)(colon - p), p);
             fields = colon + 1;
+            if (*fields == '(') {
+                fields++;
+                size_t flen = strlen(fields);
+                if (flen > 0 && fields[flen - 1] == ')') {
+                    char *tmp = (char *)rd_alloc(flen);
+                    memcpy(tmp, fields, flen - 1);
+                    tmp[flen - 1] = 0;
+                    fields = tmp;
+                }
+            }
         } else {
             snprintf(name, sizeof name, "%s", p);
         }
-        // count fields
+        // count fields at top level only
         int64_t n = 0;
         if (*fields) {
             n = 1;
-            for (const char *q = fields; *q; q++) if (*q == ',') n++;
+            int depth = 0;
+            for (const char *p2 = fields; *p2; p2++) {
+                if (*p2 == '[' || *p2 == '{' || *p2 == '<' || *p2 == '(') depth++;
+                else if (*p2 == ']' || *p2 == '}' || *p2 == '>' || *p2 == ')') depth--;
+                else if (*p2 == ';' && depth == 0) n++;
+            }
         }
         RdVal st = rd_struct_new(name, n);
         int64_t i = 0;
         const char *q = fields;
         while (*q) {
             const char *eq = strchr(q, '=');
-            const char *comma = strchr(q, ',');
             if (!eq) { j->err = "bad struct descriptor"; return rd_void(); }
             char fname[128];
             snprintf(fname, sizeof fname, "%.*s", (int)(eq - q), q);
-            char fty[256];
-            if (comma) snprintf(fty, sizeof fty, "%.*s", (int)(comma - eq - 1), eq + 1);
-            else snprintf(fty, sizeof fty, "%s", eq + 1);
+            const char *type_start = eq + 1;
+            const char *comma = NULL;
+            int depth = 0;
+            for (const char *p2 = type_start; *p2; p2++) {
+                if (*p2 == '[' || *p2 == '{' || *p2 == '<' || *p2 == '(') depth++;
+                else if (*p2 == ']' || *p2 == '}' || *p2 == '>' || *p2 == ')') depth--;
+                else if (*p2 == ';' && depth == 0) { comma = p2; break; }
+            }
+            char fty[1024];
+            if (comma) snprintf(fty, sizeof fty, "%.*s", (int)(comma - type_start), type_start);
+            else snprintf(fty, sizeof fty, "%s", type_start);
             RdVal key = rd_str_lit(fname, (int64_t)strlen(fname));
             if (!rd_map_has(raw, key).as.b) {
                 j->err = "missing JSON field";
@@ -1092,9 +1114,21 @@ static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
         return out;
     }
     if (desc[0] == '{') {
-        // {str:T}
         if (raw.tag != RD_MAP) { j->err = "expected JSON object"; return rd_void(); }
-        return raw;
+        const char *colon = strchr(desc, ':');
+        const char *end = strrchr(desc, '}');
+        char inner[1024];
+        if (colon && end && end > colon) snprintf(inner, sizeof inner, "%.*s", (int)(end - colon - 1), colon + 1);
+        else snprintf(inner, sizeof inner, "any");
+        RdVal out = rd_map_new();
+        for (int64_t i = 0; i < raw.as.map->len; i++) {
+            RdMapEntry *e = &raw.as.map->data[i];
+            RdVal key = e->key_is_str ? (RdVal){.tag = RD_STR, .as.s = e->key_s} : rd_i64(e->key_i);
+            RdVal conv = json_convert(j, e->value, inner);
+            if (j->err) return rd_void();
+            rd_map_set(out, key, conv);
+        }
+        return out;
     }
     if (strcmp(desc, "str") == 0 && raw.tag == RD_STR) return raw;
     if (strcmp(desc, "i64") == 0 && raw.tag == RD_I64) return raw;

@@ -224,6 +224,24 @@ fn ride_task_arena_growth() {
 }
 
 #[test]
+fn ride_json_nested_structs_lists_maps() {
+    let path = write_src(
+        "jsonnest.rodeo",
+        "struct Inner { name: str, stars: i64 }\nstruct Outer { login: str, inner: Inner }\nfn main() -> !void {\n    let raw: str = \"\\{\\\"login\\\":\\\"cole\\\",\\\"inner\\\":\\{\\\"name\\\":\\\"rodeo\\\",\\\"stars\\\":7\\}\\}\"\n    let o: Outer = json.parse<Outer>(raw)?\n    print(\"{o.login} {o.inner.name}\")\n    let list_raw: str = \"[\\{\\\"name\\\":\\\"a\\\",\\\"stars\\\":1\\}]\"\n    let xs: [Inner] = json.parse<[Inner]>(list_raw)?\n    print(xs[0].name)\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "cole rodeo\na\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

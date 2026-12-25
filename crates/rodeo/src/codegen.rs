@@ -40,7 +40,7 @@ struct Gen {
     tmp: u32,
     enums: HashMap<String, String>,
     structs: HashMap<String, Vec<String>>,
-    field_tys: HashMap<String, Vec<(String, String)>>,
+    field_tys: HashMap<String, Vec<(String, Type)>>,
 }
 
 impl Gen {
@@ -75,7 +75,7 @@ impl Gen {
                         s.name.clone(),
                         s.fields
                             .iter()
-                            .map(|f| (f.name.clone(), type_desc_static(&f.ty)))
+                            .map(|f| (f.name.clone(), f.ty.clone()))
                             .collect(),
                     );
                 }
@@ -605,19 +605,19 @@ impl Gen {
             TypeKind::Map { value, .. } => format!("{{str:{}}}", self.type_desc(value)),
             TypeKind::Result(inner) => self.type_desc(inner),
             TypeKind::Named { name, .. } => {
-                if let Some(fields) = self.field_tys.get(name) {
+                if let Some(fields) = self.field_tys.get(name).cloned() {
                     let body = fields
                         .iter()
-                        .map(|(n, t)| format!("{n}={t}"))
+                        .map(|(n, t)| format!("{n}={}", self.type_desc(t)))
                         .collect::<Vec<_>>()
-                        .join(",");
-                    format!("struct:{name}:{body}")
+                        .join(";");
+                    format!("struct:{name}:({body})")
                 } else if name == "http.Response" {
-                    "struct:http.Response:status=i64,body=str,ok=bool".into()
+                    "struct:http.Response:(status=i64;body=str;ok=bool)".into()
                 } else if name == "fs.Entry" {
-                    "struct:fs.Entry:path=str,is_file=bool,is_dir=bool,size=i64".into()
+                    "struct:fs.Entry:(path=str;is_file=bool;is_dir=bool;size=i64)".into()
                 } else if name == "proc.Output" {
-                    "struct:proc.Output:stdout=str,stderr=str,status=i64".into()
+                    "struct:proc.Output:(stdout=str;stderr=str;status=i64)".into()
                 } else {
                     name.clone()
                 }
@@ -726,15 +726,6 @@ fn builtin_c(name: &str) -> Option<&'static str> {
         "json.stringify" => "rd_json_stringify",
         _ => return None,
     })
-}
-
-fn type_desc_static(ty: &Type) -> String {
-    match &ty.kind {
-        TypeKind::List(inner) => format!("[{}]", type_desc_static(inner)),
-        TypeKind::Map { value, .. } => format!("{{str:{}}}", type_desc_static(value)),
-        TypeKind::Result(inner) => type_desc_static(inner),
-        TypeKind::Named { name, .. } => name.clone(),
-    }
 }
 
 fn method_c(name: &str) -> Option<&'static str> {
