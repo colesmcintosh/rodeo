@@ -88,6 +88,32 @@ fn ride_struct_match_and_interp() {
 }
 
 #[test]
+fn ride_fs_and_env() {
+    let dir = std::env::temp_dir().join("rodeo-e2e-fs");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("note.txt");
+    let path = write_src(
+        "fs.rodeo",
+        &format!(
+            "fn main() -> !void {{\n    fs.write(\"{}\", \"hi\")?\n    let body: str = fs.read(\"{}\")?\n    print(body)\n    print(env.get_or(\"RODEO_TEST_ENV\", \"missing\"))\n}}\n",
+            file.display(),
+            file.display()
+        ),
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .env("RODEO_TEST_ENV", "set")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "hi\nset\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

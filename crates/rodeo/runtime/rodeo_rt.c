@@ -1,9 +1,12 @@
 #include "rodeo_rt.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static char *arena = NULL;
 static size_t arena_cap = 0;
@@ -547,13 +550,104 @@ static RdVal unimplemented(const char *name) {
     return rd_void();
 }
 
-RdVal rd_fs_read(RdVal path) { (void)path; return unimplemented("fs.read"); }
-RdVal rd_fs_write(RdVal path, RdVal contents) { (void)path; (void)contents; return unimplemented("fs.write"); }
-RdVal rd_fs_append(RdVal path, RdVal contents) { (void)path; (void)contents; return unimplemented("fs.append"); }
-RdVal rd_fs_exists(RdVal path) { (void)path; return unimplemented("fs.exists"); }
-RdVal rd_fs_remove(RdVal path) { (void)path; return unimplemented("fs.remove"); }
-RdVal rd_fs_mkdir(RdVal path) { (void)path; return unimplemented("fs.mkdir"); }
-RdVal rd_fs_walk(RdVal path) { (void)path; return unimplemented("fs.walk"); }
+static RdVal io_err(const char *prefix, const char *path) {
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s `%s`: %s", prefix, path, strerror(errno));
+    return rd_err(rd_error(rd_str_lit(buf, (int64_t)strlen(buf))));
+}
+
+RdVal rd_fs_read(RdVal path) {
+    RdStr p = rd_as_str(path);
+    FILE *f = fopen(p.ptr, "rb");
+    if (!f) return io_err("cannot read", p.ptr);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return io_err("cannot read", p.ptr); }
+    long n = ftell(f);
+    if (n < 0) { fclose(f); return io_err("cannot read", p.ptr); }
+    rewind(f);
+    char *buf = (char *)rd_alloc((size_t)n + 1);
+    size_t got = fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    buf[got] = 0;
+    return rd_ok(rd_str_lit(buf, (int64_t)got));
+}
+
+static RdVal write_file(RdVal path, RdVal contents, const char *mode, const char *verb) {
+    RdStr p = rd_as_str(path);
+    RdStr c = rd_as_str(contents);
+    FILE *f = fopen(p.ptr, mode);
+    if (!f) return io_err(verb, p.ptr);
+    size_t n = fwrite(c.ptr, 1, (size_t)c.len, f);
+    fclose(f);
+    if (n != (size_t)c.len) return io_err(verb, p.ptr);
+    return rd_ok(rd_void());
+}
+
+RdVal rd_fs_write(RdVal path, RdVal contents) { return write_file(path, contents, "wb", "cannot write"); }
+RdVal rd_fs_append(RdVal path, RdVal contents) { return write_file(path, contents, "ab", "cannot append"); }
+
+RdVal rd_fs_exists(RdVal path) {
+    RdStr p = rd_as_str(path);
+    struct stat st;
+    return rd_bool(stat(p.ptr, &st) == 0);
+}
+
+RdVal rd_fs_remove(RdVal path) {
+    RdStr p = rd_as_str(path);
+    if (remove(p.ptr) != 0) return io_err("cannot remove", p.ptr);
+    return rd_ok(rd_void());
+}
+
+RdVal rd_fs_mkdir(RdVal path) {
+    RdStr p = rd_as_str(path);
+    if (mkdir(p.ptr, 0755) != 0 && errno != EEXIST) return io_err("cannot mkdir", p.ptr);
+    return rd_ok(rd_void());
+}
+
+static RdVal entry_of(const char *path) {
+    struct stat st;
+    int ok = stat(path, &st) == 0;
+    RdVal e = rd_struct_new("fs.Entry", 4);
+    rd_struct_set(e, 0, "path", rd_str_lit(path, (int64_t)strlen(path)));
+    rd_struct_set(e, 1, "is_file", rd_bool(ok && S_ISREG(st.st_mode)));
+    rd_struct_set(e, 2, "is_dir", rd_bool(ok && S_ISDIR(st.st_mode)));
+    rd_struct_set(e, 3, "size", rd_i64(ok ? (int64_t)st.st_size : 0));
+    return e;
+}
+
+static void walk_into(RdVal list, const char *path) {
+    rd_list_push(list, entry_of(path));
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char child[4096];
+        snprintf(child, sizeof child, "%s/%s", path, ent->d_name);
+        walk_into(list, child);
+    }
+    closedir(d);
+}
+
+static int entry_path_cmp(const void *a, const void *b) {
+    const RdVal *x = (const RdVal *)a;
+    const RdVal *y = (const RdVal *)b;
+    RdVal px = rd_struct_get(*x, "path");
+    RdVal py = rd_struct_get(*y, "path");
+    return strcmp(px.as.s.ptr, py.as.s.ptr);
+}
+
+RdVal rd_fs_walk(RdVal path) {
+    RdStr p = rd_as_str(path);
+    struct stat st;
+    if (stat(p.ptr, &st) != 0) return io_err("cannot walk", p.ptr);
+    RdVal list = rd_list_new();
+    walk_into(list, p.ptr);
+    qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), entry_path_cmp);
+    return rd_ok(list);
+}
+
 RdVal rd_env_args(void) {
     RdVal out = rd_list_new();
     for (int i = 1; i < g_argc; i++) {
@@ -561,9 +655,30 @@ RdVal rd_env_args(void) {
     }
     return out;
 }
-RdVal rd_env_get(RdVal name) { (void)name; return unimplemented("env.get"); }
-RdVal rd_env_get_or(RdVal name, RdVal def) { (void)name; return def; }
-RdVal rd_env_cwd(void) { return unimplemented("env.cwd"); }
+
+RdVal rd_env_get(RdVal name) {
+    RdStr n = rd_as_str(name);
+    const char *v = getenv(n.ptr);
+    if (!v) {
+        char buf[256];
+        snprintf(buf, sizeof buf, "environment variable `%s` is unset", n.ptr);
+        return rd_err(rd_error(rd_str_lit(buf, (int64_t)strlen(buf))));
+    }
+    return rd_ok(rd_str_lit(v, (int64_t)strlen(v)));
+}
+
+RdVal rd_env_get_or(RdVal name, RdVal def) {
+    RdStr n = rd_as_str(name);
+    const char *v = getenv(n.ptr);
+    if (!v) return def;
+    return rd_str_lit(v, (int64_t)strlen(v));
+}
+
+RdVal rd_env_cwd(void) {
+    char buf[4096];
+    if (!getcwd(buf, sizeof buf)) return io_err("cannot read cwd", ".");
+    return rd_ok(rd_str_lit(buf, (int64_t)strlen(buf)));
+}
 RdVal rd_proc_run(RdVal args) { (void)args; return unimplemented("proc.run"); }
 RdVal rd_time_sleep(RdVal d) { (void)d; return unimplemented("time.sleep"); }
 RdVal rd_time_now_ms(void) { return unimplemented("time.now_ms"); }
