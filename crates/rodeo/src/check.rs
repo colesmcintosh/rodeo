@@ -615,16 +615,16 @@ impl Checker {
                         params: self.fns.get(name).unwrap().0.clone(),
                         ret: Box::new(ret.clone()),
                     }
+                } else if is_stdlib_module(name) {
+                    Ty::Unknown
                 } else if let Some(fix) = suggest_stdlib(name) {
                     self.error(expr.span, "E0224", format!("unknown name `{name}`"), fix);
                     Ty::Unknown
                 } else {
-                    self.error(
-                        expr.span,
-                        "E0221",
-                        format!("unknown name `{name}`"),
-                        "declare it before use, or check the spelling",
-                    );
+                    let fix = self
+                        .did_you_mean(name)
+                        .unwrap_or_else(|| "declare it before use, or check the spelling".into());
+                    self.error(expr.span, "E0221", format!("unknown name `{name}`"), fix);
                     Ty::Unknown
                 }
             }
@@ -805,6 +805,24 @@ impl Checker {
                             params,
                             ret: Box::new(ret),
                         };
+                    }
+                    if is_stdlib_module(module) {
+                        let names: Vec<&str> = self.fns.keys().map(String::as_str).collect();
+                        let suggestion = closest_within(&q, &names, 8);
+                        let fix = if let Some(s) = suggestion {
+                            format!("did you mean `{s}`?")
+                        } else if let Some(s) = suggest_stdlib(&q) {
+                            s.to_string()
+                        } else {
+                            format!("use a declared `{module}` function")
+                        };
+                        self.error(
+                            expr.span,
+                            "E0224",
+                            format!("unknown stdlib member `{q}`"),
+                            fix,
+                        );
+                        return Ty::Unknown;
                     }
                 }
                 let bty = self.check_expr(base, None);
@@ -1041,6 +1059,18 @@ impl Checker {
                 if let Some((params, ret)) = method_sig(&recv, name) {
                     self.check_positional(expr, args, &params);
                     return ret;
+                }
+                if !matches!(recv, Ty::Unknown) {
+                    self.error(
+                        expr.span,
+                        "E0258",
+                        format!("`{recv}` has no method `{name}`"),
+                        "use a method that exists on this type, such as `len()` or `push()`",
+                    );
+                    for a in args {
+                        self.check_expr(&a.value, None);
+                    }
+                    return Ty::Unknown;
                 }
             }
         }
@@ -1391,14 +1421,48 @@ impl Checker {
         if expected == &Ty::Unknown || actual == &Ty::Unknown || expected == actual {
             return;
         }
+        let fix = match (expected, actual) {
+            (Ty::I64, Ty::Str) => {
+                "convert the value with `i64.parse(...)`, or change the declared type to `str`"
+                    .into()
+            }
+            (Ty::F64, Ty::Str) => {
+                "convert the value with `f64.parse(...)`, or change the declared type to `str`"
+                    .into()
+            }
+            (Ty::Str, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Duration) => {
+                format!(
+                    "convert the value with `str(...)`, or change the declared type to `{actual}`"
+                )
+            }
+            _ => format!(
+                "change the declared type to `{actual}`, or convert the {what} to `{expected}`"
+            ),
+        };
         self.error_ty(
             span,
             "E0301",
             format!("expected {expected}, got {actual}"),
-            format!("change the {what} to type {expected}, or convert the value"),
+            fix,
             expected.to_string(),
             actual.to_string(),
         );
+    }
+
+    fn did_you_mean(&self, name: &str) -> Option<String> {
+        let mut names: Vec<String> = self.fns.keys().cloned().collect();
+        names.extend(
+            [
+                "print", "Error", "str", "fs", "env", "proc", "time", "json", "http", "task",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+        for scope in &self.scopes {
+            names.extend(scope.keys().cloned());
+        }
+        closest(name, &names.iter().map(String::as_str).collect::<Vec<_>>())
+            .map(|s| format!("did you mean `{s}`?"))
     }
 
     fn error(
@@ -1445,6 +1509,46 @@ fn callee_name(expr: &Expr) -> Option<String> {
         }
         _ => None,
     }
+}
+
+fn is_stdlib_module(name: &str) -> bool {
+    matches!(
+        name,
+        "fs" | "env" | "proc" | "time" | "json" | "http" | "task"
+    )
+}
+
+fn closest<'a>(name: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    closest_within(name, candidates, 3)
+}
+
+fn closest_within<'a>(name: &str, candidates: &[&'a str], max: usize) -> Option<&'a str> {
+    let mut best = None;
+    let mut best_d = max;
+    for cand in candidates {
+        let d = edit_distance(name, cand);
+        if d < best_d {
+            best_d = d;
+            best = Some(*cand);
+        }
+    }
+    best
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
 }
 
 fn block_returns(block: &Block) -> bool {
