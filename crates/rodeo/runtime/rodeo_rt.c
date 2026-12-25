@@ -619,9 +619,25 @@ RdVal rd_fs_remove(RdVal path) {
     return rd_ok(rd_void());
 }
 
+static int mkdir_parents(const char *path) {
+    char tmp[4096];
+    size_t n = strlen(path);
+    if (n == 0 || n >= sizeof tmp) return -1;
+    memcpy(tmp, path, n + 1);
+    for (size_t i = 1; i < n; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = 0;
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+            tmp[i] = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
 RdVal rd_fs_mkdir(RdVal path) {
     RdStr p = rd_as_str(path);
-    if (mkdir(p.ptr, 0755) != 0 && errno != EEXIST) return io_err("cannot mkdir", p.ptr);
+    if (mkdir_parents(p.ptr) != 0) return io_err("cannot mkdir", p.ptr);
     return rd_ok(rd_void());
 }
 

@@ -35,6 +35,7 @@ You need Rust (`cargo`), a C compiler (`cc` / `clang`), and `curl` for HTTP.
 
 ```
 ./install.sh
+export PATH="$HOME/.cargo/bin:$PATH"
 rodeo ride examples/hello.rodeo
 ```
 

@@ -319,6 +319,46 @@ fn ride_match_assign_and_return_arms() {
 }
 
 #[test]
+fn ride_mkdir_creates_parents() {
+    let dir = std::env::temp_dir()
+        .join("rodeo-mkdir-parents")
+        .join("a")
+        .join("b");
+    let _ = fs::remove_dir_all(std::env::temp_dir().join("rodeo-mkdir-parents"));
+    let path = write_src(
+        "mkdir.rodeo",
+        &format!(
+            "fn main() -> !void {{\n    fs.mkdir(\"{}\")?\n    print(\"made\")\n}}\n",
+            dir.display()
+        ),
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.is_dir());
+}
+
+#[test]
+fn ride_wordcount_usage_exits_nonzero() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let file = root.join("examples/wordcount.rodeo");
+    let output = rodeo()
+        .current_dir(&root)
+        .args(["ride", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("usage: wordcount"));
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

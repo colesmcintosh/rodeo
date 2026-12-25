@@ -264,7 +264,7 @@ fs.write(path: str, contents: str) -> !void
 fs.append(path: str, contents: str) -> !void
 fs.exists(path: str) -> bool
 fs.remove(path: str) -> !void
-fs.mkdir(path: str) -> !void
+fs.mkdir(path: str) -> !void   // creates parent directories
 fs.walk(path: str) -> ![fs.Entry]
 ```
 
