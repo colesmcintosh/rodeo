@@ -146,6 +146,7 @@ match status {
 - Interpolation: `{expr}` inside a string. `expr` is an identifier, field access, index, or a call. The value is converted with the same rules as `str(...)`.
 - Literal braces: `\{` and `\}`. `"{{"` is not an escape; write `"\{{"`.
 - `s.len()` is the length in bytes.
+- `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows the string buffer in place when it is the most recent allocation.
 - Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets.
 
 ## 9. Operators
@@ -210,6 +211,7 @@ Lists `[T]`:
 
 Maps `{K: V}`:
 
+- hash maps with amortized O(1) insert and lookup
 - literal: `{"a": 1}`, `{}` needs a type from context
 - `m.len() -> i64`
 - `m[k] -> V` (aborts if `k` is missing)

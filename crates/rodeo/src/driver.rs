@@ -89,7 +89,11 @@ pub fn run_binary(binary: &Path, args: &[String]) -> i32 {
             {
                 use std::os::unix::process::ExitStatusExt;
                 if let Some(sig) = status.signal() {
-                    eprintln!("error: runtime crash (signal {sig})");
+                    if sig == 11 {
+                        eprintln!("error: stack overflow (recursion too deep)");
+                    } else {
+                        eprintln!("error: runtime crash (signal {sig})");
+                    }
                     eprintln!("fix: check indexes, recursion depth, and division");
                     return 1;
                 }
