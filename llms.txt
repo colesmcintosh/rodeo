@@ -50,6 +50,7 @@ fn load(url: str) -> !str {
         return Err(error: Error("status {res.status}"))
     }
     return Ok(value: res.body)
+    // returning a plain `str` from `!str` is also Ok
 }
 
 fn main() -> !void {

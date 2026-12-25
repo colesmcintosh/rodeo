@@ -10,6 +10,7 @@ pub fn emit_c(program: &Program) -> String {
         enums: HashMap::new(),
         structs: HashMap::new(),
         field_tys: HashMap::new(),
+        current_ret: None,
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -41,6 +42,7 @@ struct Gen {
     enums: HashMap<String, String>,
     structs: HashMap<String, Vec<String>>,
     field_tys: HashMap<String, Vec<(String, Type)>>,
+    current_ret: Option<Type>,
 }
 
 impl Gen {
@@ -90,6 +92,7 @@ impl Gen {
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
+        self.current_ret = Some(f.ret.clone());
         let _ = writeln!(
             self.out,
             "RdVal rd_fn_{}({}) {{",
@@ -97,13 +100,16 @@ impl Gen {
             params_decl(f)
         );
         self.emit_block(&f.body);
-        if returns_voidish(&f.ret) {
+        if is_result_type(&f.ret) && returns_voidish(&f.ret) {
+            self.out.push_str("    return rd_ok(rd_void());\n");
+        } else if returns_voidish(&f.ret) {
             self.out.push_str("    return rd_void();\n");
         } else {
             self.out
                 .push_str("    rd_abort(\"missing return\");\n    return rd_void();\n");
         }
         self.out.push_str("}\n\n");
+        self.current_ret = None;
     }
 
     fn emit_block(&mut self, block: &Block) {
@@ -146,7 +152,23 @@ impl Gen {
             Stmt::Return { value, .. } => {
                 if let Some(value) = value {
                     let v = self.emit_expr(value);
-                    let _ = writeln!(self.out, "    return {};", v);
+                    if self.current_ret.as_ref().is_some_and(is_result_type) {
+                        let tmp = self.fresh("ret");
+                        let _ = writeln!(self.out, "    RdVal {tmp} = {v};");
+                        let _ = writeln!(
+                            self.out,
+                            "    if ({tmp}.tag == RD_OK || {tmp}.tag == RD_ERR) return {tmp};"
+                        );
+                        let _ = writeln!(self.out, "    return rd_ok({tmp});");
+                    } else {
+                        let _ = writeln!(self.out, "    return {};", v);
+                    }
+                } else if self
+                    .current_ret
+                    .as_ref()
+                    .is_some_and(|ty| is_result_type(ty) && returns_voidish(ty))
+                {
+                    self.out.push_str("    return rd_ok(rd_void());\n");
                 } else {
                     self.out.push_str("    return rd_void();\n");
                 }
@@ -665,6 +687,10 @@ fn params_decl(f: &FnDecl) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+fn is_result_type(ty: &Type) -> bool {
+    matches!(ty.kind, TypeKind::Result(_))
 }
 
 fn returns_voidish(ty: &Type) -> bool {
