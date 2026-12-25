@@ -145,7 +145,7 @@ http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
 
 task.spawn(f, arg) -> task.Handle<U>
 task.join(h: task.Handle<U>) -> U
-task.map(xs, f)   // parallel, preserves order; f is a named function
+task.map(xs, f)   // parallel, preserves order; worker count is online CPUs; f is a named function
 // let h: task.Handle<i64> = task.spawn(double, 21)
 // let n: i64 = task.join(h)
 

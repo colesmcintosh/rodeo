@@ -367,7 +367,7 @@ task.map<T, U>(xs: [T], f: fn(T) -> U) -> [U]
 
 - `f` is a named function, not a closure.
 - If `U` is `!V`, `task.join` returns `!V` and `task.map` returns `[!V]`.
-- `task.map` runs in parallel and preserves input order.
+- `task.map` runs in parallel and preserves input order. The worker count is the number of online CPUs, capped by the list length.
 - `task.Handle<U>` is opaque.
 
 ## 16. Diagnostics

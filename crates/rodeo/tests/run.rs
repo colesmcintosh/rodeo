@@ -398,6 +398,25 @@ fn ride_interpolation_quoted_arg() {
 }
 
 #[test]
+fn ride_task_map_uses_cpu_workers() {
+    let path = write_src(
+        "taskcpu.rodeo",
+        "fn work(i: i64) -> i64 {\n    time.sleep(40ms)\n    return i\n}\nfn main() -> void {\n    var xs: [i64] = []\n    for i: i64 in 0..8 {\n        xs.push(i)\n    }\n    let t0: i64 = time.now_ms()\n    let out: [i64] = task.map(xs, work)\n    let dt: i64 = time.now_ms() - t0\n    print(str(out.len()))\n    print(str(dt < 200))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("8\n"), "{stdout}");
+}
+
+#[test]
 fn ride_for_in_method_call_evaluates_iterable_once() {
     let path = write_src(
         "forlines.rodeo",

@@ -920,21 +920,38 @@ RdVal rd_fs_mkdir(RdVal path) {
     return rd_ok(rd_void());
 }
 
-static RdVal entry_of(const char *path) {
-    struct stat st;
-    int ok = stat(path, &st) == 0;
+static RdVal entry_vals(const char *path, int is_file, int is_dir, int64_t size) {
     RdVal e = rd_struct_new("fs.Entry", 4);
     rd_struct_set(e, 0, "path", rd_str_lit(path, (int64_t)strlen(path)));
-    rd_struct_set(e, 1, "is_file", rd_bool(ok && S_ISREG(st.st_mode)));
-    rd_struct_set(e, 2, "is_dir", rd_bool(ok && S_ISDIR(st.st_mode)));
-    rd_struct_set(e, 3, "size", rd_i64(ok ? (int64_t)st.st_size : 0));
+    rd_struct_set(e, 1, "is_file", rd_bool(is_file));
+    rd_struct_set(e, 2, "is_dir", rd_bool(is_dir));
+    rd_struct_set(e, 3, "size", rd_i64(size));
     return e;
 }
 
-static void walk_into(RdVal list, const char *path) {
-    rd_list_push(list, entry_of(path));
+static RdVal entry_of(const char *path) {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    int ok = stat(path, &st) == 0;
+    return entry_vals(path, ok && S_ISREG(st.st_mode), ok && S_ISDIR(st.st_mode), ok ? (int64_t)st.st_size : 0);
+}
+
+static void walk_into(RdVal list, const char *path, int known_dir) {
+    struct stat st;
+    int have_stat = stat(path, &st) == 0;
+    if (!known_dir) {
+        rd_list_push(
+            list,
+            entry_vals(
+                path,
+                have_stat && S_ISREG(st.st_mode),
+                have_stat && S_ISDIR(st.st_mode),
+                have_stat ? (int64_t)st.st_size : 0
+            )
+        );
+        if (!have_stat || !S_ISDIR(st.st_mode)) return;
+    } else {
+        rd_list_push(list, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
+    }
     DIR *d = opendir(path);
     if (!d) return;
     struct dirent *ent;
@@ -942,7 +959,25 @@ static void walk_into(RdVal list, const char *path) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
         char child[4096];
         snprintf(child, sizeof child, "%s/%s", path, ent->d_name);
-        walk_into(list, child);
+#ifdef DT_DIR
+        if (ent->d_type == DT_DIR) {
+            walk_into(list, child, 1);
+            continue;
+        }
+        if (ent->d_type == DT_REG) {
+            struct stat cst;
+            int ok = stat(child, &cst) == 0;
+            rd_list_push(list, entry_vals(child, 1, 0, ok ? (int64_t)cst.st_size : 0));
+            continue;
+        }
+        if (ent->d_type != DT_UNKNOWN) {
+            struct stat cst;
+            int ok = stat(child, &cst) == 0;
+            rd_list_push(list, entry_vals(child, 0, 0, ok ? (int64_t)cst.st_size : 0));
+            continue;
+        }
+#endif
+        walk_into(list, child, 0);
     }
     closedir(d);
 }
@@ -961,7 +996,7 @@ RdVal rd_fs_walk(RdVal path) {
     const char *cp = rd_cstr(p);
     if (stat(cp, &st) != 0) return io_err("cannot walk", cp);
     RdVal list = rd_list_new();
-    walk_into(list, cp);
+    walk_into(list, cp, S_ISDIR(st.st_mode));
     qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), entry_path_cmp);
     return rd_ok(list);
 }
@@ -1243,7 +1278,9 @@ RdVal rd_task_map(RdVal list, RdFn1 fn) {
     job.n = n;
     job.fn = fn;
     atomic_store(&job.next, 0);
-    int64_t workers = n < 8 ? n : 8;
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 1) ncpu = 1;
+    int64_t workers = n < ncpu ? n : (int64_t)ncpu;
     pthread_t *threads = (pthread_t *)rd_alloc(sizeof(pthread_t) * (size_t)workers);
     int64_t started = 0;
     for (int64_t i = 0; i < workers; i++) {
