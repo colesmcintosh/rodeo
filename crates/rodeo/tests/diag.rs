@@ -40,10 +40,23 @@ fn type_mismatch_fix_does_not_repeat_binding_type() {
         "fn main() -> !void {\n    let n: i64 = \"hello\"\n    print(str(n))\n}\n",
     );
     assert!(
-        err.contains("change the binding value to type i64"),
+        err.contains("convert the value with `i64.parse(...)`"),
         "{err}"
     );
-    assert!(!err.contains("change the binding to type i64"), "{err}");
+    assert!(err.contains("change the declared type to `str`"), "{err}");
+}
+
+#[test]
+fn unclosed_brace_is_reported_once() {
+    let err = rope(
+        "brace2.rodeo",
+        "fn main() -> !void {\n    if true {\n        print(\"a\")\n",
+    );
+    assert_eq!(
+        err.matches("expected `}` to close block").count(),
+        1,
+        "{err}"
+    );
 }
 
 #[test]
