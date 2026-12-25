@@ -136,24 +136,33 @@ impl Parser {
         let mut variants = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.at_eof() {
             let (vname, vspan) = self.expect_ident("E0111", "expected a variant name")?;
-            let payload = if self.check(&TokenKind::LParen) {
+            let mut payload = Vec::new();
+            if self.check(&TokenKind::LParen) {
                 self.bump();
-                let (pname, pspan) = self.expect_ident("E0112", "expected a payload name")?;
-                self.expect(TokenKind::Colon, "E0113", "expected `:` after payload name")?;
-                let ty = self.parse_type()?;
+                self.skip_newlines();
+                while !self.check(&TokenKind::RParen) && !self.at_eof() {
+                    let (pname, pspan) = self.expect_ident("E0112", "expected a payload name")?;
+                    self.expect(TokenKind::Colon, "E0113", "expected `:` after payload name")?;
+                    let ty = self.parse_type()?;
+                    payload.push(Field {
+                        name: pname,
+                        ty,
+                        span: pspan,
+                    });
+                    self.skip_newlines();
+                    if self.check(&TokenKind::Comma) {
+                        self.bump();
+                        self.skip_newlines();
+                    } else {
+                        break;
+                    }
+                }
                 self.expect(
                     TokenKind::RParen,
                     "E0114",
                     "expected `)` after variant payload",
                 )?;
-                Some(Field {
-                    name: pname,
-                    ty,
-                    span: pspan,
-                })
-            } else {
-                None
-            };
+            }
             variants.push(Variant {
                 name: vname,
                 payload,
@@ -565,31 +574,40 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 self.bump();
-                let binding = if self.check(&TokenKind::LParen) {
+                let mut binding = Vec::new();
+                if self.check(&TokenKind::LParen) {
                     self.bump();
-                    let (bname, _) =
-                        self.expect_ident("E0146", "expected a payload binding name")?;
-                    if !self.check(&TokenKind::Colon) {
-                        let s = self.peek_span();
-                        self.error(
-                            s,
-                            "E0147",
-                            format!("missing type on match payload `{bname}`"),
-                            format!("write `{name}({bname}: Type)`"),
-                        );
-                        return None;
+                    self.skip_newlines();
+                    while !self.check(&TokenKind::RParen) && !self.at_eof() {
+                        let (bname, _) =
+                            self.expect_ident("E0146", "expected a payload binding name")?;
+                        if !self.check(&TokenKind::Colon) {
+                            let s = self.peek_span();
+                            self.error(
+                                s,
+                                "E0147",
+                                format!("missing type on match payload `{bname}`"),
+                                format!("write `{name}({bname}: Type)`"),
+                            );
+                            return None;
+                        }
+                        self.bump();
+                        let ty = self.parse_type()?;
+                        binding.push((bname, ty));
+                        self.skip_newlines();
+                        if self.check(&TokenKind::Comma) {
+                            self.bump();
+                            self.skip_newlines();
+                        } else {
+                            break;
+                        }
                     }
-                    self.bump();
-                    let ty = self.parse_type()?;
                     self.expect(
                         TokenKind::RParen,
                         "E0148",
                         "expected `)` after match payload",
                     )?;
-                    Some((bname, ty))
-                } else {
-                    None
-                };
+                }
                 Some(Pattern::Variant {
                     name,
                     binding,

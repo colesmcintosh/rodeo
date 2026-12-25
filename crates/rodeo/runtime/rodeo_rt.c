@@ -580,6 +580,13 @@ RdVal rd_enum_new(const char *name, int has_payload, RdVal payload) {
     return st;
 }
 
+RdVal rd_enum_fields(const char *name, int n, const char **fields, RdVal *vals) {
+    RdVal st = rd_struct_new(name, n);
+    st.tag = RD_ENUM;
+    for (int i = 0; i < n; i++) rd_struct_set(st, i, fields[i], vals[i]);
+    return st;
+}
+
 RdVal rd_str_len(RdVal s) { return rd_i64(rd_as_str(s).len); }
 
 RdVal rd_str_split(RdVal s, RdVal sep) {

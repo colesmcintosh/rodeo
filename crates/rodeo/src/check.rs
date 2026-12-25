@@ -9,7 +9,7 @@ pub struct CheckOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-type EnumVariants = Vec<(String, Option<(String, Ty)>)>;
+type EnumVariants = Vec<(String, Vec<(String, Ty)>)>;
 
 pub fn check(file: &str, program: &Program) -> CheckOutput {
     let mut cx = Checker {
@@ -134,8 +134,9 @@ impl Checker {
                         }
                         let payload = v
                             .payload
-                            .as_ref()
-                            .map(|p| (p.name.clone(), self.resolve_type(&p.ty)));
+                            .iter()
+                            .map(|p| (p.name.clone(), self.resolve_type(&p.ty)))
+                            .collect();
                         variants.push((v.name.clone(), payload));
                     }
                     self.enums.insert(e.name.clone(), variants);
@@ -401,7 +402,7 @@ impl Checker {
                         match name.as_str() {
                             "Ok" => {
                                 seen.insert("Ok".into());
-                                if let Some((b, ty)) = binding {
+                                if let Some((b, ty)) = binding.first() {
                                     let expected = self.resolve_type(ty);
                                     self.expect_ty(*pspan, inner, &expected, "Ok payload");
                                     self.declare(b, expected, false, *pspan);
@@ -416,7 +417,7 @@ impl Checker {
                             }
                             "Err" => {
                                 seen.insert("Err".into());
-                                if let Some((b, ty)) = binding {
+                                if let Some((b, ty)) = binding.first() {
                                     let expected = self.resolve_type(ty);
                                     self.expect_ty(*pspan, &Ty::Error, &expected, "Err payload");
                                     self.declare(b, expected, false, *pspan);
@@ -440,25 +441,64 @@ impl Checker {
                         if let Some(variants) = self.enums.get(en).cloned() {
                             if let Some((_, payload)) = variants.iter().find(|(n, _)| n == name) {
                                 seen.insert(name.clone());
-                                match (payload, binding) {
-                                    (Some((_, pty)), Some((b, ty))) => {
-                                        let expected = self.resolve_type(ty);
-                                        self.expect_ty(*pspan, pty, &expected, "match payload");
-                                        self.declare(b, expected, false, *pspan);
+                                match (payload.is_empty(), binding.is_empty()) {
+                                    (false, false) => {
+                                        if payload.len() != binding.len() {
+                                            self.error(
+                                                *pspan,
+                                                "E0214",
+                                                format!(
+                                                    "variant `{name}` has {} payload fields",
+                                                    payload.len()
+                                                ),
+                                                format!(
+                                                    "write `{name}({})`",
+                                                    payload
+                                                        .iter()
+                                                        .map(|(n, t)| format!("{n}: {t}"))
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ")
+                                                ),
+                                            );
+                                        }
+                                        for ((b, ty), (fname, pty)) in
+                                            binding.iter().zip(payload.iter())
+                                        {
+                                            if b != fname {
+                                                self.error(
+                                                    *pspan,
+                                                    "E0214",
+                                                    format!(
+                                                        "payload field `{fname}` expected, got `{b}`"
+                                                    ),
+                                                    format!("bind `{fname}`"),
+                                                );
+                                            }
+                                            let expected = self.resolve_type(ty);
+                                            self.expect_ty(*pspan, pty, &expected, "match payload");
+                                            self.declare(b, expected, false, *pspan);
+                                        }
                                     }
-                                    (Some((_, pty)), None) => self.error(
+                                    (false, true) => self.error(
                                         *pspan,
                                         "E0214",
                                         format!("variant `{name}` needs a typed payload"),
-                                        format!("write `{name}(name: {pty})`"),
+                                        format!(
+                                            "write `{name}({})`",
+                                            payload
+                                                .iter()
+                                                .map(|(n, t)| format!("{n}: {t}"))
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        ),
                                     ),
-                                    (None, Some(_)) => self.error(
+                                    (true, false) => self.error(
                                         *pspan,
                                         "E0216",
                                         format!("variant `{name}` has no payload"),
                                         format!("write `{name}`"),
                                     ),
-                                    (None, None) => {}
+                                    (true, true) => {}
                                 }
                             } else {
                                 self.error(
@@ -599,12 +639,12 @@ impl Checker {
                 } else if self
                     .enums
                     .values()
-                    .any(|vs| vs.iter().any(|(n, p)| n == name && p.is_none()))
+                    .any(|vs| vs.iter().any(|(n, p)| n == name && p.is_empty()))
                 {
                     if let Some((en, _)) = self
                         .enums
                         .iter()
-                        .find(|(_, vs)| vs.iter().any(|(n, p)| n == name && p.is_none()))
+                        .find(|(_, vs)| vs.iter().any(|(n, p)| n == name && p.is_empty()))
                     {
                         Ty::Enum(en.clone())
                     } else {
@@ -1026,26 +1066,44 @@ impl Checker {
         // enum variant construction
         if let Some(name) = qname.clone() {
             if let Some((en, payload)) = self.find_variant(&name) {
-                match payload {
-                    Some((_, pty)) => {
-                        if args.len() != 1 {
-                            self.error(
-                                expr.span,
-                                "E0244",
-                                format!("variant `{name}` takes one payload"),
-                                format!("write `{name}(field: value)`"),
-                            );
-                        } else {
-                            let t = self.check_expr(&args[0].value, Some(&pty));
-                            self.expect_ty(args[0].span, &pty, &t, "variant payload");
-                        }
-                    }
-                    None => self.error(
+                if payload.is_empty() {
+                    self.error(
                         expr.span,
                         "E0245",
                         format!("variant `{name}` has no payload"),
                         format!("write `{name}` without parentheses"),
-                    ),
+                    );
+                } else if args.len() != payload.len() {
+                    self.error(
+                        expr.span,
+                        "E0244",
+                        format!(
+                            "variant `{name}` takes {} payload field{}",
+                            payload.len(),
+                            if payload.len() == 1 { "" } else { "s" }
+                        ),
+                        format!(
+                            "write `{name}({})`",
+                            payload
+                                .iter()
+                                .map(|(n, _)| format!("{n}: value"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    );
+                } else {
+                    for (arg, (fname, pty)) in args.iter().zip(payload.iter()) {
+                        if arg.name.as_deref() != Some(fname.as_str()) {
+                            self.error(
+                                arg.span,
+                                "E0244",
+                                format!("variant `{name}` expects field `{fname}`"),
+                                format!("write `{fname}: ...`"),
+                            );
+                        }
+                        let t = self.check_expr(&arg.value, Some(pty));
+                        self.expect_ty(arg.span, pty, &t, "variant payload");
+                    }
                 }
                 return Ty::Enum(en);
             }
@@ -1383,7 +1441,7 @@ impl Checker {
         }
     }
 
-    fn find_variant(&self, name: &str) -> Option<(String, Option<(String, Ty)>)> {
+    fn find_variant(&self, name: &str) -> Option<(String, Vec<(String, Ty)>)> {
         for (en, vs) in &self.enums {
             if let Some((_, payload)) = vs.iter().find(|(n, _)| n == name) {
                 return Some((en.clone(), payload.clone()));

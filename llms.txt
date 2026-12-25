@@ -35,9 +35,11 @@ No null, no Option, no tuples, no closures, no import.
 ```
 struct Repo { name: str, stars: i64 }
 enum Status { Ready, Failed(msg: str) }
+enum Shape { Rect(width: f64, height: f64) }
 
 let repo: Repo = Repo { name: "rodeo", stars: 1 }
 let s: Status = Failed(msg: "nope")
+let r: Shape = Rect(width: 2.0, height: 3.0)
 let e: Error = Error("bad status")
 ```
 
