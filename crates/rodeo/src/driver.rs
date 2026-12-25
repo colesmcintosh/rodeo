@@ -351,6 +351,7 @@ fn runtime_object_key(cc: &str, uses_http: bool) -> String {
     if uses_http {
         "-DRD_WITH_CURL".hash(&mut hasher);
         "-lcurl".hash(&mut hasher);
+        env!("CARGO_PKG_VERSION").hash(&mut hasher);
     }
     if let Ok(output) = Command::new(cc).arg("--version").output() {
         output.stdout.hash(&mut hasher);
@@ -416,6 +417,7 @@ fn ensure_runtime_object(
     ]);
     if uses_http {
         compile.arg("-DRD_WITH_CURL");
+        compile.arg(format!("-DRODEO_VERSION=\"{}\"", env!("CARGO_PKG_VERSION")));
     }
     let status = compile.status().map_err(|err| {
         let _ = fs::remove_dir_all(&tmp);

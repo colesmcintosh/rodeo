@@ -56,6 +56,103 @@ fn start_server() -> (u16, mpsc::Sender<()>) {
     (port, tx)
 }
 
+fn start_header_server() -> (u16, mpsc::Sender<()>, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let (ua_tx, ua_rx) = mpsc::channel();
+    thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        loop {
+            if stop_rx.try_recv().is_ok() {
+                break;
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    loop {
+                        match stream.read(&mut tmp) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 8192 {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let mut ua = String::from("<missing>");
+                    for line in req.lines() {
+                        if let Some(value) = line
+                            .strip_prefix("User-Agent:")
+                            .or_else(|| line.strip_prefix("user-agent:"))
+                        {
+                            ua = value.trim().to_string();
+                            break;
+                        }
+                    }
+                    let _ = ua_tx.send(ua.clone());
+                    let body = ua;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    });
+    (port, stop_tx, ua_rx)
+}
+
+#[test]
+fn http_sends_rodeo_user_agent() {
+    let (port, stop, ua_rx) = start_header_server();
+    let dir = std::env::temp_dir().join("rodeo-http-ua");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ua.rodeo");
+    std::fs::write(
+        &path,
+        format!(
+            "fn main() -> !void {{\n    let get: http.Response = http.get(\"http://127.0.0.1:{port}/ua\")?\n    print(get.body)\n    let post: http.Response = http.post(\"http://127.0.0.1:{port}/ua\", \"ping\")?\n    print(post.body)\n}}\n"
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
+        .env(
+            "RODEO_CACHE",
+            std::env::temp_dir().join("rodeo-http-ua-cache"),
+        )
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = stop.send(());
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = format!("rodeo/{}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{expected}\n{expected}\n")
+    );
+    assert_eq!(
+        ua_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        expected
+    );
+    assert_eq!(
+        ua_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        expected
+    );
+}
+
 #[test]
 fn http_status_200_404_500() {
     let (port, stop) = start_server();

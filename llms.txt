@@ -142,6 +142,7 @@ http.get_timeout(url: str, timeout: Duration) -> !http.Response
 http.post(url: str, body: str) -> !http.Response
 http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
 // Response: status, body, ok. HTTP 404 is NOT an Error. Check res.ok.
+// Every request sends User-Agent: rodeo/<version>. v0 has no custom headers.
 
 task.spawn(f, arg) -> task.Handle<U>
 task.join(h: task.Handle<U>) -> U
