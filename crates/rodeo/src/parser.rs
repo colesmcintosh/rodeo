@@ -51,6 +51,7 @@ pub fn parse(file: &str, tokens: Vec<Token>) -> ParseOutput {
 
 /// One REPL input: a top-level item, a statement, or a bare expression.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ReplInput {
     Empty,
     Item(Item),
