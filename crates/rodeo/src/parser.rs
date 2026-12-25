@@ -8,6 +8,35 @@ pub struct ParseOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+pub struct ExprParseOutput {
+    pub expr: Option<Expr>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn parse_expression(file: &str, tokens: Vec<Token>) -> ExprParseOutput {
+    let mut parser = Parser {
+        file: file.to_string(),
+        tokens,
+        index: 0,
+        diagnostics: Vec::new(),
+        allow_struct_lit: true,
+        depth: 0,
+    };
+    let expr = parser.parse_expr();
+    if expr.is_some() && !parser.at_eof() && !matches!(parser.peek_kind(), TokenKind::Newline) {
+        parser.error(
+            parser.peek_span(),
+            "E0163",
+            "expected the end of the interpolation expression",
+            "use a single expression inside `{...}`",
+        );
+    }
+    ExprParseOutput {
+        expr,
+        diagnostics: parser.diagnostics,
+    }
+}
+
 pub fn parse(file: &str, tokens: Vec<Token>) -> ParseOutput {
     Parser {
         file: file.to_string(),
@@ -15,9 +44,12 @@ pub fn parse(file: &str, tokens: Vec<Token>) -> ParseOutput {
         index: 0,
         diagnostics: Vec::new(),
         allow_struct_lit: true,
+        depth: 0,
     }
     .parse_program()
 }
+
+const MAX_NESTING: u32 = 256;
 
 struct Parser {
     file: String,
@@ -25,6 +57,7 @@ struct Parser {
     index: usize,
     diagnostics: Vec<Diagnostic>,
     allow_struct_lit: bool,
+    depth: u32,
 }
 
 impl Parser {
@@ -185,8 +218,17 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Option<Type> {
+        if !self.enter_nesting() {
+            return None;
+        }
         self.skip_newlines();
         let start = self.peek_span();
+        let ty = self.parse_type_inner(start);
+        self.leave_nesting();
+        ty
+    }
+
+    fn parse_type_inner(&mut self, start: Span) -> Option<Type> {
         if self.check(&TokenKind::Bang) {
             self.bump();
             let inner = self.parse_type()?;
@@ -261,6 +303,15 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Option<Block> {
+        if !self.enter_nesting() {
+            return None;
+        }
+        let block = self.parse_block_inner();
+        self.leave_nesting();
+        block
+    }
+
+    fn parse_block_inner(&mut self) -> Option<Block> {
         let start = self.expect(TokenKind::LBrace, "E0130", "expected `{` to start a block")?;
         self.skip_newlines();
         let mut stmts = Vec::new();
@@ -459,8 +510,22 @@ impl Parser {
             self.expect(TokenKind::Gt, "E0144", "expected `=>` after match pattern")?;
             let body = if self.check(&TokenKind::LBrace) {
                 ArmBody::Block(self.parse_block()?)
+            } else if self.check(&TokenKind::Return) {
+                ArmBody::Stmt(Box::new(self.parse_return()?))
             } else {
-                ArmBody::Expr(self.parse_expr()?)
+                match self.parse_assign_or_expr()? {
+                    Stmt::Assign {
+                        target,
+                        value,
+                        span,
+                    } => ArmBody::Stmt(Box::new(Stmt::Assign {
+                        target,
+                        value,
+                        span,
+                    })),
+                    Stmt::Expr { expr, .. } => ArmBody::Expr(expr),
+                    other => ArmBody::Stmt(Box::new(other)),
+                }
             };
             let span = pattern_span(&pattern).merge(arm_body_span(&body));
             arms.push(MatchArm {
@@ -560,8 +625,31 @@ impl Parser {
         })
     }
 
+    fn enter_nesting(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            self.error(
+                self.peek_span(),
+                "E0166",
+                "expression nesting is too deep",
+                "reduce nested parentheses, lists, or blocks",
+            );
+            return false;
+        }
+        true
+    }
+
+    fn leave_nesting(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
     fn parse_expr(&mut self) -> Option<Expr> {
-        self.parse_or()
+        if !self.enter_nesting() {
+            return None;
+        }
+        let expr = self.parse_or();
+        self.leave_nesting();
+        expr
     }
 
     fn parse_expr_no_struct(&mut self) -> Option<Expr> {
@@ -662,6 +750,15 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Option<Expr> {
+        if !self.enter_nesting() {
+            return None;
+        }
+        let expr = self.parse_unary_inner();
+        self.leave_nesting();
+        expr
+    }
+
+    fn parse_unary_inner(&mut self) -> Option<Expr> {
         if self.check(&TokenKind::Minus) {
             let start = self.bump().span;
             let expr = self.parse_unary()?;
@@ -991,7 +1088,7 @@ impl Parser {
                 TokenKind::Lt => depth += 1,
                 TokenKind::Gt => depth -= 1,
                 TokenKind::Newline | TokenKind::Eof => return false,
-                TokenKind::LBrace | TokenKind::EqEq => return false,
+                TokenKind::EqEq => return false,
                 _ => {}
             }
             i += 1;
@@ -1061,7 +1158,7 @@ impl Parser {
                 self.peek_span(),
                 code,
                 message,
-                format!("insert `{kind:?}`"),
+                format!("insert `{}`", token_text(&kind)),
             );
             None
         }
@@ -1179,10 +1276,67 @@ fn pattern_span(pattern: &Pattern) -> Span {
     }
 }
 
+fn token_text(kind: &TokenKind) -> &'static str {
+    match kind {
+        TokenKind::LParen => "(",
+        TokenKind::RParen => ")",
+        TokenKind::LBrace => "{",
+        TokenKind::RBrace => "}",
+        TokenKind::LBracket => "[",
+        TokenKind::RBracket => "]",
+        TokenKind::Comma => ",",
+        TokenKind::Colon => ":",
+        TokenKind::Dot => ".",
+        TokenKind::DotDot => "..",
+        TokenKind::Arrow => "->",
+        TokenKind::Question => "?",
+        TokenKind::Bang => "!",
+        TokenKind::Plus => "+",
+        TokenKind::Minus => "-",
+        TokenKind::Star => "*",
+        TokenKind::Slash => "/",
+        TokenKind::Percent => "%",
+        TokenKind::Eq => "=",
+        TokenKind::EqEq => "==",
+        TokenKind::BangEq => "!=",
+        TokenKind::Lt => "<",
+        TokenKind::LtEq => "<=",
+        TokenKind::Gt => ">",
+        TokenKind::GtEq => ">=",
+        TokenKind::AmpAmp => "&&",
+        TokenKind::PipePipe => "||",
+        TokenKind::Let => "let",
+        TokenKind::Var => "var",
+        TokenKind::Fn => "fn",
+        TokenKind::Struct => "struct",
+        TokenKind::Enum => "enum",
+        TokenKind::Match => "match",
+        TokenKind::For => "for",
+        TokenKind::In => "in",
+        TokenKind::Where => "where",
+        TokenKind::If => "if",
+        TokenKind::Else => "else",
+        TokenKind::While => "while",
+        TokenKind::Break => "break",
+        TokenKind::Continue => "continue",
+        TokenKind::Return => "return",
+        TokenKind::True => "true",
+        TokenKind::False => "false",
+        TokenKind::Newline => "newline",
+        TokenKind::Eof => "end of file",
+        TokenKind::Ident(_) => "identifier",
+        TokenKind::Int(_) => "integer",
+        TokenKind::Float(_) => "float",
+        TokenKind::Str(_) => "string",
+        TokenKind::Duration { .. } => "duration",
+    }
+}
+
 fn arm_body_span(body: &ArmBody) -> Span {
     match body {
         ArmBody::Expr(e) => e.span,
         ArmBody::Block(b) => b.span,
+        ArmBody::Stmt(s) => stmt_span(s),
     }
 }
 

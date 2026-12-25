@@ -3,7 +3,10 @@
 pub mod ast;
 pub mod check;
 pub mod cli;
+pub mod codegen;
 pub mod diag;
+pub mod driver;
+pub mod fmt;
 pub mod lexer;
 pub mod parser;
 pub mod span;

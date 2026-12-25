@@ -57,9 +57,26 @@ impl Diagnostic {
     }
 }
 
-pub fn render_human(diags: &[Diagnostic]) -> String {
-    let mut out = String::new();
+pub fn dedupe(diags: &[Diagnostic]) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
     for d in diags {
+        if out.iter().any(|prev: &Diagnostic| {
+            prev.code == d.code
+                && prev.span == d.span
+                && prev.message == d.message
+                && prev.fix == d.fix
+        }) {
+            continue;
+        }
+        out.push(d.clone());
+    }
+    out
+}
+
+pub fn render_human(diags: &[Diagnostic]) -> String {
+    let diags = dedupe(diags);
+    let mut out = String::new();
+    for d in &diags {
         let _ = writeln!(out, "{}[{}]: {}", d.severity.as_str(), d.code, d.message);
         let _ = writeln!(
             out,
@@ -75,6 +92,7 @@ pub fn render_human(diags: &[Diagnostic]) -> String {
 }
 
 pub fn render_json(file: &str, diags: &[Diagnostic]) -> String {
+    let diags = dedupe(diags);
     let mut out = String::from("{\n  \"ok\": ");
     out.push_str(if diags.is_empty() { "true" } else { "false" });
     out.push_str(",\n  \"file\": ");
