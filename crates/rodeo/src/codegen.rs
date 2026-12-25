@@ -40,7 +40,7 @@ struct Gen {
     tmp: u32,
     enums: HashMap<String, String>,
     structs: HashMap<String, Vec<String>>,
-    field_tys: HashMap<String, Vec<(String, String)>>,
+    field_tys: HashMap<String, Vec<(String, Type)>>,
 }
 
 impl Gen {
@@ -75,7 +75,7 @@ impl Gen {
                         s.name.clone(),
                         s.fields
                             .iter()
-                            .map(|f| (f.name.clone(), type_desc_static(&f.ty)))
+                            .map(|f| (f.name.clone(), f.ty.clone()))
                             .collect(),
                     );
                 }
@@ -119,6 +119,27 @@ impl Gen {
                 let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
             }
             Stmt::Assign { target, value, .. } => {
+                if let (
+                    ExprKind::Ident(name),
+                    ExprKind::Binary {
+                        op: BinaryOp::Add,
+                        left,
+                        right,
+                    },
+                ) = (&target.kind, &value.kind)
+                {
+                    if matches!(&left.kind, ExprKind::Ident(n) if n == name) {
+                        let rhs = self.emit_expr(right);
+                        let _ = writeln!(
+                            self.out,
+                            "    {} = rd_str_append({}, {});",
+                            sanitize(name),
+                            sanitize(name),
+                            rhs
+                        );
+                        return;
+                    }
+                }
                 let v = self.emit_expr(value);
                 self.emit_assign(target, &v);
             }
@@ -278,6 +299,7 @@ impl Gen {
                     let _ = writeln!(self.out, "        (void){};", val);
                 }
                 ArmBody::Block(b) => self.emit_block(b),
+                ArmBody::Stmt(s) => self.emit_stmt(s),
             }
             self.out.push_str("    }\n");
         }
@@ -591,12 +613,14 @@ impl Gen {
     }
 
     fn emit_interp(&mut self, expr: &str) -> String {
-        let parts: Vec<&str> = expr.split('.').collect();
-        let mut cur = sanitize(parts[0]);
-        for field in parts.iter().skip(1) {
-            cur = format!("rd_struct_get({cur}, \"{}\")", escape_c(field));
+        let lexed = crate::lexer::lex("interp", expr);
+        let parsed = crate::parser::parse_expression("interp", lexed.tokens);
+        if let Some(parsed_expr) = parsed.expr {
+            let v = self.emit_expr(&parsed_expr);
+            format!("rd_str_of({v})")
+        } else {
+            "rd_str_lit(\"\", 0)".into()
         }
-        format!("rd_str_of({cur})")
     }
 
     fn type_desc(&self, ty: &Type) -> String {
@@ -605,19 +629,19 @@ impl Gen {
             TypeKind::Map { value, .. } => format!("{{str:{}}}", self.type_desc(value)),
             TypeKind::Result(inner) => self.type_desc(inner),
             TypeKind::Named { name, .. } => {
-                if let Some(fields) = self.field_tys.get(name) {
+                if let Some(fields) = self.field_tys.get(name).cloned() {
                     let body = fields
                         .iter()
-                        .map(|(n, t)| format!("{n}={t}"))
+                        .map(|(n, t)| format!("{n}={}", self.type_desc(t)))
                         .collect::<Vec<_>>()
-                        .join(",");
-                    format!("struct:{name}:{body}")
+                        .join(";");
+                    format!("struct:{name}:({body})")
                 } else if name == "http.Response" {
-                    "struct:http.Response:status=i64,body=str,ok=bool".into()
+                    "struct:http.Response:(status=i64;body=str;ok=bool)".into()
                 } else if name == "fs.Entry" {
-                    "struct:fs.Entry:path=str,is_file=bool,is_dir=bool,size=i64".into()
+                    "struct:fs.Entry:(path=str;is_file=bool;is_dir=bool;size=i64)".into()
                 } else if name == "proc.Output" {
-                    "struct:proc.Output:stdout=str,stderr=str,status=i64".into()
+                    "struct:proc.Output:(stdout=str;stderr=str;status=i64)".into()
                 } else {
                     name.clone()
                 }
@@ -726,15 +750,6 @@ fn builtin_c(name: &str) -> Option<&'static str> {
         "json.stringify" => "rd_json_stringify",
         _ => return None,
     })
-}
-
-fn type_desc_static(ty: &Type) -> String {
-    match &ty.kind {
-        TypeKind::List(inner) => format!("[{}]", type_desc_static(inner)),
-        TypeKind::Map { value, .. } => format!("{{str:{}}}", type_desc_static(value)),
-        TypeKind::Result(inner) => type_desc_static(inner),
-        TypeKind::Named { name, .. } => name.clone(),
-    }
 }
 
 fn method_c(name: &str) -> Option<&'static str> {
