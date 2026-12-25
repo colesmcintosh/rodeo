@@ -315,8 +315,8 @@ fn escape_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            '{' => out.push_str("\\{"),
-            '}' => out.push_str("\\}"),
+            '{' => out.push('{'),
+            '}' => out.push('}'),
             '\u{1}' => out.push_str("\\{"),
             '\u{2}' => out.push_str("\\}"),
             c => out.push(c),
@@ -367,5 +367,23 @@ mod tests {
         let src = "fn main() -> !void {\nprint(\"hello\")\n}\n";
         let out = format_source("t.rodeo", src).unwrap();
         assert_eq!(out, "fn main() -> !void {\n    print(\"hello\")\n}\n");
+    }
+
+    #[test]
+    fn keeps_interpolation_braces() {
+        let src =
+            "fn main() -> !void {\n    let lines: i64 = 2\n    print(\"lines: {lines}\")\n}\n";
+        let out = format_source("t.rodeo", src).unwrap();
+        assert!(out.contains("print(\"lines: {lines}\")"), "{out}");
+        assert!(!out.contains("\\{lines\\}"), "{out}");
+        let again = format_source("t.rodeo", &out).unwrap();
+        assert_eq!(out, again);
+    }
+
+    #[test]
+    fn keeps_escaped_literal_braces() {
+        let src = "fn main() -> !void {\n    print(\"\\{ok\\}\")\n}\n";
+        let out = format_source("t.rodeo", src).unwrap();
+        assert!(out.contains("\\{ok\\}"), "{out}");
     }
 }
