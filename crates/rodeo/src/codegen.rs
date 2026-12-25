@@ -119,6 +119,27 @@ impl Gen {
                 let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
             }
             Stmt::Assign { target, value, .. } => {
+                if let (
+                    ExprKind::Ident(name),
+                    ExprKind::Binary {
+                        op: BinaryOp::Add,
+                        left,
+                        right,
+                    },
+                ) = (&target.kind, &value.kind)
+                {
+                    if matches!(&left.kind, ExprKind::Ident(n) if n == name) {
+                        let rhs = self.emit_expr(right);
+                        let _ = writeln!(
+                            self.out,
+                            "    {} = rd_str_append({}, {});",
+                            sanitize(name),
+                            sanitize(name),
+                            rhs
+                        );
+                        return;
+                    }
+                }
                 let v = self.emit_expr(value);
                 self.emit_assign(target, &v);
             }
@@ -278,6 +299,7 @@ impl Gen {
                     let _ = writeln!(self.out, "        (void){};", val);
                 }
                 ArmBody::Block(b) => self.emit_block(b),
+                ArmBody::Stmt(s) => self.emit_stmt(s),
             }
             self.out.push_str("    }\n");
         }
@@ -591,12 +613,14 @@ impl Gen {
     }
 
     fn emit_interp(&mut self, expr: &str) -> String {
-        let parts: Vec<&str> = expr.split('.').collect();
-        let mut cur = sanitize(parts[0]);
-        for field in parts.iter().skip(1) {
-            cur = format!("rd_struct_get({cur}, \"{}\")", escape_c(field));
+        let lexed = crate::lexer::lex("interp", expr);
+        let parsed = crate::parser::parse_expression("interp", lexed.tokens);
+        if let Some(parsed_expr) = parsed.expr {
+            let v = self.emit_expr(&parsed_expr);
+            format!("rd_str_of({v})")
+        } else {
+            "rd_str_lit(\"\", 0)".into()
         }
-        format!("rd_str_of({cur})")
     }
 
     fn type_desc(&self, ty: &Type) -> String {

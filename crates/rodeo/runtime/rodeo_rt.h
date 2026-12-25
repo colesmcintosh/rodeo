@@ -10,6 +10,7 @@
 typedef struct {
     const char *ptr;
     int64_t len;
+    int64_t cap;
 } RdStr;
 
 typedef struct RdList RdList;
@@ -28,7 +29,8 @@ typedef enum {
     RD_STRUCT,
     RD_ENUM,
     RD_OK,
-    RD_ERR
+    RD_ERR,
+    RD_NULL
 } RdTag;
 
 typedef struct RdVal {
@@ -61,6 +63,8 @@ struct RdMap {
     RdMapEntry *data;
     int64_t len;
     int64_t cap;
+    int64_t *buckets;
+    int64_t nbuckets;
 };
 
 struct RdStruct {
@@ -91,6 +95,7 @@ int rd_truthy_err(RdVal v);
 RdVal rd_print(RdVal v);
 RdVal rd_str_of(RdVal v);
 RdVal rd_concat(RdVal a, RdVal b);
+RdVal rd_str_append(RdVal a, RdVal b);
 RdVal rd_add(RdVal a, RdVal b);
 RdVal rd_sub(RdVal a, RdVal b);
 RdVal rd_mul(RdVal a, RdVal b);
