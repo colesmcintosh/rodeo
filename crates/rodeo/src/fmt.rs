@@ -171,6 +171,11 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
                         format_block(out, b, indent + 2);
                         let _ = writeln!(out, "{pad}    }}");
                     }
+                    ArmBody::Stmt(s) => {
+                        let mut nested = String::new();
+                        format_stmt(&mut nested, s, 0);
+                        out.push_str(nested.trim_start());
+                    }
                 }
             }
             let _ = writeln!(out, "{pad}}}");

@@ -5,12 +5,15 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <pthread.h>
 #include <time.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 typedef struct ArenaBlock {
@@ -20,6 +23,8 @@ typedef struct ArenaBlock {
 } ArenaBlock;
 
 static ArenaBlock *arena_head = NULL;
+static void *arena_last = NULL;
+static size_t arena_last_n = 0;
 static int g_argc = 0;
 static char **g_argv = NULL;
 static pthread_mutex_t arena_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -44,14 +49,45 @@ static ArenaBlock *arena_new_block(size_t need) {
     return block;
 }
 
+static char crash_stack[64 * 1024];
+
+static void rd_crash(int sig) {
+    const char *msg = "error: runtime crash\n";
+    if (sig == SIGSEGV) msg = "error: stack overflow (recursion too deep)\n";
+    else if (sig == SIGFPE) msg = "error: runtime crash (arithmetic fault)\n";
+    else if (sig == SIGABRT) msg = "error: runtime crash (aborted)\n";
+    write(2, msg, strlen(msg));
+    _exit(1);
+}
+
 void rd_init(int argc, char **argv) {
     g_argc = argc;
     g_argv = argv;
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_STACK, &lim) == 0) {
+        rlim_t want = 64 * 1024 * 1024;
+        if (lim.rlim_cur < want) {
+            lim.rlim_cur = want;
+            if (lim.rlim_max != RLIM_INFINITY && lim.rlim_cur > lim.rlim_max) lim.rlim_cur = lim.rlim_max;
+            setrlimit(RLIMIT_STACK, &lim);
+        }
+    }
+    stack_t ss;
+    ss.ss_sp = crash_stack;
+    ss.ss_size = sizeof crash_stack;
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = rd_crash;
+    sa.sa_flags = SA_ONSTACK;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
     arena_head = arena_new_block(1024 * 1024);
 }
 
-void *rd_alloc(size_t n) {
-    pthread_mutex_lock(&arena_mu);
+static void *rd_alloc_unlocked(size_t n) {
     n = (n + 7u) & ~7u;
     if (!arena_head) arena_head = arena_new_block(n);
     if (arena_head->len + n > arena_head->cap) {
@@ -62,8 +98,29 @@ void *rd_alloc(size_t n) {
     void *p = (char *)(arena_head + 1) + arena_head->len;
     arena_head->len += n;
     memset(p, 0, n);
+    arena_last = p;
+    arena_last_n = n;
+    return p;
+}
+
+void *rd_alloc(size_t n) {
+    pthread_mutex_lock(&arena_mu);
+    void *p = rd_alloc_unlocked(n);
     pthread_mutex_unlock(&arena_mu);
     return p;
+}
+
+static int arena_grow_last(void *p, size_t old_n, size_t new_n) {
+    new_n = (new_n + 7u) & ~7u;
+    if (p != arena_last || old_n != arena_last_n) return 0;
+    if (!arena_head) return 0;
+    char *base = (char *)(arena_head + 1);
+    if ((char *)p + old_n != base + arena_head->len) return 0;
+    if (arena_head->len - old_n + new_n > arena_head->cap) return 0;
+    if (new_n > old_n) memset((char *)p + old_n, 0, new_n - old_n);
+    arena_head->len = arena_head->len - old_n + new_n;
+    arena_last_n = new_n;
+    return 1;
 }
 
 void rd_abort(const char *msg) {
@@ -75,7 +132,7 @@ static RdStr str_copy(const char *s, int64_t len) {
     char *p = (char *)rd_alloc((size_t)len + 1);
     if (len > 0) memcpy(p, s, (size_t)len);
     p[len] = 0;
-    RdStr out = {p, len};
+    RdStr out = {p, len, (int64_t)((len + 1 + 7) & ~7)};
     return out;
 }
 
@@ -163,11 +220,47 @@ RdVal rd_str_of(RdVal v) {
 RdVal rd_concat(RdVal a, RdVal b) {
     RdStr x = rd_as_str(rd_str_of(a));
     RdStr y = rd_as_str(rd_str_of(b));
-    char *p = (char *)rd_alloc((size_t)(x.len + y.len) + 1);
-    memcpy(p, x.ptr, (size_t)x.len);
-    memcpy(p + x.len, y.ptr, (size_t)y.len);
+    int64_t need = x.len + y.len + 1;
+    int64_t cap = need < 16 ? 16 : need;
+    char *p = (char *)rd_alloc((size_t)cap);
+    if (x.len > 0) memcpy(p, x.ptr, (size_t)x.len);
+    if (y.len > 0) memcpy(p + x.len, y.ptr, (size_t)y.len);
     p[x.len + y.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len; v.as.s.cap = cap;
+    return v;
+}
+
+RdVal rd_str_append(RdVal a, RdVal b) {
+    if (a.tag != RD_STR) return rd_add(a, b);
+    RdStr x = rd_as_str(rd_str_of(a));
+    RdStr y = rd_as_str(rd_str_of(b));
+    int64_t need = x.len + y.len + 1;
+    char ytmp[256];
+    const char *ysrc = y.ptr;
+    if (y.len > 0 && y.len < (int64_t)sizeof ytmp) {
+        memcpy(ytmp, y.ptr, (size_t)y.len);
+        ysrc = ytmp;
+    }
+    pthread_mutex_lock(&arena_mu);
+    char *p = (char *)x.ptr;
+    int64_t cap = x.cap;
+    if (!p || cap < need) {
+        int64_t grown = cap > 0 ? cap * 2 : 16;
+        while (grown < need) grown *= 2;
+        size_t old_n = cap > 0 ? (size_t)((cap + 7) & ~7) : 0;
+        if (p && cap > 0 && arena_grow_last(p, old_n, (size_t)grown)) {
+            cap = grown;
+        } else {
+            char *nbuf = (char *)rd_alloc_unlocked((size_t)grown);
+            if (x.len > 0) memcpy(nbuf, x.ptr, (size_t)x.len);
+            p = nbuf;
+            cap = grown;
+        }
+    }
+    if (y.len > 0) memcpy(p + x.len, ysrc, (size_t)y.len);
+    p[x.len + y.len] = 0;
+    pthread_mutex_unlock(&arena_mu);
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len; v.as.s.cap = cap;
     return v;
 }
 
@@ -342,8 +435,46 @@ static int key_eq(RdMapEntry *e, RdVal key) {
     return 0;
 }
 
+static uint64_t map_hash(RdVal key) {
+    uint64_t h = 1469598103934665603ULL;
+    if (key.tag == RD_STR) {
+        for (int64_t i = 0; i < key.as.s.len; i++) {
+            h ^= (unsigned char)key.as.s.ptr[i];
+            h *= 1099511628211ULL;
+        }
+        return h;
+    }
+    uint64_t x = (uint64_t)key.as.i;
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
+static void map_rehash(RdMap *m, int64_t nbuckets) {
+    m->buckets = (int64_t *)rd_alloc(sizeof(int64_t) * (size_t)nbuckets);
+    m->nbuckets = nbuckets;
+    for (int64_t i = 0; i < nbuckets; i++) m->buckets[i] = -1;
+    for (int64_t i = 0; i < m->len; i++) {
+        RdMapEntry *e = &m->data[i];
+        RdVal key = e->key_is_str ? (RdVal){.tag = RD_STR, .as.s = e->key_s} : rd_i64(e->key_i);
+        uint64_t h = map_hash(key);
+        int64_t slot = (int64_t)(h & (uint64_t)(nbuckets - 1));
+        while (m->buckets[slot] >= 0) slot = (slot + 1) & (nbuckets - 1);
+        m->buckets[slot] = i;
+    }
+}
+
 static int64_t map_find(RdMap *m, RdVal key) {
-    for (int64_t i = 0; i < m->len; i++) if (key_eq(&m->data[i], key)) return i;
+    if (!m->buckets || m->nbuckets == 0) return -1;
+    uint64_t h = map_hash(key);
+    int64_t slot = (int64_t)(h & (uint64_t)(m->nbuckets - 1));
+    for (int64_t n = 0; n < m->nbuckets; n++) {
+        int64_t i = m->buckets[slot];
+        if (i < 0) return -1;
+        if (key_eq(&m->data[i], key)) return i;
+        slot = (slot + 1) & (m->nbuckets - 1);
+    }
     return -1;
 }
 
@@ -359,11 +490,20 @@ RdVal rd_map_set(RdVal map, RdVal key, RdVal value) {
         m->data = data;
         m->cap = cap;
     }
-    RdMapEntry *e = &m->data[m->len++];
+    if (m->nbuckets == 0 || (m->len + 1) * 10 >= m->nbuckets * 7) {
+        int64_t nb = m->nbuckets ? m->nbuckets * 2 : 8;
+        map_rehash(m, nb);
+    }
+    RdMapEntry *e = &m->data[m->len];
     if (key.tag == RD_STR) { e->key_is_str = 1; e->key_s = key.as.s; }
     else if (key.tag == RD_I64) { e->key_is_str = 0; e->key_i = key.as.i; }
     else rd_abort("map key must be str or i64");
     e->value = value;
+    uint64_t h = map_hash(key);
+    int64_t slot = (int64_t)(h & (uint64_t)(m->nbuckets - 1));
+    while (m->buckets[slot] >= 0) slot = (slot + 1) & (m->nbuckets - 1);
+    m->buckets[slot] = m->len;
+    m->len++;
     return rd_void();
 }
 
@@ -515,14 +655,14 @@ RdVal rd_str_lower(RdVal s) {
     char *p = (char *)rd_alloc((size_t)a.len + 1);
     for (int64_t i = 0; i < a.len; i++) p[i] = (char)tolower((unsigned char)a.ptr[i]);
     p[a.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; return v;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; v.as.s.cap = a.len + 1; return v;
 }
 RdVal rd_str_upper(RdVal s) {
     RdStr a = rd_as_str(s);
     char *p = (char *)rd_alloc((size_t)a.len + 1);
     for (int64_t i = 0; i < a.len; i++) p[i] = (char)toupper((unsigned char)a.ptr[i]);
     p[a.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; return v;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; v.as.s.cap = a.len + 1; return v;
 }
 
 static RdVal parse_i64_str(RdStr a) {
@@ -619,9 +759,25 @@ RdVal rd_fs_remove(RdVal path) {
     return rd_ok(rd_void());
 }
 
+static int mkdir_parents(const char *path) {
+    char tmp[4096];
+    size_t n = strlen(path);
+    if (n == 0 || n >= sizeof tmp) return -1;
+    memcpy(tmp, path, n + 1);
+    for (size_t i = 1; i < n; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = 0;
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+            tmp[i] = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
 RdVal rd_fs_mkdir(RdVal path) {
     RdStr p = rd_as_str(path);
-    if (mkdir(p.ptr, 0755) != 0 && errno != EEXIST) return io_err("cannot mkdir", p.ptr);
+    if (mkdir_parents(p.ptr) != 0) return io_err("cannot mkdir", p.ptr);
     return rd_ok(rd_void());
 }
 
@@ -807,7 +963,7 @@ static RdVal http_request(RdVal url, int is_post, RdVal body, int64_t timeout_ms
     snprintf(tbuf, sizeof tbuf, "%.3f", secs);
     rd_list_push(args, rd_str_lit(tbuf, (int64_t)strlen(tbuf)));
     rd_list_push(args, rd_str_lit("-w", 2));
-    rd_list_push(args, rd_str_lit("\n%{http_code}", 12));
+    rd_list_push(args, rd_str_lit("\n%{http_code}", 13));
     if (is_post) {
         rd_list_push(args, rd_str_lit("-X", 2));
         rd_list_push(args, rd_str_lit("POST", 4));
@@ -862,7 +1018,9 @@ RdVal rd_task_spawn(RdFn1 fn, RdVal arg) {
     t->arg = arg;
     t->done = 0;
     t->result = rd_void();
-    pthread_create(&t->thread, NULL, task_trampoline, t);
+    if (pthread_create(&t->thread, NULL, task_trampoline, t) != 0) {
+        rd_abort("task.spawn failed to start a thread");
+    }
     RdVal v = rd_struct_new("task.Handle", 1);
     rd_struct_set(v, 0, "ptr", rd_i64((int64_t)(intptr_t)t));
     return v;
@@ -875,17 +1033,50 @@ RdVal rd_task_join(RdVal handle) {
     return t->result;
 }
 
+typedef struct {
+    RdVal *in;
+    RdVal *out;
+    int64_t n;
+    RdFn1 fn;
+    atomic_llong next;
+} RdMapJob;
+
+static void *map_worker(void *p) {
+    RdMapJob *job = (RdMapJob *)p;
+    for (;;) {
+        int64_t i = (int64_t)atomic_fetch_add(&job->next, 1);
+        if (i >= job->n) break;
+        job->out[i] = job->fn(job->in[i]);
+    }
+    return NULL;
+}
+
 RdVal rd_task_map(RdVal list, RdFn1 fn) {
     if (list.tag != RD_LIST) rd_abort("task.map needs a list");
     int64_t n = list.as.list->len;
-    RdVal handles = rd_list_new();
-    for (int64_t i = 0; i < n; i++) {
-        rd_list_push(handles, rd_task_spawn(fn, list.as.list->data[i]));
-    }
     RdVal out = rd_list_new();
-    for (int64_t i = 0; i < n; i++) {
-        rd_list_push(out, rd_task_join(handles.as.list->data[i]));
+    if (n == 0) return out;
+    RdVal *results = (RdVal *)rd_alloc(sizeof(RdVal) * (size_t)n);
+    RdMapJob job;
+    job.in = list.as.list->data;
+    job.out = results;
+    job.n = n;
+    job.fn = fn;
+    atomic_store(&job.next, 0);
+    int64_t workers = n < 8 ? n : 8;
+    pthread_t *threads = (pthread_t *)rd_alloc(sizeof(pthread_t) * (size_t)workers);
+    int64_t started = 0;
+    for (int64_t i = 0; i < workers; i++) {
+        if (pthread_create(&threads[i], NULL, map_worker, &job) != 0) break;
+        started++;
     }
+    if (started == 0) {
+        map_worker(&job);
+    } else {
+        for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
+        map_worker(&job);
+    }
+    for (int64_t i = 0; i < n; i++) rd_list_push(out, results[i]);
     return out;
 }
 typedef struct {
@@ -966,6 +1157,10 @@ static RdVal json_parse_value(JsonParser *j, const char *desc) {
         return rd_void();
     }
     if (*j->p == 'n' && strncmp(j->p, "null", 4) == 0) {
+        j->p += 4;
+        if (strcmp(desc, "any") == 0) {
+            RdVal v; v.tag = RD_NULL; v.as.i = 0; return v;
+        }
         j->err = "JSON null is not allowed";
         return rd_void();
     }
@@ -976,8 +1171,17 @@ static RdVal json_parse_value(JsonParser *j, const char *desc) {
             j->p = end;
             return rd_f64(v);
         }
+        const char *start = j->p;
         long long v = strtoll(j->p, &end, 10);
         if (end == j->p) { j->err = "invalid JSON number"; return rd_void(); }
+        int is_float = (*end == '.' || *end == 'e' || *end == 'E');
+        if (is_float || strcmp(desc, "f64") == 0) {
+            double fv = strtod(start, &end);
+            j->p = end;
+            if (strcmp(desc, "f64") == 0 || strcmp(desc, "any") == 0) return rd_f64(fv);
+            j->err = "JSON number does not match expected type";
+            return rd_void();
+        }
         j->p = end;
         if (strcmp(desc, "i64") == 0 || strcmp(desc, "any") == 0) return rd_i64((int64_t)v);
         if (strcmp(desc, "f64") == 0) return rd_f64((double)v);
@@ -1032,6 +1236,10 @@ static RdVal json_parse_value(JsonParser *j, const char *desc) {
 
 static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
     if (strcmp(desc, "any") == 0) return raw;
+    if (raw.tag == RD_NULL) {
+        j->err = "JSON null is not allowed";
+        return rd_void();
+    }
     if (strncmp(desc, "struct:", 7) == 0) {
         if (raw.tag != RD_MAP) { j->err = "expected JSON object for struct"; return rd_void(); }
         // struct:Name:field=type,field=type
@@ -1042,33 +1250,59 @@ static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
         if (colon) {
             snprintf(name, sizeof name, "%.*s", (int)(colon - p), p);
             fields = colon + 1;
+            if (*fields == '(') {
+                fields++;
+                size_t flen = strlen(fields);
+                if (flen > 0 && fields[flen - 1] == ')') {
+                    char *tmp = (char *)rd_alloc(flen);
+                    memcpy(tmp, fields, flen - 1);
+                    tmp[flen - 1] = 0;
+                    fields = tmp;
+                }
+            }
         } else {
             snprintf(name, sizeof name, "%s", p);
         }
-        // count fields
+        // count fields at top level only
         int64_t n = 0;
         if (*fields) {
             n = 1;
-            for (const char *q = fields; *q; q++) if (*q == ',') n++;
+            int depth = 0;
+            for (const char *p2 = fields; *p2; p2++) {
+                if (*p2 == '[' || *p2 == '{' || *p2 == '<' || *p2 == '(') depth++;
+                else if (*p2 == ']' || *p2 == '}' || *p2 == '>' || *p2 == ')') depth--;
+                else if (*p2 == ';' && depth == 0) n++;
+            }
         }
         RdVal st = rd_struct_new(name, n);
         int64_t i = 0;
         const char *q = fields;
         while (*q) {
             const char *eq = strchr(q, '=');
-            const char *comma = strchr(q, ',');
             if (!eq) { j->err = "bad struct descriptor"; return rd_void(); }
             char fname[128];
             snprintf(fname, sizeof fname, "%.*s", (int)(eq - q), q);
-            char fty[256];
-            if (comma) snprintf(fty, sizeof fty, "%.*s", (int)(comma - eq - 1), eq + 1);
-            else snprintf(fty, sizeof fty, "%s", eq + 1);
+            const char *type_start = eq + 1;
+            const char *comma = NULL;
+            int depth = 0;
+            for (const char *p2 = type_start; *p2; p2++) {
+                if (*p2 == '[' || *p2 == '{' || *p2 == '<' || *p2 == '(') depth++;
+                else if (*p2 == ']' || *p2 == '}' || *p2 == '>' || *p2 == ')') depth--;
+                else if (*p2 == ';' && depth == 0) { comma = p2; break; }
+            }
+            char fty[1024];
+            if (comma) snprintf(fty, sizeof fty, "%.*s", (int)(comma - type_start), type_start);
+            else snprintf(fty, sizeof fty, "%s", type_start);
             RdVal key = rd_str_lit(fname, (int64_t)strlen(fname));
             if (!rd_map_has(raw, key).as.b) {
                 j->err = "missing JSON field";
                 return rd_void();
             }
             RdVal fv = rd_map_get(raw, key);
+            if (fv.tag == RD_NULL) {
+                j->err = "JSON null is not allowed";
+                return rd_void();
+            }
             RdVal conv = json_convert(j, fv, fty);
             if (j->err) return rd_void();
             rd_struct_set(st, i++, fname[0] ? rd_as_str(key).ptr : fname, conv);
@@ -1076,7 +1310,6 @@ static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
             st.as.st->names[i - 1] = rd_as_str(rd_str_lit(fname, (int64_t)strlen(fname))).ptr;
             q = comma ? comma + 1 : q + strlen(q);
         }
-        if (raw.as.map->len != n) { j->err = "extra JSON field"; return rd_void(); }
         return st;
     }
     if (desc[0] == '[') {
@@ -1092,9 +1325,21 @@ static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
         return out;
     }
     if (desc[0] == '{') {
-        // {str:T}
         if (raw.tag != RD_MAP) { j->err = "expected JSON object"; return rd_void(); }
-        return raw;
+        const char *colon = strchr(desc, ':');
+        const char *end = strrchr(desc, '}');
+        char inner[1024];
+        if (colon && end && end > colon) snprintf(inner, sizeof inner, "%.*s", (int)(end - colon - 1), colon + 1);
+        else snprintf(inner, sizeof inner, "any");
+        RdVal out = rd_map_new();
+        for (int64_t i = 0; i < raw.as.map->len; i++) {
+            RdMapEntry *e = &raw.as.map->data[i];
+            RdVal key = e->key_is_str ? (RdVal){.tag = RD_STR, .as.s = e->key_s} : rd_i64(e->key_i);
+            RdVal conv = json_convert(j, e->value, inner);
+            if (j->err) return rd_void();
+            rd_map_set(out, key, conv);
+        }
+        return out;
     }
     if (strcmp(desc, "str") == 0 && raw.tag == RD_STR) return raw;
     if (strcmp(desc, "i64") == 0 && raw.tag == RD_I64) return raw;
@@ -1132,6 +1377,7 @@ static RdVal stringify_inner(RdVal v) {
             }
             return rd_concat(out, rd_str_lit("\"", 1));
         }
+        case RD_NULL: return rd_str_lit("null", 4);
         case RD_I64: case RD_F64: case RD_BOOL: return rd_str_of(v);
         case RD_LIST: {
             RdVal out = rd_str_lit("[", 1);

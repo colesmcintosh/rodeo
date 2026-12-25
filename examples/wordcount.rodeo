@@ -2,7 +2,7 @@ fn main() -> !void {
     let args: [str] = env.args()
     if args.len() < 1 {
         print("usage: wordcount <file>")
-        return
+        return Err(Error("usage: wordcount <file>"))
     }
     let body: str = fs.read(args[0])?
     var lines: i64 = 0
