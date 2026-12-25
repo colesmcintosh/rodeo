@@ -1,0 +1,77 @@
+use std::fs;
+use std::process::Command;
+
+fn rope(name: &str, src: &str) -> String {
+    let dir = std::env::temp_dir().join("rodeo-diag");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, src).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
+        .args(["rope", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn unknown_stdlib_member_suggests_read() {
+    let err = rope(
+        "stdlib.rodeo",
+        "fn main() -> !void {\n    let body: str = fs.read_text(\"x\")?\n    print(body)\n}\n",
+    );
+    assert!(
+        err.contains("unknown stdlib member `fs.read_text`"),
+        "{err}"
+    );
+    assert!(err.contains("did you mean `fs.read`"), "{err}");
+    assert_eq!(err.matches("unknown name `fs`").count(), 0, "{err}");
+}
+
+#[test]
+fn misspelled_print_suggests_print() {
+    let err = rope("print.rodeo", "fn main() -> !void {\n    prnt(\"hi\")\n}\n");
+    assert!(err.contains("did you mean `print`"), "{err}");
+}
+
+#[test]
+fn type_mismatch_fix_does_not_repeat_binding_type() {
+    let err = rope(
+        "mismatch.rodeo",
+        "fn main() -> !void {\n    let n: i64 = \"hello\"\n    print(str(n))\n}\n",
+    );
+    assert!(
+        err.contains("convert the value with `i64.parse(...)`"),
+        "{err}"
+    );
+    assert!(err.contains("change the declared type to `str`"), "{err}");
+}
+
+#[test]
+fn unclosed_brace_is_reported_once() {
+    let err = rope(
+        "brace2.rodeo",
+        "fn main() -> !void {\n    if true {\n        print(\"a\")\n",
+    );
+    assert_eq!(
+        err.matches("expected `}` to close block").count(),
+        1,
+        "{err}"
+    );
+}
+
+#[test]
+fn unclosed_brace_fix_uses_character() {
+    let err = rope("brace.rodeo", "fn main() -> !void {\n    print(\"hi\")\n");
+    assert!(err.contains("insert `}`"), "{err}");
+    assert!(!err.contains("RBrace"), "{err}");
+}
+
+#[test]
+fn unknown_method_says_no_method() {
+    let err = rope(
+        "method.rodeo",
+        "fn main() -> !void {\n    let xs: [i64] = [1]\n    xs.append(2)\n}\n",
+    );
+    assert!(err.contains("has no method `append`"), "{err}");
+    assert!(!err.contains("has no field `append`"), "{err}");
+}

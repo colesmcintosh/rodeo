@@ -1,6 +1,14 @@
 //! Rodeo compiler library.
-//!
-//! The CLI in `main.rs` is the public entry point. Compiler stages land in later
-//! crates of this workspace as the language is implemented.
 
+pub mod ast;
+pub mod check;
 pub mod cli;
+pub mod codegen;
+pub mod diag;
+pub mod driver;
+pub mod fmt;
+pub mod lexer;
+pub mod parser;
+pub mod span;
+pub mod stdlib;
+pub mod types;
