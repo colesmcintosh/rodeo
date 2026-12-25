@@ -72,6 +72,39 @@ fn deep_recursion_reports_stack_overflow() {
 }
 
 #[test]
+fn null_deref_reports_segmentation_fault() {
+    let dir = std::env::temp_dir().join("rodeo-robust");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("segv.c");
+    let bin = dir.join("segv.bin");
+    let runtime = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    fs::write(
+        &src,
+        "#include \"rodeo_rt.h\"\nint main(void) {\n    rd_init(0, 0);\n    volatile int *p = 0;\n    return *p;\n}\n",
+    )
+    .unwrap();
+    let status = Command::new("cc")
+        .args([
+            "-O0",
+            "-o",
+            bin.to_str().unwrap(),
+            src.to_str().unwrap(),
+            runtime.join("rodeo_rt.c").to_str().unwrap(),
+            "-I",
+            runtime.to_str().unwrap(),
+            "-pthread",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let output = Command::new(&bin).output().unwrap();
+    assert!(!output.status.success());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("runtime crash (segmentation fault)"), "{err}");
+    assert!(!err.contains("stack overflow"), "{err}");
+}
+
+#[test]
 fn runtime_crash_prints_error() {
     let dir = std::env::temp_dir().join("rodeo-robust");
     fs::create_dir_all(&dir).unwrap();

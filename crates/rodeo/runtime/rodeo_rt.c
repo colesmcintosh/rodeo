@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "rodeo_rt.h"
@@ -50,11 +51,27 @@ static ArenaBlock *arena_new_block(size_t need) {
 }
 
 static char crash_stack[64 * 1024];
+static uintptr_t stack_lo = 0;
+static uintptr_t stack_hi = 0;
 
-static void rd_crash(int sig) {
+static int fault_is_stack_overflow(void *addr) {
+    uintptr_t fault = (uintptr_t)addr;
+    if (stack_hi <= stack_lo) return 0;
+    if (fault >= stack_lo && fault < stack_hi) return 1;
+    if (fault + 8192 >= stack_lo && fault < stack_lo) return 1;
+    return 0;
+}
+
+static void rd_crash(int sig, siginfo_t *info, void *ctx) {
+    (void)ctx;
     const char *msg = "error: runtime crash\n";
-    if (sig == SIGSEGV) msg = "error: stack overflow (recursion too deep)\n";
-    else if (sig == SIGFPE) msg = "error: runtime crash (arithmetic fault)\n";
+    if (sig == SIGSEGV) {
+        if (info && fault_is_stack_overflow(info->si_addr)) {
+            msg = "error: stack overflow (recursion too deep)\n";
+        } else {
+            msg = "error: runtime crash (segmentation fault)\n";
+        }
+    } else if (sig == SIGFPE) msg = "error: runtime crash (arithmetic fault)\n";
     else if (sig == SIGABRT) msg = "error: runtime crash (aborted)\n";
     write(2, msg, strlen(msg));
     _exit(1);
@@ -72,6 +89,16 @@ void rd_init(int argc, char **argv) {
             setrlimit(RLIMIT_STACK, &lim);
         }
     }
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void *addr = NULL;
+        size_t size = 0;
+        if (pthread_attr_getstack(&attr, &addr, &size) == 0) {
+            stack_lo = (uintptr_t)addr;
+            stack_hi = stack_lo + size;
+        }
+        pthread_attr_destroy(&attr);
+    }
     stack_t ss;
     ss.ss_sp = crash_stack;
     ss.ss_size = sizeof crash_stack;
@@ -79,8 +106,8 @@ void rd_init(int argc, char **argv) {
     sigaltstack(&ss, NULL);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = rd_crash;
-    sa.sa_flags = SA_ONSTACK;
+    sa.sa_sigaction = rd_crash;
+    sa.sa_flags = SA_ONSTACK | SA_SIGINFO;
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
