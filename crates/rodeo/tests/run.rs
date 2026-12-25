@@ -242,6 +242,24 @@ fn ride_json_nested_structs_lists_maps() {
 }
 
 #[test]
+fn ride_error_struct_literal() {
+    let path = write_src(
+        "errlit.rodeo",
+        "fn main() -> !void {\n    let e: Error = Error { msg: \"custom\", code: \"E42\" }\n    print(\"{e.msg} {e.code}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "custom E42\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

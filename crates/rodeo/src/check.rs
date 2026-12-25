@@ -720,7 +720,11 @@ impl Checker {
                         );
                     }
                 }
-                Ty::Struct(name.clone())
+                if name == "Error" {
+                    Ty::Error
+                } else {
+                    Ty::Struct(name.clone())
+                }
             }
             ExprKind::Unary { op, expr: inner } => {
                 let t = self.check_expr(inner, None);
