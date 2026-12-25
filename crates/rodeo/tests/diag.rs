@@ -77,6 +77,29 @@ fn bare_task_handle_asks_for_type_arg() {
         "{err}"
     );
     assert!(!err.contains("<unknown>"), "{err}");
+    assert!(
+        err.contains("change the declared type to `task.Handle<i64>`"),
+        "{err}"
+    );
+    assert!(!err.contains("convert the binding to `task.Handle`"), "{err}");
+}
+
+#[test]
+fn ok_value_void_names_the_fix() {
+    let err = rope(
+        "okvoid.rodeo",
+        "fn main() -> !void {\n    return Ok(value: void)\n}\n",
+    );
+    assert!(
+        err.contains("`void` is not a value, so `Ok(value: void)` is invalid"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "a `!void` function succeeds with `return` or by reaching the end of the body"
+        ),
+        "{err}"
+    );
 }
 
 #[test]

@@ -68,7 +68,7 @@ fn main() -> !void {
 - Parameter types and the return type are required.
 - `main` takes no parameters. Its return type is `void` or `!void`.
 - If `main` returns `Error`, the runtime prints `error: {msg}` to stderr and exits with status 1.
-- A function whose return type is not `void` or `!void` must return a value on every path. A `!void` function that reaches the end of its body succeeds.
+- A function whose return type is not `void` or `!void` must return a value on every path. A `!void` function that reaches the end of its body succeeds. `void` is not a value, so `Ok(value: void)` is invalid. Write `return` or omit the return.
 - Recursion is allowed.
 
 ## 5. Structs, enums, and literals
