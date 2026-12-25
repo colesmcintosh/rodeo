@@ -9,6 +9,7 @@ pub fn emit_c(program: &Program) -> String {
         tmp: 0,
         enums: HashMap::new(),
         structs: HashMap::new(),
+        field_tys: HashMap::new(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -39,6 +40,7 @@ struct Gen {
     tmp: u32,
     enums: HashMap<String, String>,
     structs: HashMap<String, Vec<String>>,
+    field_tys: HashMap<String, Vec<(String, String)>>,
 }
 
 impl Gen {
@@ -68,6 +70,13 @@ impl Gen {
                     self.structs.insert(
                         s.name.clone(),
                         s.fields.iter().map(|f| f.name.clone()).collect(),
+                    );
+                    self.field_tys.insert(
+                        s.name.clone(),
+                        s.fields
+                            .iter()
+                            .map(|f| (f.name.clone(), type_desc_static(&f.ty)))
+                            .collect(),
                     );
                 }
                 Item::Enum(e) => {
@@ -429,17 +438,32 @@ impl Gen {
             }
             ExprKind::Call {
                 callee,
-                type_args: _,
+                type_args,
                 args,
-            } => self.emit_call(callee, args),
+            } => self.emit_call_typed(callee, type_args, args),
             ExprKind::Group(inner) => self.emit_expr(inner),
         }
     }
 
-    fn emit_call(&mut self, callee: &Expr, args: &[Arg]) -> String {
+    fn emit_call_typed(&mut self, callee: &Expr, type_args: &[Type], args: &[Arg]) -> String {
         let mut argv = Vec::new();
         for a in args {
             argv.push(self.emit_expr(&a.value));
+        }
+        if call_name(callee).as_deref() == Some("json.parse") {
+            let desc = type_args
+                .first()
+                .map(|t| self.type_desc(t))
+                .unwrap_or_else(|| "any".into());
+            let s = argv
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "rd_str_lit(\"\", 0)".into());
+            return format!("rd_json_parse({s}, \"{}\")", escape_c(&desc));
+        }
+        if call_name(callee).as_deref() == Some("json.stringify") {
+            let v = argv.first().cloned().unwrap_or_else(|| "rd_void()".into());
+            return format!("rd_json_stringify({v})");
         }
         if let Some(name) = call_name(callee) {
             if name == "Ok" {
@@ -500,8 +524,13 @@ impl Gen {
     }
 
     fn emit_string(&mut self, s: &str) -> String {
+        let decoded = s.replace('\u{1}', "{").replace('\u{2}', "}");
         if !s.contains('{') {
-            return format!("rd_str_lit(\"{}\", {})", escape_c(s), s.len());
+            return format!(
+                "rd_str_lit(\"{}\", {})",
+                escape_c(&decoded),
+                decoded.len()
+            );
         }
         let mut parts: Vec<String> = Vec::new();
         let chars: Vec<char> = s.chars().collect();
@@ -520,6 +549,10 @@ impl Gen {
                     i += 1;
                 }
                 parts.push(self.emit_interp(&expr));
+            } else if chars[i] == '\u{1}' {
+                lit.push('{');
+            } else if chars[i] == '\u{2}' {
+                lit.push('}');
             } else {
                 lit.push(chars[i]);
             }
@@ -545,6 +578,32 @@ impl Gen {
             cur = format!("rd_struct_get({cur}, \"{}\")", escape_c(field));
         }
         format!("rd_str_of({cur})")
+    }
+
+    fn type_desc(&self, ty: &Type) -> String {
+        match &ty.kind {
+            TypeKind::List(inner) => format!("[{}]", self.type_desc(inner)),
+            TypeKind::Map { value, .. } => format!("{{str:{}}}", self.type_desc(value)),
+            TypeKind::Result(inner) => self.type_desc(inner),
+            TypeKind::Named { name, .. } => {
+                if let Some(fields) = self.field_tys.get(name) {
+                    let body = fields
+                        .iter()
+                        .map(|(n, t)| format!("{n}={t}"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("struct:{name}:{body}")
+                } else if name == "http.Response" {
+                    "struct:http.Response:status=i64,body=str,ok=bool".into()
+                } else if name == "fs.Entry" {
+                    "struct:fs.Entry:path=str,is_file=bool,is_dir=bool,size=i64".into()
+                } else if name == "proc.Output" {
+                    "struct:proc.Output:stdout=str,stderr=str,status=i64".into()
+                } else {
+                    name.clone()
+                }
+            }
+        }
     }
 
     fn fresh(&mut self, prefix: &str) -> String {
@@ -586,6 +645,8 @@ fn escape_c(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
+            '\u{1}' => out.push('{'),
+            '\u{2}' => out.push('}'),
             c => out.push(c),
         }
     }
@@ -642,10 +703,19 @@ fn builtin_c(name: &str) -> Option<&'static str> {
         "http.get_timeout" => "rd_http_get_timeout",
         "http.post" => "rd_http_post",
         "http.post_timeout" => "rd_http_post_timeout",
-        "json.parse" => "rd_json_parse_unsupported",
-        "json.stringify" => "rd_json_stringify_unsupported",
+        "json.parse" => "rd_json_parse",
+        "json.stringify" => "rd_json_stringify",
         _ => return None,
     })
+}
+
+fn type_desc_static(ty: &Type) -> String {
+    match &ty.kind {
+        TypeKind::List(inner) => format!("[{}]", type_desc_static(inner)),
+        TypeKind::Map { value, .. } => format!("{{str:{}}}", type_desc_static(value)),
+        TypeKind::Result(inner) => type_desc_static(inner),
+        TypeKind::Named { name, .. } => name.clone(),
+    }
 }
 
 fn method_c(name: &str) -> Option<&'static str> {

@@ -170,7 +170,7 @@ RdVal rd_http_get(RdVal url);
 RdVal rd_http_get_timeout(RdVal url, RdVal timeout);
 RdVal rd_http_post(RdVal url, RdVal body);
 RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
-RdVal rd_json_parse_unsupported(void);
-RdVal rd_json_stringify_unsupported(RdVal v);
+RdVal rd_json_parse(RdVal s, const char *desc);
+RdVal rd_json_stringify(RdVal v);
 
 #endif

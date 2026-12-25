@@ -780,5 +780,284 @@ RdVal rd_http_get(RdVal url) { (void)url; return unimplemented("http.get"); }
 RdVal rd_http_get_timeout(RdVal url, RdVal timeout) { (void)url; (void)timeout; return unimplemented("http.get_timeout"); }
 RdVal rd_http_post(RdVal url, RdVal body) { (void)url; (void)body; return unimplemented("http.post"); }
 RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { (void)url; (void)body; (void)timeout; return unimplemented("http.post_timeout"); }
-RdVal rd_json_parse_unsupported(void) { return unimplemented("json.parse"); }
-RdVal rd_json_stringify_unsupported(RdVal v) { (void)v; return unimplemented("json.stringify"); }
+typedef struct {
+    const char *p;
+    const char *err;
+} JsonParser;
+
+static void json_skip(JsonParser *j) {
+    while (*j->p == ' ' || *j->p == '\n' || *j->p == '\t' || *j->p == '\r') j->p++;
+}
+
+static int json_eat(JsonParser *j, char c) {
+    json_skip(j);
+    if (*j->p == c) { j->p++; return 1; }
+    return 0;
+}
+
+static RdVal json_parse_value(JsonParser *j, const char *desc);
+
+static RdVal json_parse_str(JsonParser *j) {
+    json_skip(j);
+    if (*j->p != '"') { j->err = "expected JSON string"; return rd_void(); }
+    j->p++;
+    char *buf = (char *)rd_alloc(strlen(j->p) + 1);
+    int64_t n = 0;
+    while (*j->p && *j->p != '"') {
+        if (*j->p == '\\') {
+            j->p++;
+            switch (*j->p) {
+                case '"': buf[n++] = '"'; break;
+                case '\\': buf[n++] = '\\'; break;
+                case '/': buf[n++] = '/'; break;
+                case 'n': buf[n++] = '\n'; break;
+                case 't': buf[n++] = '\t'; break;
+                case 'r': buf[n++] = '\r'; break;
+                default: buf[n++] = *j->p; break;
+            }
+        } else {
+            buf[n++] = *j->p;
+        }
+        j->p++;
+    }
+    if (*j->p != '"') { j->err = "unterminated JSON string"; return rd_void(); }
+    j->p++;
+    buf[n] = 0;
+    return rd_str_lit(buf, n);
+}
+
+static const char *desc_inner_list(const char *desc, char *buf, size_t n) {
+    // [T]
+    size_t len = strlen(desc);
+    if (len < 3 || desc[0] != '[') return NULL;
+    snprintf(buf, n, "%.*s", (int)(len - 2), desc + 1);
+    return buf;
+}
+
+static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc);
+
+static RdVal json_parse_value(JsonParser *j, const char *desc) {
+    json_skip(j);
+    if (*j->p == '"') {
+        RdVal s = json_parse_str(j);
+        if (j->err) return rd_void();
+        if (strcmp(desc, "str") == 0 || strcmp(desc, "any") == 0) return s;
+        j->err = "JSON string does not match expected type";
+        return rd_void();
+    }
+    if (*j->p == 't' && strncmp(j->p, "true", 4) == 0) {
+        j->p += 4;
+        if (strcmp(desc, "bool") == 0 || strcmp(desc, "any") == 0) return rd_bool(1);
+        j->err = "JSON bool does not match expected type";
+        return rd_void();
+    }
+    if (*j->p == 'f' && strncmp(j->p, "false", 5) == 0) {
+        j->p += 5;
+        if (strcmp(desc, "bool") == 0 || strcmp(desc, "any") == 0) return rd_bool(0);
+        j->err = "JSON bool does not match expected type";
+        return rd_void();
+    }
+    if (*j->p == 'n' && strncmp(j->p, "null", 4) == 0) {
+        j->err = "JSON null is not allowed";
+        return rd_void();
+    }
+    if (*j->p == '-' || (*j->p >= '0' && *j->p <= '9')) {
+        char *end = NULL;
+        if (strcmp(desc, "f64") == 0) {
+            double v = strtod(j->p, &end);
+            j->p = end;
+            return rd_f64(v);
+        }
+        long long v = strtoll(j->p, &end, 10);
+        if (end == j->p) { j->err = "invalid JSON number"; return rd_void(); }
+        j->p = end;
+        if (strcmp(desc, "i64") == 0 || strcmp(desc, "any") == 0) return rd_i64((int64_t)v);
+        if (strcmp(desc, "f64") == 0) return rd_f64((double)v);
+        j->err = "JSON number does not match expected type";
+        return rd_void();
+    }
+    if (*j->p == '[') {
+        j->p++;
+        char inner[256];
+        if (!desc_inner_list(desc, inner, sizeof inner) && strcmp(desc, "any") != 0) {
+            j->err = "JSON array does not match expected type";
+            return rd_void();
+        }
+        const char *elem = strcmp(desc, "any") == 0 ? "any" : inner;
+        RdVal list = rd_list_new();
+        json_skip(j);
+        if (*j->p == ']') { j->p++; return list; }
+        for (;;) {
+            RdVal item = json_parse_value(j, elem);
+            if (j->err) return rd_void();
+            rd_list_push(list, item);
+            json_skip(j);
+            if (*j->p == ',') { j->p++; continue; }
+            if (*j->p == ']') { j->p++; return list; }
+            j->err = "expected `,` or `]` in JSON array";
+            return rd_void();
+        }
+    }
+    if (*j->p == '{') {
+        j->p++;
+        RdVal map = rd_map_new();
+        json_skip(j);
+        if (*j->p != '}') {
+            for (;;) {
+                RdVal key = json_parse_str(j);
+                if (j->err) return rd_void();
+                if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; return rd_void(); }
+                RdVal val = json_parse_value(j, "any");
+                if (j->err) return rd_void();
+                rd_map_set(map, key, val);
+                json_skip(j);
+                if (*j->p == ',') { j->p++; continue; }
+                break;
+            }
+        }
+        if (!json_eat(j, '}')) { j->err = "expected `}` in JSON object"; return rd_void(); }
+        return json_convert(j, map, desc);
+    }
+    j->err = "invalid JSON";
+    return rd_void();
+}
+
+static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
+    if (strcmp(desc, "any") == 0) return raw;
+    if (strncmp(desc, "struct:", 7) == 0) {
+        if (raw.tag != RD_MAP) { j->err = "expected JSON object for struct"; return rd_void(); }
+        // struct:Name:field=type,field=type
+        const char *p = desc + 7;
+        const char *colon = strchr(p, ':');
+        char name[128];
+        const char *fields = "";
+        if (colon) {
+            snprintf(name, sizeof name, "%.*s", (int)(colon - p), p);
+            fields = colon + 1;
+        } else {
+            snprintf(name, sizeof name, "%s", p);
+        }
+        // count fields
+        int64_t n = 0;
+        if (*fields) {
+            n = 1;
+            for (const char *q = fields; *q; q++) if (*q == ',') n++;
+        }
+        RdVal st = rd_struct_new(name, n);
+        int64_t i = 0;
+        const char *q = fields;
+        while (*q) {
+            const char *eq = strchr(q, '=');
+            const char *comma = strchr(q, ',');
+            if (!eq) { j->err = "bad struct descriptor"; return rd_void(); }
+            char fname[128];
+            snprintf(fname, sizeof fname, "%.*s", (int)(eq - q), q);
+            char fty[256];
+            if (comma) snprintf(fty, sizeof fty, "%.*s", (int)(comma - eq - 1), eq + 1);
+            else snprintf(fty, sizeof fty, "%s", eq + 1);
+            RdVal key = rd_str_lit(fname, (int64_t)strlen(fname));
+            if (!rd_map_has(raw, key).as.b) {
+                j->err = "missing JSON field";
+                return rd_void();
+            }
+            RdVal fv = rd_map_get(raw, key);
+            RdVal conv = json_convert(j, fv, fty);
+            if (j->err) return rd_void();
+            rd_struct_set(st, i++, fname[0] ? rd_as_str(key).ptr : fname, conv);
+            // names must be stable
+            st.as.st->names[i - 1] = rd_as_str(rd_str_lit(fname, (int64_t)strlen(fname))).ptr;
+            q = comma ? comma + 1 : q + strlen(q);
+        }
+        if (raw.as.map->len != n) { j->err = "extra JSON field"; return rd_void(); }
+        return st;
+    }
+    if (desc[0] == '[') {
+        if (raw.tag != RD_LIST) { j->err = "expected JSON array"; return rd_void(); }
+        char inner[256];
+        desc_inner_list(desc, inner, sizeof inner);
+        RdVal out = rd_list_new();
+        for (int64_t i = 0; i < raw.as.list->len; i++) {
+            RdVal c = json_convert(j, raw.as.list->data[i], inner);
+            if (j->err) return rd_void();
+            rd_list_push(out, c);
+        }
+        return out;
+    }
+    if (desc[0] == '{') {
+        // {str:T}
+        if (raw.tag != RD_MAP) { j->err = "expected JSON object"; return rd_void(); }
+        return raw;
+    }
+    if (strcmp(desc, "str") == 0 && raw.tag == RD_STR) return raw;
+    if (strcmp(desc, "i64") == 0 && raw.tag == RD_I64) return raw;
+    if (strcmp(desc, "f64") == 0 && raw.tag == RD_F64) return raw;
+    if (strcmp(desc, "f64") == 0 && raw.tag == RD_I64) return rd_f64((double)raw.as.i);
+    if (strcmp(desc, "bool") == 0 && raw.tag == RD_BOOL) return raw;
+    j->err = "JSON value does not match expected type";
+    return rd_void();
+}
+
+RdVal rd_json_parse(RdVal s, const char *desc) {
+    RdStr in = rd_as_str(s);
+    JsonParser j = { in.ptr, NULL };
+    RdVal v = json_parse_value(&j, desc);
+    json_skip(&j);
+    if (!j.err && *j.p != 0) j.err = "trailing JSON input";
+    if (j.err) return rd_err(rd_error(rd_str_lit(j.err, (int64_t)strlen(j.err))));
+    return rd_ok(v);
+}
+
+static RdVal stringify_inner(RdVal v) {
+    switch (v.tag) {
+        case RD_STR: {
+            RdVal out = rd_str_lit("\"", 1);
+            for (int64_t i = 0; i < v.as.s.len; i++) {
+                char c = v.as.s.ptr[i];
+                if (c == '"' || c == '\\') {
+                    char buf[3] = {'\\', c, 0};
+                    out = rd_concat(out, rd_str_lit(buf, 2));
+                } else if (c == '\n') out = rd_concat(out, rd_str_lit("\\n", 2));
+                else {
+                    char buf[2] = {c, 0};
+                    out = rd_concat(out, rd_str_lit(buf, 1));
+                }
+            }
+            return rd_concat(out, rd_str_lit("\"", 1));
+        }
+        case RD_I64: case RD_F64: case RD_BOOL: return rd_str_of(v);
+        case RD_LIST: {
+            RdVal out = rd_str_lit("[", 1);
+            for (int64_t i = 0; i < v.as.list->len; i++) {
+                if (i) out = rd_concat(out, rd_str_lit(",", 1));
+                out = rd_concat(out, stringify_inner(v.as.list->data[i]));
+            }
+            return rd_concat(out, rd_str_lit("]", 1));
+        }
+        case RD_MAP: {
+            RdVal out = rd_str_lit("{", 1);
+            for (int64_t i = 0; i < v.as.map->len; i++) {
+                if (i) out = rd_concat(out, rd_str_lit(",", 1));
+                RdMapEntry *e = &v.as.map->data[i];
+                RdVal key = e->key_is_str ? (RdVal){.tag = RD_STR, .as.s = e->key_s} : rd_str_of(rd_i64(e->key_i));
+                out = rd_concat(out, stringify_inner(e->key_is_str ? key : rd_str_of(key)));
+                out = rd_concat(out, rd_str_lit(":", 1));
+                out = rd_concat(out, stringify_inner(e->value));
+            }
+            return rd_concat(out, rd_str_lit("}", 1));
+        }
+        case RD_STRUCT: {
+            RdVal out = rd_str_lit("{", 1);
+            for (int64_t i = 0; i < v.as.st->len; i++) {
+                if (i) out = rd_concat(out, rd_str_lit(",", 1));
+                out = rd_concat(out, stringify_inner(rd_str_lit(v.as.st->names[i], (int64_t)strlen(v.as.st->names[i]))));
+                out = rd_concat(out, rd_str_lit(":", 1));
+                out = rd_concat(out, stringify_inner(v.as.st->fields[i]));
+            }
+            return rd_concat(out, rd_str_lit("}", 1));
+        }
+        default:
+            return rd_str_lit("null", 4);
+    }
+}
+
+RdVal rd_json_stringify(RdVal v) { return stringify_inner(v); }

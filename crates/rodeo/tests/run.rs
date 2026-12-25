@@ -132,6 +132,26 @@ fn ride_proc_and_time() {
 }
 
 #[test]
+fn ride_json_struct() {
+    let path = write_src(
+        "json.rodeo",
+        "struct Repo { name: str, stars: i64 }\nfn main() -> !void {\n    let raw: str = \"\\{\\\"name\\\":\\\"rodeo\\\",\\\"stars\\\":2\\}\"\n    let repo: Repo = json.parse<Repo>(raw)?\n    print(repo.name)\n    print(str(repo.stars))\n    print(json.stringify<Repo>(repo))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("rodeo\n2\n"));
+    assert!(stdout.contains("\"name\":\"rodeo\""));
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

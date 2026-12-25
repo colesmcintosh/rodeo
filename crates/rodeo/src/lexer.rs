@@ -423,8 +423,8 @@ impl Lexer {
                     'n' => value.push('\n'),
                     't' => value.push('\t'),
                     'r' => value.push('\r'),
-                    '{' => value.push('{'),
-                    '}' => value.push('}'),
+                    '{' => value.push('\u{1}'),
+                    '}' => value.push('\u{2}'),
                     other => {
                         let err_at = self.mark();
                         self.error(
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn lexes_string_escapes_and_braces() {
         let k = kinds(r#""hi\n\{name\}""#);
-        assert_eq!(k[0], TokenKind::Str("hi\n{name}".into()));
+        assert_eq!(k[0], TokenKind::Str("hi\n\u{1}name\u{2}".into()));
     }
 
     #[test]
