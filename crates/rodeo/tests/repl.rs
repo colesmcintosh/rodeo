@@ -54,6 +54,50 @@ fn earlier_print_does_not_run_again() {
 }
 
 #[test]
+fn multiline_input_when_braces_are_open() {
+    let (code, stdout, stderr) =
+        saddle("fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\nadd(2, 3)\n:quit\n");
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("=> 5 : i64"), "stdout: {stdout}");
+}
+
+#[test]
+fn save_output_compiles_and_runs() {
+    let dir = std::env::temp_dir().join("rodeo-repl-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("session.rodeo");
+    let script = format!(
+        "fn add(a: i64, b: i64) -> i64 {{\n    return a + b\n}}\nlet n: i64 = add(20, 22)\nprint(str(n))\n:save {}\n:quit\n",
+        path.display()
+    );
+    let (code, stdout, stderr) = saddle(&script);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("fn add"), "{saved}");
+    assert!(saved.contains("fn main() -> !void"), "{saved}");
+    let run = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+}
+
+#[test]
+fn type_defs_reset_and_help() {
+    let (code, stdout, stderr) =
+        saddle("let n: i64 = 3\n:type n + 1\n:defs\n:reset\n:defs\n:help\n:quit\n");
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("i64"), "stdout: {stdout}");
+    assert!(stdout.contains("let n: i64"), "stdout: {stdout}");
+    assert!(stdout.contains(":save"), "stdout: {stdout}");
+}
+
+#[test]
 fn repl_alias_works() {
     let mut child = rodeo()
         .arg("repl")

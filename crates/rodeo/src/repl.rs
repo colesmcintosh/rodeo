@@ -576,6 +576,17 @@ fn ty_ast(ty: &Ty) -> Type {
     }
 }
 
+const HELP: &str = "\
+REPL commands:
+  :help           show this help
+  :type <expr>    print the type of an expression
+  :defs           list session definitions and bindings
+  :reset          clear the session
+  :load <file>    load definitions and run `main` from a .rodeo file
+  :save <file>    write the session as a runnable .rodeo program
+  :quit           exit
+";
+
 /// Run the REPL on stdin/stdout. Used by `rodeo saddle`.
 pub fn run_stdio() -> i32 {
     use std::io::{BufRead, Write};
@@ -595,24 +606,192 @@ pub fn run_stdio() -> i32 {
             continue;
         }
         let input = std::mem::take(&mut pending);
-        if input.trim() == ":quit" {
+        if !handle_input(&mut session, &input, &mut stdout) {
             break;
-        }
-        let result = session.eval_input(&input);
-        if !result.stdout.is_empty() {
-            let _ = write!(stdout, "{}", result.stdout);
-        }
-        if !result.diagnostics.is_empty() {
-            eprint!("{}", crate::diag::render_human(&result.diagnostics));
-        } else if !result.stderr.is_empty() {
-            eprint!("{}", result.stderr);
-        }
-        if let (Some(value), Some(ty)) = (result.value, result.ty) {
-            let _ = writeln!(stdout, "=> {value} : {ty}");
         }
         let _ = stdout.flush();
     }
     0
+}
+
+fn handle_input(session: &mut Session, input: &str, stdout: &mut impl std::io::Write) -> bool {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Some(cmd) = trimmed.strip_prefix(':') {
+        return handle_command(session, cmd, stdout);
+    }
+    let result = session.eval_input(input);
+    write_eval(stdout, &result);
+    true
+}
+
+fn handle_command(session: &mut Session, cmd: &str, stdout: &mut impl std::io::Write) -> bool {
+    let mut parts = cmd.splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or("");
+    let arg = parts.next().unwrap_or("").trim();
+    match name {
+        "quit" | "exit" => false,
+        "help" => {
+            let _ = write!(stdout, "{HELP}");
+            true
+        }
+        "reset" => {
+            session.reset();
+            true
+        }
+        "defs" => {
+            for src in session.item_sources() {
+                let first = src.lines().next().unwrap_or(src);
+                let _ = writeln!(stdout, "{first}");
+            }
+            for (name, ty, mutable) in session.binding_names() {
+                let kw = if mutable { "var" } else { "let" };
+                let _ = writeln!(stdout, "{kw} {name}: {ty}");
+            }
+            true
+        }
+        "type" => {
+            if arg.is_empty() {
+                eprintln!("error: `:type` needs an expression\nfix: :type 1 + 2");
+                return true;
+            }
+            let typed = session.check_input(arg);
+            if !typed.diagnostics.is_empty() {
+                eprint!("{}", crate::diag::render_human(&typed.diagnostics));
+            } else if let Some(ty) = typed.expr_ty {
+                let _ = writeln!(stdout, "{}", type_label(&ty));
+            } else {
+                eprintln!("error: `:type` needs an expression\nfix: :type n + 1");
+            }
+            true
+        }
+        "save" => {
+            if arg.is_empty() {
+                eprintln!("error: `:save` needs a path\nfix: :save session.rodeo");
+                return true;
+            }
+            match std::fs::write(arg, session.save_source()) {
+                Ok(()) => true,
+                Err(err) => {
+                    eprintln!("error: cannot write `{arg}`: {err}\nfix: pass a writable path");
+                    true
+                }
+            }
+        }
+        "load" => {
+            if arg.is_empty() {
+                eprintln!("error: `:load` needs a path\nfix: :load script.rodeo");
+                return true;
+            }
+            match session.load_file(arg) {
+                Ok(result) => {
+                    write_eval(stdout, &result);
+                    true
+                }
+                Err(diagnostics) => {
+                    eprint!("{}", crate::diag::render_human(&diagnostics));
+                    true
+                }
+            }
+        }
+        other => {
+            eprintln!("error: unknown command `:{other}`\nfix: type `:help`");
+            true
+        }
+    }
+}
+
+fn write_eval(stdout: &mut impl std::io::Write, result: &EvalResult) {
+    if !result.stdout.is_empty() {
+        let _ = write!(stdout, "{}", result.stdout);
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", crate::diag::render_human(&result.diagnostics));
+    } else if !result.stderr.is_empty() {
+        eprint!("{}", result.stderr);
+    }
+    if let (Some(value), Some(ty)) = (&result.value, &result.ty) {
+        let _ = writeln!(stdout, "=> {value} : {ty}");
+    }
+}
+
+impl Session {
+    pub fn save_source(&self) -> String {
+        let mut out = String::new();
+        for src in &self.item_sources {
+            out.push_str(src.trim());
+            out.push_str("\n\n");
+        }
+        out.push_str("fn main() -> !void {\n");
+        for src in &self.body_sources {
+            for line in src.lines() {
+                out.push_str("    ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    pub fn load_file(&mut self, path: &str) -> Result<EvalResult, Vec<Diagnostic>> {
+        let source = crate::driver::read_source(std::path::Path::new(path))?;
+        let (diagnostics, program) = crate::check::compile_check(path, &source);
+        if !diagnostics.is_empty() {
+            return Err(diagnostics);
+        }
+        let mut last = EvalResult {
+            ok: true,
+            value: None,
+            ty: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            diagnostics: Vec::new(),
+        };
+        for item in program.items {
+            match item {
+                Item::Fn(f) if f.name == "main" => {
+                    for stmt in f.body.stmts {
+                        let src = stmt_source(&stmt);
+                        last = self.eval_input(&src);
+                        if !last.ok {
+                            return Ok(last);
+                        }
+                    }
+                }
+                other => {
+                    let src = item_source(&other);
+                    last = self.eval_input(&src);
+                    if !last.ok {
+                        return Ok(last);
+                    }
+                }
+            }
+        }
+        Ok(last)
+    }
+}
+
+fn item_source(item: &Item) -> String {
+    crate::fmt::format_program(&Program {
+        items: vec![item.clone()],
+    })
+}
+
+fn stmt_source(stmt: &Stmt) -> String {
+    let program = Program {
+        items: vec![session_main(vec![stmt.clone()])],
+    };
+    let formatted = crate::fmt::format_program(&program);
+    formatted
+        .lines()
+        .skip(1)
+        .take_while(|l| *l != "}")
+        .map(|l| l.strip_prefix("    ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn session_main(stmts: Vec<Stmt>) -> Item {
