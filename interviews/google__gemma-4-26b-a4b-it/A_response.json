@@ -1,0 +1,46 @@
+{
+  "id": "gen-1798175468-wGoYWDDUeTc3OWzYwZYu",
+  "object": "chat.completion",
+  "created": 1798175468,
+  "model": "google/gemma-4-26b-a4b-it",
+  "provider": "NextBit",
+  "system_fingerprint": "vllm-0.34.0-d957f7d6",
+  "service_tier": null,
+  "choices": [
+    {
+      "index": 0,
+      "logprobs": null,
+      "finish_reason": "stop",
+      "native_finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "// 1. Fetch GitHub repos and filter by stars\nfn main() -> !void {\n    let url: str = \"https://api.github.com/users/colesmcintosh/repos\"\n    let res: http.Response = http.get(url)?\n    let repos: [Repo] = json.parse<[Repo]>(res.body)?\n\n    for repo: Repo in repos where repo.stars > 10 {\n        print(\"{repo.name}\")\n    }\n}\n\n// ===== 1 =====\n\n// 2. CSV Sales Summary\nfn main() -> !void {\n    let content: str = fs.read(\"sales.csv\")?\n    let lines: [str] = content.split(\"\\n\") // Assuming split exists in str\n    \n    let mut count: i64 = 0\n    let mut total: f64 = 0.0\n\n    // Skip header\n    for i: i64 in 1..lines.len() {\n        let line: str = lines[i]\n        if line == \"\" { continue }\n        \n        let parts: [str] = line.split(\",\")\n        let amount: f64 = f64.parse(parts[1])?\n        \n        total = total + amount\n        count = count + 1\n    }\n\n    let summary: str = \"Count: {count}\\nTotal: {total}\"\n    fs.write(\"summary.txt\", summary)?\n}\n\n// ===== 2 =====\n\n// 3. Parse Git Log\nfn main() -> !void {\n    let res: proc.Result = proc.run(\"git log --oneline -n 5\")?\n    let output: str = res.stdout\n    let lines: [str] = output.split(\"\\n\")\n\n    struct GitCommit { hash: str, msg: str }\n\n    for line: str in lines where line != \"\" {\n        let parts: [str] = line.split(\" \", 2)\n        let commit: GitCommit = { hash: parts[0], msg: parts[1] }\n        print(\"{commit.msg}\")\n    }\n}\n\n// ===== 3 =====\n\n// 4. Concurrent URL Fetcher with Timeout\nfn main() -> !void {\n    let urls: [str] = env.args() // Assume args returns list of strings\n    let mut tasks: [task.Handle] = []\n\n    for url: str in urls {\n        let t: task.Handle = task.spawn(fn(u: str) -> !void {\n            let res: !http.Response = http.get_with_timeout(u, 5)\n            match res {\n                Ok(resp) => print(\"{u}: {resp.status}\"),\n                Failed(_) => print(\"{u}: Failed/Timeout\"),\n            }\n        }, url)?\n        tasks = tasks.push(t)\n    }\n\n    for t: task.Handle in tasks {\n        t.await()?\n    }\n}\n\n// ===== 4 =====\n\n// 5. Fetch with Exponential Backoff\nfn main() -> !void {\n    let url: str = \"https://api.example.com/data\"\n    let mut attempt: i64 = 0\n    let mut delay: f64 = 1.0\n    let mut success: bool = false\n\n    while attempt < 5 {\n        let res: !http.Response = http.get(url)\n        match res {\n            Ok(resp) => {\n                print(\"Success: {resp.status}\")\n                success = true\n                break\n            }\n            Failed(_) => {\n                attempt = attempt + 1\n                if attempt < 5 {\n                    time.sleep(delay)\n                    delay = delay * 2.0\n                }\n            }\n        }\n    }\n\n    if !success {\n        print(\"Failed after 5 attempts\")\n    }\n}\n\n// ===== 5 =====\n\n// 6. Directory Walk and Size by Extension\nfn main() -> !void {\n    let mut ext_map: {str: i64} = {}\n    let mut walk: [fs.FileInfo] = fs.walk_dir(\".\")?\n\n    for file: fs.FileInfo in walk where file.is_file {\n        let ext: str = file.extension // e.g., \".txt\"\n        let size: i64 = file.size\n        \n        let current: i64 = if ext in ext_map { ext_map[ext] } else { 0 }\n        ext_map[ext] = current + size\n    }\n\n    for ext: str in ext_map {\n        print(\"{ext}: {ext_map[ext]} bytes\")\n    }\n}\n\n// ===== 6 =====",
+        "refusal": null,
+        "reasoning": null
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 856,
+    "completion_tokens": 1066,
+    "total_tokens": 1922,
+    "cost": 0.000255858075,
+    "is_byok": false,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "audio_tokens": 0,
+      "video_tokens": 0
+    },
+    "cost_details": {
+      "upstream_inference_cost": 0.0002584425,
+      "upstream_inference_prompt_cost": 5.457e-05,
+      "upstream_inference_completions_cost": 0.0002038725
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "image_tokens": 0,
+      "audio_tokens": 0
+    }
+  }
+}

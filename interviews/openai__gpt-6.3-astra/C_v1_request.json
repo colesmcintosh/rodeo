@@ -1,0 +1,13 @@
+{
+  "model": "openai/gpt-6.3-astra",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Here is the draft primer for Rodeo, a new programming language whose primary writers are AI agents (used mostly for fast automations and scripting):\n\n# Rodeo v0 primer (draft)\n\nRodeo is a statically typed, ahead-of-time compiled language for AI agents writing fast automations.\nMemory is managed by regions (arenas): no garbage collector, no borrow checker.\nSyntax: curly braces, no semicolons. EVERY binding, parameter, return type, and loop variable is explicitly typed.\n\n## Bindings\n```\nlet n: i64 = 42\nvar count: i64 = 0                 // var = mutable, let = immutable\nlet name: str = \"rodeo\"\nlet ok: bool = true\nlet ratio: f64 = 0.5\nlet xs: [i64] = [1, 2, 3]          // list\nlet m: {str: i64} = {\"a\": 1}       // map\n```\n\n## Types\n```\nstruct Repo { name: str, stars: i64 }\nstruct User { login: str, repos: [Repo] }\nenum Status { Ok, Failed(msg: str) }\n```\nPrimitive types: i64, f64, bool, str, void. `[T]` is a list, `{K: V}` is a map.\n\n## Functions and errors\n```\nfn add(a: i64, b: i64) -> i64 { return a + b }\n\nfn load(url: str) -> !User {        // !T = returns T or an Error\n    let res: http.Response = http.get(url)?   // ? passes the error up to the caller\n    return json.parse<User>(res.body)?\n}\n\nfn main() -> !void { ... }\n```\n\n## Control flow\n```\nmatch s {\n    Ok => print(\"ok\"),\n    Failed(msg: str) => print(msg),\n}\n\nfor repo: Repo in user.repos where repo.stars > 10 {   // where filters the loop\n    print(\"{repo.name}: {repo.stars}\")                 // {expr} interpolates inside strings\n}\n\nif count > 0 { print(\"some\") } else { print(\"none\") }\n```\n\n## Standard library\nModules: `http`, `json`, `fs`, `proc` (run shell commands), `time`, `env`, `task` (concurrency).\nShown so far: `http.get(url) -> !http.Response` (with a `.body: str` field), `json.parse<T>(s) -> !T`, `print(s)`.\nOther functions are not specified yet.\n\n\nFrom an AI agent's point of view, answer briefly (under 400 words):\n1. What in this primer is ambiguous or underspecified?\n2. What would make you generate correct Rodeo code more reliably?\n"
+    }
+  ],
+  "max_tokens": 8000,
+  "usage": {
+    "include": true
+  }
+}

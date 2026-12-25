@@ -1,0 +1,46 @@
+{
+  "id": "gen-1798175486-OnsyXTXALwo5njhKFtMy",
+  "object": "chat.completion",
+  "created": 1798175486,
+  "model": "openai/gpt-6.3-astra",
+  "provider": "OpenAI",
+  "system_fingerprint": null,
+  "service_tier": "default",
+  "choices": [
+    {
+      "index": 0,
+      "logprobs": null,
+      "finish_reason": "stop",
+      "native_finish_reason": "completed",
+      "message": {
+        "role": "assistant",
+        "content": "## 1. What\u2019s ambiguous or underspecified?\n\n- **Memory and regions:** Who creates and destroys regions? Can I return locally allocated lists, store references in structs, or accumulate data across loop iterations? Are regions automatic or explicit?\n- **Mutability:** Does `let` prevent rebinding only, or also mutation of list contents and struct fields? Are arguments passed by value or reference?\n- **Collections:** How do I append, index, slice, remove, check membership, iterate maps, and get lengths? What happens on missing keys or out-of-bounds access?\n- **Errors:** How do I construct, inspect, catch, recover from, and annotate errors? What exactly happens when `main` returns an error?\n- **Missing values:** Is there an optional type? How does JSON parsing handle missing fields, nulls, extra fields, and naming mismatches?\n- **Type construction:** How do I instantiate structs and enum variants? Are enum variants namespaced?\n- **Expressions:** What operators exist? Are implicit conversions allowed? Are `if` and `match` expressions? How are literal braces escaped in strings?\n- **Program structure:** How do imports, modules, visibility, dependencies, and multiple files work?\n- **Concurrency:** How are tasks spawned, awaited, cancelled, and isolated across regions?\n- **Standard library:** Module names alone aren't enough to generate working automations.\n\n## 2. What would make me generate correct Rodeo code more reliably?\n\nIn descending order of impact:\n\n1. **A compact, authoritative standard-library signature reference.** Include parameter names, return types, error behavior, and common defaults. Otherwise, I'll invent plausible APIs from other languages.\n2. **A collection of complete, compiler-verified programs.** Cover HTTP \u2192 JSON \u2192 filter \u2192 output, file transformation, CLI arguments, subprocess execution, retries, and concurrent requests.\n3. **One canonical idiom per common operation.** Minimize equivalent syntaxes, implicit behavior, and context-dependent rules.\n4. **A precise language reference.** Include grammar, operator precedence, type compatibility, memory semantics, and edge cases.\n5. **Examples of invalid code alongside corrections.** Especially for mistakes likely to transfer from Rust, Go, TypeScript, and Python.\n6. **Fast, structured compiler diagnostics.** Stable error codes, exact source spans, expected versus actual types, and suggested fixes enable autonomous repair loops.\n\n**My strongest recommendation:** Design the primer as a generation contract, not a human tutorial. Prioritize completeness, consistency, and executable examples over explanatory prose. Every unspecified behavior is an invitation for me to hallucinate syntax or semantics.",
+        "refusal": null,
+        "reasoning": null
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 596,
+    "completion_tokens": 540,
+    "total_tokens": 1136,
+    "cost": 0.02610432,
+    "is_byok": false,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "audio_tokens": 0,
+      "video_tokens": 0
+    },
+    "cost_details": {
+      "upstream_inference_cost": 0.026368,
+      "upstream_inference_prompt_cost": 0.004768,
+      "upstream_inference_completions_cost": 0.0216
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "image_tokens": 0,
+      "audio_tokens": 0
+    }
+  }
+}

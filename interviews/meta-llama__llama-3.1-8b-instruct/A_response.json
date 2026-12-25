@@ -1,0 +1,46 @@
+{
+  "id": "gen-1798175458-NexwuPyIJ7taMKWnkWlN",
+  "object": "chat.completion",
+  "created": 1798175458,
+  "model": "meta-llama/llama-3.1-8b-instruct",
+  "provider": "Groq",
+  "system_fingerprint": "fp_6a1eabf260",
+  "service_tier": "flex",
+  "choices": [
+    {
+      "index": 0,
+      "logprobs": null,
+      "finish_reason": "stop",
+      "native_finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "```r\n// ===== 1 =====\nfn fetch_repos() -> !void {\n    let url: str = \"https://api.github.com/users/colesmcintosh/repos\"\n    let res: http.Response = http.get(url)?\n    let repos: [Repo] = json.parse<[Repo]>(res.body)?\n    for repo: Repo in repos where repo.stars > 10 {\n        print(repo.name)\n    }\n}\n\n// ===== 2 =====\nfn read_csv() -> !void {\n    let file: str = \"sales.csv\"\n    let lines: [str] = fs.read_lines(file)?\n    let summary: {count: i64, total: i64} = {count: 0, total: 0}\n    for line: str in lines {\n        let parts: [str] = line.split(',')\n        let name: str = parts[0]\n        let amount: i64 = parts[1].parse()?\n        summary.count += 1\n        summary.total += amount\n    }\n    let file: str = \"summary.txt\"\n    fs.write(file, \"count: {summary.count}, total: {summary.total}\")\n}\n\n// ===== 3 =====\nfn run_git_log() -> !void {\n    let cmd: str = \"git log --oneline -n 5\"\n    let output: str = proc.run(cmd)?\n    let lines: [str] = output.split('\\n')\n    for line: str in lines {\n        let parts: [str] = line.split(' ')\n        let hash: str = parts[0]\n        let message: str = parts[1..].join(' ')\n        print(message)\n    }\n}\n\n// ===== 4 =====\nfn fetch_urls(urls: [str]) -> !void {\n    for url: str in urls {\n        let res: http.Response = http.get(url, timeout: 5)?\n        print(url, \":\", res.status)\n    }\n}\n\n// ===== 5 =====\nfn fetch_url(url: str) -> !void {\n    let retries: i64 = 5\n    let backoff: [i64] = [1, 2, 4, 8, 16]\n    for i: i64 in 0..retries {\n        let res: http.Response = http.get(url, timeout: backoff[i])?\n        if res.status == 200 {\n            return\n        }\n    }\n    panic(\"Failed to fetch URL\")\n}\n\n// ===== 6 =====\nfn walk_dir() -> !void {\n    let dir: str = \".\"\n    let files: [str] = fs.read_dir(dir)?\n    let sizes: { [str]: i64 } = {}\n    for file: str in files {\n        let path: str = dir + \"/\" + file\n        let size: i64 = fs.size(path)?\n        let ext: str = file.split('.').last()\n        if ext != \"\" {\n            sizes[ext] += size\n        }\n    }\n    for (ext, size) in sizes {\n        print(ext, \":\", size)\n    }\n}\n```",
+        "refusal": null,
+        "reasoning": null
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 814,
+    "completion_tokens": 638,
+    "total_tokens": 1452,
+    "cost": 9.08226e-05,
+    "is_byok": false,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "audio_tokens": 0,
+      "video_tokens": 0
+    },
+    "cost_details": {
+      "upstream_inference_cost": 9.174e-05,
+      "upstream_inference_prompt_cost": 4.07e-05,
+      "upstream_inference_completions_cost": 5.104e-05
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "image_tokens": 0,
+      "audio_tokens": 0
+    }
+  }
+}

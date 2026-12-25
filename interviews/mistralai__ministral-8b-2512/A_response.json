@@ -1,0 +1,46 @@
+{
+  "id": "gen-1798175479-AMBVFT7Sb4mOqlLPmvGz",
+  "object": "chat.completion",
+  "created": 1798175479,
+  "model": "mistralai/ministral-8b-2512",
+  "provider": "Mistral",
+  "system_fingerprint": null,
+  "service_tier": "default",
+  "choices": [
+    {
+      "index": 0,
+      "logprobs": null,
+      "finish_reason": "stop",
+      "native_finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "```\n// ===== 1. Fetch GitHub repos and print names with >10 stars =====\nfn main() -> !void {\n    let repos: ![[Repo]] = http.get(\"https://api.github.com/users/colesmcintosh/repos\")?\n        .then(|res| json.parse<[Repo]>(res.body))?;\n\n    for repo in repos where repo.stars > 10 {\n        print(\"{repo.name}\\n\");\n    }\n}\n\nstruct Repo { name: str, stars: i64 }\n\n// ===== 2. Process CSV sales data and write summary =====\nfn main() -> !void {\n    let csv: str = fs.read(\"sales.csv\")?;\n    let rows: ![[str]] = csv.split(\"\\n\")\n        .map(|line| line.split(\",\").collect())\n        .collect();\n\n    let count: i64 = rows.len() - 1; // skip header\n    let total: f64 = rows[1..]\n        .map(|row| row[1].parse::<f64>())\n        .filter_map(|x| x.ok())\n        .sum();\n\n    fs.write(\"summary.txt\", format!(\"Row count: {}\\nTotal amount: {}\\n\", count, total))?;\n}\n\n// ===== 3. Parse git log and print messages =====\nfn main() -> !void {\n    let output: str = proc.run(\"git log --oneline -n 5\")?;\n    let commits: ![[str]] = output.split(\"\\n\")\n        .map(|line| line.split(\" \").collect())\n        .collect();\n\n    for commit in commits {\n        print(\"{commit[1]}\\n\");\n    }\n}\n\n// ===== 4. Concurrent URL fetches with timeout =====\nfn main() -> !void {\n    let urls: [str] = proc.args()?;\n\n    let tasks: [task] = urls.map(|url| {\n        task.spawn(async {\n            let res: !http.Response = http.get_with_timeout(url, 5000)?;\n            print(\"{url} -> {res.status_code}\\n\");\n        })\n    });\n\n    task.join_all(tasks)?;\n}\n\n// ===== 5. Fetch URL with exponential backoff retries =====\nfn main() -> !void {\n    let url: str = proc.args()[0]?;\n\n    let delays: [i64] = [1000, 2000, 4000, 8000, 16000];\n    let mut attempt: i64 = 0;\n\n    loop {\n        let res: !http.Response = http.get(url)?;\n        print(\"Success after {} attempts\\n\", attempt + 1);\n        break;\n    } catch {\n        if attempt >= delays.len() {\n            panic!(\"Max retries reached\");\n        }\n        time.sleep(delays[attempt]);\n        attempt += 1;\n    }\n}\n\n// ===== 6. Directory tree file size analysis =====\nfn main() -> !void {\n    let entries: ![[fs.Entry]] = fs.walk(\".\")?;\n\n    let mut sizes: {str: i64} = {};\n    for entry in entries {\n        if entry.is_file() {\n            let size: i64 = entry.size();\n            let ext: str = entry.path().split(\".\").last()?.to_str()?;\n            sizes[ext] = sizes.get(ext, 0) + size;\n        }\n    }\n\n    for (ext, total) in sizes {\n        print(\"{ext}: {total} bytes\\n\");\n    }\n}\n```",
+        "refusal": null,
+        "reasoning": null
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 797,
+    "completion_tokens": 760,
+    "total_tokens": 1557,
+    "cost": 0.0002312145,
+    "is_byok": false,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "audio_tokens": 0,
+      "video_tokens": 0
+    },
+    "cost_details": {
+      "upstream_inference_cost": 0.00023355,
+      "upstream_inference_prompt_cost": 0.00011955,
+      "upstream_inference_completions_cost": 0.000114
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "image_tokens": 0,
+      "audio_tokens": 0
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "id": "gen-1798175444-rnIUOu5l71M6Tvm6b64q",
+  "object": "chat.completion",
+  "created": 1798175444,
+  "model": "openai/gpt-6.3-astra",
+  "provider": "OpenAI",
+  "system_fingerprint": null,
+  "service_tier": "default",
+  "choices": [
+    {
+      "index": 0,
+      "logprobs": null,
+      "finish_reason": "stop",
+      "native_finish_reason": "completed",
+      "message": {
+        "role": "assistant",
+        "content": "// ===== 1 =====\n\nstruct Repo {\n    name: str,\n    stargazers_count: i64\n}\n\nfn main() -> !void {\n    let url: str = \"https://api.github.com/users/colesmcintosh/repos\"\n    let res: http.Response = http.get(url)?\n    let repos: [Repo] = json.parse<[Repo]>(res.body)?\n\n    for repo: Repo in repos where repo.stargazers_count > 10 {\n        print(repo.name)\n    }\n}\n\n// ===== 2 =====\n\n// Assumes fs.read_csv<T>(path) -> ![T] with header-based field mapping.\n// Assumes fs.write(path, content) -> !void.\n\nstruct Sale {\n    name: str,\n    amount: f64\n}\n\nfn main() -> !void {\n    let sales: [Sale] = fs.read_csv<Sale>(\"sales.csv\")?\n    var count: i64 = 0\n    var total: f64 = 0.0\n\n    for sale: Sale in sales {\n        count = count + 1\n        total = total + sale.amount\n    }\n\n    let summary: str = \"Row count: {count}\\nTotal amount: {total}\\n\"\n    fs.write(\"summary.txt\", summary)?\n}\n\n// ===== 3 =====\n\n// Assumes proc.run(command) -> !proc.Output with stdout: str.\n// Assumes str.lines(), str.split_once(separator), and list.push().\n// split_once returns a pair with first and second fields.\n\nstruct Commit {\n    hash: str,\n    message: str\n}\n\nfn main() -> !void {\n    let result: proc.Output = proc.run(\"git log --oneline -n 5\")?\n    var commits: [Commit] = []\n\n    for line: str in result.stdout.lines() where line != \"\" {\n        let parts: str.Pair = line.split_once(\" \")?\n        let commit: Commit = Commit {\n            hash: parts.first,\n            message: parts.second\n        }\n        commits.push(commit)\n    }\n\n    for commit: Commit in commits {\n        print(commit.message)\n    }\n}\n\n// ===== 4 =====\n\n// Assumes env.args() -> [str] excluding the executable name.\n// Assumes task.spawn(fn, arg) -> task.Handle<T>.\n// Assumes task.join(handle) -> !T.\n// Assumes http.get_timeout(url, milliseconds) -> !http.Response.\n// Assumes http.Response.status: i64.\n// Assumes !T can be matched directly using Ok and Err variants.\n\nfn fetch_status(url: str) -> void {\n    match http.get_timeout(url, 5000) {\n        Ok(res: http.Response) => print(\"{url}: {res.status}\"),\n        Err(err: Error) => print(\"{url}: error: {err}\"),\n    }\n}\n\nfn main() -> !void {\n    let urls: [str] = env.args()\n    var handles: [task.Handle<void>] = []\n\n    for url: str in urls {\n        let handle: task.Handle<void> = task.spawn(fetch_status, url)\n        handles.push(handle)\n    }\n\n    for handle: task.Handle<void> in handles {\n        task.join(handle)?\n    }\n}\n\n// ===== 5 =====\n\n// Assumes env.args() -> [str] excluding the executable name.\n// Assumes time.sleep(milliseconds) -> void.\n// Assumes !T supports direct matching and returning an Error.\n// Five retries follow the initial request, for at most six attempts.\n\nfn fetch_with_retry(url: str) -> !http.Response {\n    var delay_ms: i64 = 1000\n    let retries: [i64] = [1, 2, 3, 4, 5]\n\n    for retry: i64 in retries {\n        match http.get(url) {\n            Ok(res: http.Response) => return res,\n            Err(err: Error) => {\n                print(\"Request failed: {err}\")\n                print(\"Retry {retry}/5 in {delay_ms} ms\")\n                time.sleep(delay_ms)\n                delay_ms = delay_ms * 2\n            },\n        }\n    }\n\n    return http.get(url)?\n}\n\nfn main() -> !void {\n    let args: [str] = env.args()\n\n    if args.len() > 0 {\n        let url: str = args[0]\n        let res: http.Response = fetch_with_retry(url)?\n        print(res.body)\n    } else {\n        print(\"Usage: fetch <url>\")\n    }\n}\n\n// ===== 6 =====\n\n// Assumes fs.walk(path) -> ![fs.Entry] recursively walks the tree.\n// Assumes fs.Entry has is_file: bool, extension: str, and size: i64.\n// Assumes extension excludes the dot and is empty for extensionless files.\n// Assumes map.get_or(key, default), map.keys(), and indexed assignment.\n\nfn main() -> !void {\n    let entries: [fs.Entry] = fs.walk(\".\")?\n    var totals: {str: i64} = {}\n\n    for entry: fs.Entry in entries where entry.is_file {\n        var ext: str = entry.extension\n\n        if ext == \"\" {\n            ext = \"(no extension)\"\n        }\n\n        let previous: i64 = totals.get_or(ext, 0)\n        totals[ext] = previous + entry.size\n    }\n\n    for ext: str in totals.keys() {\n        let bytes: i64 = totals[ext]\n        print(\"{ext}: {bytes} bytes\")\n    }\n}",
+        "refusal": null,
+        "reasoning": null,
+        "reasoning_details": [
+          {
+            "type": "reasoning.encrypted",
+            "data": "gAAAAABrLfrX9vHQjMRZsRUj7v3_lDHhS_-wESWxLa9qWKvssZUsczwvgZhI0cyq9ACVIq9JwxbB2GvxH4qjVw5o7kIpX222DNVkYR9MFlI2XESB0YGZamEkjmQHETCD6Arq3BsevXCYXBvSeLkRWbEYskzO74yHgq0PMpOxflPhZTQzlIAtEDYaFODpA5wBHOKgEwrbqNGiIPX04cpWLSioB35qL2_DTmz-Kwy0f6qUh5Nvv_kWIXBIv3jmF5V6ueia7IV-Q7dzJ0pg0V8xM1g8ptdXl9hCQaIdu8A5xlLcu3od9Q3SiLSYGU9VLNJM9fg6PIR5b65XDgAG8Kx5pcFk4bks18xxpjxaPNhljxeOW7Yu5accDSC3OFdvL4DMrVb-PhS2JYpypmQ7zizAB569yhijkf04D_ovbTTae-vWzXwkZd3fxKF8-WpyITIQfXNQqR2ik4PNZBFfyTBX3ZdiSbqGdDpDCNSK1cVnxOSLYUyfcyX7JjpC1ArIGogmJA_2EUrciW59VT5OQC7NQHAuPGC648hEsiCik7lQGv7UlTNUvhIuNur8Bx9fK3uuoXIpEsywIi8lr5E2JTC3hp_o1hqrT43-ad-wJrdoWqeScpSBNn3lLWGjhDoBkv8SWwz81jHkI1-hwMaZqNS8HFPwz1u2QauY3Fl8EeB9WVv8h0j34wQVDh8WV7RkWE15QwsVGtPbNUs0kL2rbVXqllxwD_ikbf2qpiynqvGT6lRweH-WT7ebnNUTNcXmN9gg-gRUvR7kK4V3sR5BVinF3tA9Gm14kVjGljmyd8HNFfoSiPBQCRznyIBWS3Qytrt2Vqkq28-KhL1_7WS8dGMTbt_46c2G8PCHXA45S5WEss3pJWpUfptbWTwgnlc-eYXIa-igGXH2nao8fsqAQYHo3fWalilesepzsgPte4ZDv8bdi8pthYFmq14Rh7IxuVuupdxz-f8-0yIVbJTM1QWP17Y9UiulRjFTrhJelhm1VlJLKUc23H7r6ie9U3RkZXSqxVKdBJdUZkkNpgpOdRqZSMuoVhy17SZMOo_WsgftXuHH3JkdUbsH98X7v1FOWX1dLWYopHPBIPGh2P6DFKe5PRbeuplrm1EgJNQnsJNXyGTARyudWy4wKtcuQtUN6iEtfnV8SSH2TvUw6wRduNUU0IU2oUSCxxViIaDidZLm363IKZmJ_t_4_LoiGcDs5V7PxEhJ_5cg4tdTffeW1PJoubMk8DzYh7qwKsKBLhN50onuN6ZYYODPbitZv9omMNCl-gmz7lIZzMSx7IzUFj01hWeI_W0NyxxJfv8t3Dr9owakTkE9l16HTRoIS6u4H4nMZ4ThTRjDYiIsdgntF1gSjQFUFabLqU8NkVNvIBo1gfMOV3TBz-qWFB_AQUvAl-GQg2Df-zTQnqO77OhFrWB_dhhl754xu7pjvO7VgSM_PW0Z55blkGg1SIiTUg521Jgyn2Xn-I7QoWKAN8grO34Qnsb6SNjF6kmplSQ62NUFwS_ZmB0oUwzQGbGC1lDPgXrd3-JQvWsb-MJik47H7F0tfMDIYrgGX4TMmx4UmF_zeFHDPnT8rWidkC1B8oeOfxC3NipJKDhdhkVr7D9d8RL0V3HtC_1_1dm4CXsWLPgInizYDIMs257Paf8rnfWxLvYm47nedqf4kNsa2P6wW7atPOLoQsZI2Kt1n171-4gZhFY9XqtXAnuiFBuUWu7emR2BOwClmKCp0-ZxOwszZ0BgvFcVlgC90AeFQJcEpjNGXWFqmD043QsZNH0MsKUYBBrMAychwf_tWljw8b1LxncX5dVybgO-ZuyRH0s32CsGY1hkWdZPcPeDB79e-FgFCb7EreedgUZFRbyMBH57JPkfN2_hYm9B7NBOvHTH_wEVhy8Ve_TY7TxhBnNA55peWcR4RafkhKZl4s9yFI5jD75zs4o_0vfzym7fR4L8nmkgNH2Jn33v3vdAlqKcWjB-O1KhZSmM8SMAwjy8bCAhsgRKW9vO438EwmMplpn5GNoVbDMqvZWQD9dL_bgZ0ydcelXHP1UPHEk_zMj-751PFJXabOOzPaA3Dn2dBxqeqNmTOkKMAlBoDVMFwF2DMZxNrghb2Kccj6RDwtgwnwRh15aB_g0lH-DPb5ZIY9mvFBKY_EWLLQ5Vn3bKyR7c6nJ0ka2iiIKobNAMn0YZIjYqOg2q95CY67zMRPTOezWwVrk8m7yC1sO6T6xRIMETVwEAK9nq3V2al-Ni0t5GJP3f-IgWW16ejG-4rsb-7EbcriDzv7TO_foskrsELD6miGHMkpXqgwUeJDThiYmlBxUD8zvaW6po9IBU2zsYkImMjKtszO3GuczAM6in90gzIk2IPiKPO_MUa8szhykqs84vxVcfQAwjM-6rwX4kAyDEtY3zgn0On66YE4XhdiPadJRiuRb2SwCZeMIpZldgaQn9IVTfPixJIV5Jl8OmH1ydHkrRHIc1JvqDLNq3-_4vgicf-Ex7vf2VtD4UCdAp80GoeLhW-GlUWe3imGCx5K2Iz6XoGBqZx4oiZwMVuK5JSXDTHYCZJGbWciIzUTUw7eeitGz6YnaO9mH6Dyr3su2ZcR0GtUdyt_BO48q1B-5lfSLnM4IFbSCTFNeTooSIVRDcEQm39ZaqD7HnzgASe3mqHkNcVfmzJGOj6diKE7E4lbsGRdG1EniA67-oLsa0KwBqEum2b6rC-O2a7gkzY4O3zW7UKNO_PHTO_JgczXc_y2QqYebxxF3ydLumz2pKJcsFip8Z5wLkAgCcZs57gNrTH_648STdWwlPtXHUlB-KYldkuIPiYIAwtzv43Yb5o9GcUFixOJVTSKVzEnhZUp3yoFQ70ORLqCcn_6YAD1H1bY88ZOEKQVGfkye3NdyjnbeSQuq7ZWoveBsdeQKzMD_45n7DFrOhrJRVD34o7Fddj7CVfRuA0lLiJNh447qawLIwhK55mUj7U6yPNKfbTj3i2tJw9pLybyhKdrmMZaEl-QEvIJffh1WXToK1XWAUSJ128SWbPI6MqDIufKioMmsOjuGTUtJkPn_dBJKa14KUV7P-oAXuTSiu4-SWDpOD65lnOdGCDruU_xzQOYLNYK2dWSEgrHur0y-6c6OR6qEq-sFjvjdT10gT7Z6XE2u0Jw-l5BIvTJ1COrj9AMrMp9SGo3jZUKm80lEC2Kw0qto=.eyJlbmRwb2ludF9zbHVnIjoib3BlbmFpL2dwdC02LjMtYXN0cmEtMjAyNjEyMTF8b3BlbmFpIn0",
+            "format": "openai-responses-v1",
+            "id": "rs_09cc515cb99dcfdf016b2dfad5604087d19c4669e99762fab7",
+            "index": 0
+          }
+        ]
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 783,
+    "completion_tokens": 1164,
+    "total_tokens": 1947,
+    "cost": 0.05229576,
+    "is_byok": false,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "cache_write_tokens": 0,
+      "audio_tokens": 0,
+      "video_tokens": 0
+    },
+    "cost_details": {
+      "upstream_inference_cost": 0.052824,
+      "upstream_inference_prompt_cost": 0.006264,
+      "upstream_inference_completions_cost": 0.04656
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 46,
+      "image_tokens": 0,
+      "audio_tokens": 0
+    }
+  }
+}

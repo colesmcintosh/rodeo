@@ -1,0 +1,13 @@
+{
+  "model": "openai/gpt-6.3-astra",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Below is a program written in Rodeo, a programming language you have probably never seen before.\n\n```\nstruct Repo { name: str, stars: i64, archived: bool }\n\nfn top(repos: [Repo], min: i64) -> [Repo] {\n    var out: [Repo] = []\n    for r: Repo in repos where r.stars >= min && !r.archived {\n        out.push(r)\n    }\n    return out\n}\n\nfn main() -> !void {\n    let args: [str] = env.args()\n    let path: str = args[1]\n    let text: str = fs.read(path)?\n    let repos: [Repo] = json.parse<[Repo]>(text)?\n    let best: [Repo] = top(repos, 50)\n    var total: i64 = 0\n    for r: Repo in best {\n        total = total + r.stars\n        print(\"{r.name}: {r.stars}\")\n    }\n    print(\"total stars: {total}\")\n}\n```\n\n1. Explain what this program does, line by line where useful, including what you think each piece of syntax means (for example !void, ?, where, let vs var).\n2. Extend it with one new feature: also write the names of the selected repos to a file \"top.txt\", one name per line, and make the minimum star count configurable from a second command-line argument (default 50 if not given). Write the full extended program in Rodeo, staying consistent with the style of the snippet.\n"
+    }
+  ],
+  "max_tokens": 8000,
+  "usage": {
+    "include": true
+  }
+}
