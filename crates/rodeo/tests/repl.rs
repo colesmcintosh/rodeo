@@ -54,6 +54,90 @@ fn earlier_print_does_not_run_again() {
 }
 
 #[test]
+fn multiline_input_when_braces_are_open() {
+    let (code, stdout, stderr) =
+        saddle("fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\nadd(2, 3)\n:quit\n");
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("=> 5 : i64"), "stdout: {stdout}");
+}
+
+#[test]
+fn save_output_compiles_and_runs() {
+    let dir = std::env::temp_dir().join("rodeo-repl-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("session.rodeo");
+    let script = format!(
+        "fn add(a: i64, b: i64) -> i64 {{\n    return a + b\n}}\nlet n: i64 = add(20, 22)\nprint(str(n))\n:save {}\n:quit\n",
+        path.display()
+    );
+    let (code, stdout, stderr) = saddle(&script);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("fn add"), "{saved}");
+    assert!(saved.contains("fn main() -> !void"), "{saved}");
+    let run = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+}
+
+#[test]
+fn type_defs_reset_and_help() {
+    let (code, stdout, stderr) =
+        saddle("let n: i64 = 3\n:type n + 1\n:defs\n:reset\n:defs\n:help\n:quit\n");
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("i64"), "stdout: {stdout}");
+    assert!(stdout.contains("let n: i64"), "stdout: {stdout}");
+    assert!(stdout.contains(":save"), "stdout: {stdout}");
+}
+
+#[test]
+fn json_schema_one_object_per_line() {
+    let mut child = rodeo()
+        .args(["saddle", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"let n: i64 = 42\nn\n{\"input\":\"n + 1\"}\nlet n: i64 = true\n:quit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.len(), 4, "stdout: {stdout}");
+    for line in &lines {
+        assert!(line.starts_with('{') && line.ends_with('}'), "{line}");
+        assert!(line.contains("\"ok\":"), "{line}");
+        assert!(line.contains("\"value\":"), "{line}");
+        assert!(line.contains("\"type\":"), "{line}");
+        assert!(line.contains("\"stdout\":"), "{line}");
+        assert!(line.contains("\"diagnostics\":"), "{line}");
+    }
+    assert!(lines[1].contains("\"ok\":true"), "{}", lines[1]);
+    assert!(lines[1].contains("\"value\":\"42\""), "{}", lines[1]);
+    assert!(lines[1].contains("\"type\":\"i64\""), "{}", lines[1]);
+    assert!(lines[2].contains("\"value\":\"43\""), "{}", lines[2]);
+    assert!(lines[3].contains("\"ok\":false"), "{}", lines[3]);
+    assert!(lines[3].contains("\"fix\":"), "{}", lines[3]);
+}
+
+#[test]
 fn repl_alias_works() {
     let mut child = rodeo()
         .arg("repl")

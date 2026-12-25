@@ -576,13 +576,348 @@ fn ty_ast(ty: &Ty) -> Type {
     }
 }
 
+const HELP: &str = "\
+REPL commands:
+  :help           show this help
+  :type <expr>    print the type of an expression
+  :defs           list session definitions and bindings
+  :reset          clear the session
+  :load <file>    load definitions and run `main` from a .rodeo file
+  :save <file>    write the session as a runnable .rodeo program
+  :quit           exit
+";
+
+/// Agent mode: one input per line, one JSON result per line.
+pub fn run_json() -> i32 {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    let mut session = Session::new();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let input = match parse_json_line(&line) {
+            Ok(s) => s,
+            Err(msg) => {
+                let _ = writeln!(
+                    stdout,
+                    "{{\"ok\":false,\"value\":null,\"type\":null,\"stdout\":\"\",\"diagnostics\":[{{\"code\":\"E0504\",\"severity\":\"error\",\"message\":{},\"fix\":\"send one Rodeo input per line, or a JSON object with an input field\"}}]}}",
+                    json_string(&msg)
+                );
+                let _ = stdout.flush();
+                continue;
+            }
+        };
+        if input.trim() == ":quit" {
+            break;
+        }
+        let result = eval_or_command(&mut session, &input);
+        let _ = writeln!(stdout, "{}", result_json(&result));
+        let _ = stdout.flush();
+        if result.quit {
+            break;
+        }
+    }
+    0
+}
+
+struct JsonEval {
+    ok: bool,
+    value: Option<String>,
+    ty: Option<String>,
+    stdout: String,
+    diagnostics: Vec<Diagnostic>,
+    quit: bool,
+}
+
+fn eval_or_command(session: &mut Session, input: &str) -> JsonEval {
+    let trimmed = input.trim();
+    if let Some(cmd) = trimmed.strip_prefix(':') {
+        return command_json(session, cmd);
+    }
+    let result = session.eval_input(input);
+    JsonEval {
+        ok: result.ok,
+        value: result.value,
+        ty: result.ty,
+        stdout: result.stdout,
+        diagnostics: result.diagnostics,
+        quit: false,
+    }
+}
+
+fn command_json(session: &mut Session, cmd: &str) -> JsonEval {
+    let mut parts = cmd.splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or("");
+    let arg = parts.next().unwrap_or("").trim();
+    match name {
+        "quit" | "exit" => JsonEval {
+            ok: true,
+            value: None,
+            ty: None,
+            stdout: String::new(),
+            diagnostics: Vec::new(),
+            quit: true,
+        },
+        "help" => JsonEval {
+            ok: true,
+            value: Some(HELP.trim().to_string()),
+            ty: Some("str".into()),
+            stdout: String::new(),
+            diagnostics: Vec::new(),
+            quit: false,
+        },
+        "reset" => {
+            session.reset();
+            JsonEval {
+                ok: true,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                diagnostics: Vec::new(),
+                quit: false,
+            }
+        }
+        "defs" => {
+            let mut lines = Vec::new();
+            for src in session.item_sources() {
+                lines.push(src.lines().next().unwrap_or(src).to_string());
+            }
+            for (n, ty, mutable) in session.binding_names() {
+                let kw = if mutable { "var" } else { "let" };
+                lines.push(format!("{kw} {n}: {ty}"));
+            }
+            JsonEval {
+                ok: true,
+                value: Some(lines.join("\n")),
+                ty: Some("str".into()),
+                stdout: String::new(),
+                diagnostics: Vec::new(),
+                quit: false,
+            }
+        }
+        "type" => {
+            let typed = session.check_input(arg);
+            JsonEval {
+                ok: typed.diagnostics.is_empty() && typed.expr_ty.is_some(),
+                value: typed.expr_ty.as_ref().map(type_label),
+                ty: typed.expr_ty.as_ref().map(|_| "str".into()),
+                stdout: String::new(),
+                diagnostics: typed.diagnostics,
+                quit: false,
+            }
+        }
+        "save" => match std::fs::write(arg, session.save_source()) {
+            Ok(()) => JsonEval {
+                ok: true,
+                value: Some(arg.to_string()),
+                ty: Some("str".into()),
+                stdout: String::new(),
+                diagnostics: Vec::new(),
+                quit: false,
+            },
+            Err(err) => JsonEval {
+                ok: false,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                diagnostics: vec![Diagnostic::error(
+                    "E0505",
+                    REPL_FILE,
+                    Span::dummy(),
+                    format!("cannot write `{arg}`: {err}"),
+                    "pass a writable path",
+                )],
+                quit: false,
+            },
+        },
+        "load" => match session.load_file(arg) {
+            Ok(result) => JsonEval {
+                ok: result.ok,
+                value: result.value,
+                ty: result.ty,
+                stdout: result.stdout,
+                diagnostics: result.diagnostics,
+                quit: false,
+            },
+            Err(diagnostics) => JsonEval {
+                ok: false,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                diagnostics,
+                quit: false,
+            },
+        },
+        other => JsonEval {
+            ok: false,
+            value: None,
+            ty: None,
+            stdout: String::new(),
+            diagnostics: vec![Diagnostic::error(
+                "E0506",
+                REPL_FILE,
+                Span::dummy(),
+                format!("unknown command `:{other}`"),
+                "type `:help`",
+            )],
+            quit: false,
+        },
+    }
+}
+
+fn result_json(result: &JsonEval) -> String {
+    let mut out = String::from("{\"ok\":");
+    out.push_str(if result.ok { "true" } else { "false" });
+    out.push_str(",\"value\":");
+    match &result.value {
+        Some(v) => out.push_str(&json_string(v)),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"type\":");
+    match &result.ty {
+        Some(v) => out.push_str(&json_string(v)),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"stdout\":");
+    out.push_str(&json_string(&result.stdout));
+    out.push_str(",\"diagnostics\":[");
+    for (i, d) in crate::diag::dedupe(&result.diagnostics).iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"code\":");
+        out.push_str(&json_string(d.code));
+        out.push_str(",\"severity\":");
+        out.push_str(&json_string(d.severity.as_str()));
+        out.push_str(",\"message\":");
+        out.push_str(&json_string(&d.message));
+        out.push_str(",\"fix\":");
+        out.push_str(&json_string(&d.fix));
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+fn parse_json_line(line: &str) -> Result<String, String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return Ok(line.to_string());
+    }
+    extract_json_input(trimmed).ok_or_else(|| "JSON input needs an `input` string field".into())
+}
+
+fn extract_json_input(s: &str) -> Option<String> {
+    let key = "\"input\"";
+    let idx = s.find(key)?;
+    let rest = s[idx + key.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    parse_json_string(rest)
+}
+
+fn parse_json_string(s: &str) -> Option<String> {
+    let mut chars = s.chars();
+    if chars.next()? != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn json_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Run the REPL on stdin/stdout. Used by `rodeo saddle`.
 pub fn run_stdio() -> i32 {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && run_tty().is_ok() {
+        return 0;
+    }
+    run_lines(false)
+}
+
+fn run_tty() -> Result<(), ()> {
+    use std::io::Write;
+    let mut editor = rustyline::DefaultEditor::new().map_err(|_| ())?;
+    let mut stdout = std::io::stdout();
+    let mut session = Session::new();
+    let mut pending = String::new();
+    loop {
+        let prompt = if pending.is_empty() {
+            "saddle> "
+        } else {
+            "...... "
+        };
+        match editor.readline(prompt) {
+            Ok(line) => {
+                let _ = editor.add_history_entry(line.as_str());
+                if !pending.is_empty() {
+                    pending.push('\n');
+                }
+                pending.push_str(&line);
+                if parser::repl_needs_more(&pending) {
+                    continue;
+                }
+                let input = std::mem::take(&mut pending);
+                if !handle_input(&mut session, &input, &mut stdout) {
+                    break;
+                }
+                let _ = stdout.flush();
+            }
+            Err(rustyline::error::ReadlineError::Interrupted) => {
+                pending.clear();
+            }
+            Err(rustyline::error::ReadlineError::Eof) => break,
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(())
+}
+
+fn run_lines(prompts: bool) -> i32 {
     use std::io::{BufRead, Write};
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     let mut session = Session::new();
     let mut pending = String::new();
+    if prompts {
+        let _ = write!(stdout, "saddle> ");
+        let _ = stdout.flush();
+    }
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
             break;
@@ -592,27 +927,202 @@ pub fn run_stdio() -> i32 {
         }
         pending.push_str(&line);
         if parser::repl_needs_more(&pending) {
+            if prompts {
+                let _ = write!(stdout, "...... ");
+                let _ = stdout.flush();
+            }
             continue;
         }
         let input = std::mem::take(&mut pending);
-        if input.trim() == ":quit" {
+        if !handle_input(&mut session, &input, &mut stdout) {
             break;
         }
-        let result = session.eval_input(&input);
-        if !result.stdout.is_empty() {
-            let _ = write!(stdout, "{}", result.stdout);
-        }
-        if !result.diagnostics.is_empty() {
-            eprint!("{}", crate::diag::render_human(&result.diagnostics));
-        } else if !result.stderr.is_empty() {
-            eprint!("{}", result.stderr);
-        }
-        if let (Some(value), Some(ty)) = (result.value, result.ty) {
-            let _ = writeln!(stdout, "=> {value} : {ty}");
+        if prompts {
+            let _ = write!(stdout, "saddle> ");
         }
         let _ = stdout.flush();
     }
     0
+}
+
+fn handle_input(session: &mut Session, input: &str, stdout: &mut impl std::io::Write) -> bool {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Some(cmd) = trimmed.strip_prefix(':') {
+        return handle_command(session, cmd, stdout);
+    }
+    let result = session.eval_input(input);
+    write_eval(stdout, &result);
+    true
+}
+
+fn handle_command(session: &mut Session, cmd: &str, stdout: &mut impl std::io::Write) -> bool {
+    let mut parts = cmd.splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or("");
+    let arg = parts.next().unwrap_or("").trim();
+    match name {
+        "quit" | "exit" => false,
+        "help" => {
+            let _ = write!(stdout, "{HELP}");
+            true
+        }
+        "reset" => {
+            session.reset();
+            true
+        }
+        "defs" => {
+            for src in session.item_sources() {
+                let first = src.lines().next().unwrap_or(src);
+                let _ = writeln!(stdout, "{first}");
+            }
+            for (name, ty, mutable) in session.binding_names() {
+                let kw = if mutable { "var" } else { "let" };
+                let _ = writeln!(stdout, "{kw} {name}: {ty}");
+            }
+            true
+        }
+        "type" => {
+            if arg.is_empty() {
+                eprintln!("error: `:type` needs an expression\nfix: :type 1 + 2");
+                return true;
+            }
+            let typed = session.check_input(arg);
+            if !typed.diagnostics.is_empty() {
+                eprint!("{}", crate::diag::render_human(&typed.diagnostics));
+            } else if let Some(ty) = typed.expr_ty {
+                let _ = writeln!(stdout, "{}", type_label(&ty));
+            } else {
+                eprintln!("error: `:type` needs an expression\nfix: :type n + 1");
+            }
+            true
+        }
+        "save" => {
+            if arg.is_empty() {
+                eprintln!("error: `:save` needs a path\nfix: :save session.rodeo");
+                return true;
+            }
+            match std::fs::write(arg, session.save_source()) {
+                Ok(()) => true,
+                Err(err) => {
+                    eprintln!("error: cannot write `{arg}`: {err}\nfix: pass a writable path");
+                    true
+                }
+            }
+        }
+        "load" => {
+            if arg.is_empty() {
+                eprintln!("error: `:load` needs a path\nfix: :load script.rodeo");
+                return true;
+            }
+            match session.load_file(arg) {
+                Ok(result) => {
+                    write_eval(stdout, &result);
+                    true
+                }
+                Err(diagnostics) => {
+                    eprint!("{}", crate::diag::render_human(&diagnostics));
+                    true
+                }
+            }
+        }
+        other => {
+            eprintln!("error: unknown command `:{other}`\nfix: type `:help`");
+            true
+        }
+    }
+}
+
+fn write_eval(stdout: &mut impl std::io::Write, result: &EvalResult) {
+    if !result.stdout.is_empty() {
+        let _ = write!(stdout, "{}", result.stdout);
+    }
+    if !result.diagnostics.is_empty() {
+        eprint!("{}", crate::diag::render_human(&result.diagnostics));
+    } else if !result.stderr.is_empty() {
+        eprint!("{}", result.stderr);
+    }
+    if let (Some(value), Some(ty)) = (&result.value, &result.ty) {
+        let _ = writeln!(stdout, "=> {value} : {ty}");
+    }
+}
+
+impl Session {
+    pub fn save_source(&self) -> String {
+        let mut out = String::new();
+        for src in &self.item_sources {
+            out.push_str(src.trim());
+            out.push_str("\n\n");
+        }
+        out.push_str("fn main() -> !void {\n");
+        for src in &self.body_sources {
+            for line in src.lines() {
+                out.push_str("    ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    pub fn load_file(&mut self, path: &str) -> Result<EvalResult, Vec<Diagnostic>> {
+        let source = crate::driver::read_source(std::path::Path::new(path))?;
+        let (diagnostics, program) = crate::check::compile_check(path, &source);
+        if !diagnostics.is_empty() {
+            return Err(diagnostics);
+        }
+        let mut last = EvalResult {
+            ok: true,
+            value: None,
+            ty: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            diagnostics: Vec::new(),
+        };
+        for item in program.items {
+            match item {
+                Item::Fn(f) if f.name == "main" => {
+                    for stmt in f.body.stmts {
+                        let src = stmt_source(&stmt);
+                        last = self.eval_input(&src);
+                        if !last.ok {
+                            return Ok(last);
+                        }
+                    }
+                }
+                other => {
+                    let src = item_source(&other);
+                    last = self.eval_input(&src);
+                    if !last.ok {
+                        return Ok(last);
+                    }
+                }
+            }
+        }
+        Ok(last)
+    }
+}
+
+fn item_source(item: &Item) -> String {
+    crate::fmt::format_program(&Program {
+        items: vec![item.clone()],
+    })
+}
+
+fn stmt_source(stmt: &Stmt) -> String {
+    let program = Program {
+        items: vec![session_main(vec![stmt.clone()])],
+    };
+    let formatted = crate::fmt::format_program(&program);
+    formatted
+        .lines()
+        .skip(1)
+        .take_while(|l| *l != "}")
+        .map(|l| l.strip_prefix("    ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn session_main(stmts: Vec<Stmt>) -> Item {

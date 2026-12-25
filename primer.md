@@ -99,4 +99,4 @@ task.map(xs, f)                           // parallel map; f is a named function
 Methods: `xs.push(x)`, `xs.len()`, `xs.sort()`, `xs.sort_by(key)`, `xs.join(sep)`, `n.fmt(2)`, `s.lines()`, `s.split(sep)`, `m.keys()`, `m.get_or(k, default)`.
 Parse numbers with `i64.parse(s)` and `f64.parse(s)`. Print with `print(s)`.
 
-Tools: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo corral` (`pkg`).
+Tools: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo saddle` (`repl`), `rodeo corral` (`pkg`).
