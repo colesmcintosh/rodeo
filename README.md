@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: design phase" src="https://img.shields.io/badge/status-design%20phase-c2703e">
+  <img alt="Status: v0" src="https://img.shields.io/badge/status-v0-c2703e">
   <img alt="Target: native code" src="https://img.shields.io/badge/target-native%20code-3b5b7a">
   <img alt="Memory: regions, no GC" src="https://img.shields.io/badge/memory-regions%2C%20no%20GC-7d8b6a">
 </p>
@@ -25,13 +25,31 @@ Rodeo is a general-purpose language, and its flagship use case is the code agent
 
 - **Explicit by design.** Every binding, parameter, return type, and loop variable carries its type. Nothing important is left for the reader to infer, so an agent always knows exactly what a value is.
 - **One obvious way.** A small grammar with curly braces and no semicolons, so there are fewer ways to write the same thing and fewer ways to get it wrong.
-- **Errors an agent can act on.** Diagnostics are planned as structured data (JSON) that names the problem, its location, and the fix, so an agent can correct its code without guessing.
-- **Fast to start, fast to run.** Ahead-of-time compilation to native machine code, with near-instant startup for scripts that run constantly.
-- **Batteries included.** HTTP, JSON, files, processes, time, environment, and concurrency are planned for the standard library, so automation scripts need no package installs.
+- **Errors an agent can act on.** Diagnostics are structured JSON that names the problem, its location, and the fix, so an agent can correct its code without guessing.
+- **Fast to start, fast to run.** Ahead-of-time compilation to native machine code, with a content-hashed cache so unchanged scripts re-run immediately.
+- **Batteries included.** HTTP, JSON, files, processes, time, environment, and concurrency ship in the standard library, so automation scripts need no package installs.
+
+## Quickstart
+
+You need Rust (`cargo`) and a C compiler (`cc` / `clang`).
+
+```
+./install.sh
+rodeo ride examples/hello.rodeo
+```
+
+```
+$ rodeo ride examples/hello.rodeo
+hello
+$ rodeo rope --json examples/hello.rodeo
+$ rodeo wrangle examples/hello.rodeo
+```
+
+Agents should load [`llms.txt`](llms.txt). The full language is in [`SPEC.md`](SPEC.md). A short tour is in [`primer.md`](primer.md).
+
+Commands: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo corral` (`pkg`).
 
 ## A taste of Rodeo
-
-> The syntax below is a design draft. It will change as the language is specified and tested with models.
 
 ```rust
 struct Repo { name: str, stars: i64 }
@@ -68,17 +86,18 @@ fn main() -> !void {
 
 ## Status
 
-**Rodeo is in early design. There is nothing to run yet.** No compiler, interpreter, or toolchain exists, and the syntax shown here is provisional.
+**Rodeo v0 compiles `.rodeo` files to native binaries.** `ride`, `brand`, `wrangle`, and `rope` work today. `corral` is a stub: v0 programs use the standard library and need no packages.
 
 ## Roadmap
 
-- [ ] Language specification: grammar, types, semantics, and memory model
-- [ ] Lexer
-- [ ] Parser and AST
-- [ ] Type checker with structured (JSON) diagnostics
-- [ ] Native backend
-- [ ] Standard library: `http`, `json`, `fs`, `proc`, `time`, `env`, `task`
-- [ ] Tooling: CLI, REPL, and formatter
+- [x] Language specification: grammar, types, semantics, and memory model
+- [x] Lexer
+- [x] Parser and AST
+- [x] Type checker with structured (JSON) diagnostics
+- [x] Native backend
+- [x] Standard library: `http`, `json`, `fs`, `proc`, `time`, `env`, `task`
+- [x] Tooling: CLI and formatter
+- [ ] REPL
 - [ ] Benchmarks against existing languages on automation workloads
 
 ## License
