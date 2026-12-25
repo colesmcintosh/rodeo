@@ -304,7 +304,7 @@ fn cookbook_uptime_check() {
         format!("{base}/ok\n{base}/missing\n{base}/boom\n{base}/slow\n"),
     )
     .unwrap();
-    let (code, stdout, stderr) = ride("04-uptime-check", &[urls.to_str().unwrap()], &[]);
+    let (code, stdout, stderr) = ride("04-uptime-check", &[urls.to_str().unwrap(), "400ms"], &[]);
     let _ = stop.send(());
     assert_eq!(code, 1, "down URLs should fail: {stderr}");
     assert_eq!(
