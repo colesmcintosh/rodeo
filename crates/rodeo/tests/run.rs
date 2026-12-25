@@ -380,6 +380,24 @@ fn ride_json_nested_float_and_bool() {
 }
 
 #[test]
+fn ride_interpolation_quoted_arg() {
+    let path = write_src(
+        "interpquote.rodeo",
+        "fn main() -> !void {\n    let s: str = \"rodeo\"\n    print(\"{s.contains(\"ode\")}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",
