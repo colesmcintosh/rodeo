@@ -487,8 +487,22 @@ impl Parser {
             self.expect(TokenKind::Gt, "E0144", "expected `=>` after match pattern")?;
             let body = if self.check(&TokenKind::LBrace) {
                 ArmBody::Block(self.parse_block()?)
+            } else if self.check(&TokenKind::Return) {
+                ArmBody::Stmt(Box::new(self.parse_return()?))
             } else {
-                ArmBody::Expr(self.parse_expr()?)
+                match self.parse_assign_or_expr()? {
+                    Stmt::Assign {
+                        target,
+                        value,
+                        span,
+                    } => ArmBody::Stmt(Box::new(Stmt::Assign {
+                        target,
+                        value,
+                        span,
+                    })),
+                    Stmt::Expr { expr, .. } => ArmBody::Expr(expr),
+                    other => ArmBody::Stmt(Box::new(other)),
+                }
             };
             let span = pattern_span(&pattern).merge(arm_body_span(&body));
             arms.push(MatchArm {
@@ -1211,6 +1225,7 @@ fn arm_body_span(body: &ArmBody) -> Span {
     match body {
         ArmBody::Expr(e) => e.span,
         ArmBody::Block(b) => b.span,
+        ArmBody::Stmt(s) => stmt_span(s),
     }
 }
 

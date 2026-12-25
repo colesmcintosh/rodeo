@@ -278,6 +278,7 @@ impl Gen {
                     let _ = writeln!(self.out, "        (void){};", val);
                 }
                 ArmBody::Block(b) => self.emit_block(b),
+                ArmBody::Stmt(s) => self.emit_stmt(s),
             }
             self.out.push_str("    }\n");
         }

@@ -301,6 +301,24 @@ fn ride_json_map_type_arg() {
 }
 
 #[test]
+fn ride_match_assign_and_return_arms() {
+    let path = write_src(
+        "matcharms.rodeo",
+        "enum Status { Ready, Failed(msg: str) }\nfn describe(s: Status) -> str {\n    match s {\n        Ready => return \"ready\",\n        Failed(msg: str) => return msg,\n    }\n}\nfn main() -> !void {\n    var out: str = \"\"\n    match Ready {\n        Ready => out = \"ready\",\n        Failed(msg: str) => out = msg,\n    }\n    print(out)\n    print(describe(Ready))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ready\nready\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

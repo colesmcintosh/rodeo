@@ -492,6 +492,7 @@ impl Checker {
                     }
                 }
                 ArmBody::Block(b) => self.check_block(b, false),
+                ArmBody::Stmt(s) => self.check_stmt(s),
             }
             self.scopes.pop();
         }
@@ -1465,6 +1466,7 @@ fn stmt_returns(stmt: &Stmt) -> bool {
         } => block_returns(then_block) && stmt_returns(s),
         Stmt::Match { arms, .. } => arms.iter().all(|a| match &a.body {
             ArmBody::Block(b) => block_returns(b),
+            ArmBody::Stmt(s) => stmt_returns(s),
             ArmBody::Expr(_) => false,
         }),
         _ => false,
