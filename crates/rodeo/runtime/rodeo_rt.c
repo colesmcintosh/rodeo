@@ -89,6 +89,15 @@ void rd_init(int argc, char **argv) {
             setrlimit(RLIMIT_STACK, &lim);
         }
     }
+#ifdef __APPLE__
+    {
+        pthread_t self = pthread_self();
+        void *hi = pthread_get_stackaddr_np(self);
+        size_t size = pthread_get_stacksize_np(self);
+        stack_hi = (uintptr_t)hi;
+        stack_lo = stack_hi - size;
+    }
+#else
     pthread_attr_t attr;
     if (pthread_getattr_np(pthread_self(), &attr) == 0) {
         void *addr = NULL;
@@ -99,6 +108,7 @@ void rd_init(int argc, char **argv) {
         }
         pthread_attr_destroy(&attr);
     }
+#endif
     stack_t ss;
     ss.ss_sp = crash_stack;
     ss.ss_size = sizeof crash_stack;
