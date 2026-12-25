@@ -10,6 +10,7 @@
 typedef struct {
     const char *ptr;
     int64_t len;
+    int64_t cap;
 } RdStr;
 
 typedef struct RdList RdList;
@@ -28,7 +29,8 @@ typedef enum {
     RD_STRUCT,
     RD_ENUM,
     RD_OK,
-    RD_ERR
+    RD_ERR,
+    RD_NULL
 } RdTag;
 
 typedef struct RdVal {
@@ -61,6 +63,8 @@ struct RdMap {
     RdMapEntry *data;
     int64_t len;
     int64_t cap;
+    int64_t *buckets;
+    int64_t nbuckets;
 };
 
 struct RdStruct {
@@ -91,6 +95,7 @@ int rd_truthy_err(RdVal v);
 RdVal rd_print(RdVal v);
 RdVal rd_str_of(RdVal v);
 RdVal rd_concat(RdVal a, RdVal b);
+RdVal rd_str_append(RdVal a, RdVal b);
 RdVal rd_add(RdVal a, RdVal b);
 RdVal rd_sub(RdVal a, RdVal b);
 RdVal rd_mul(RdVal a, RdVal b);
@@ -170,7 +175,12 @@ RdVal rd_http_get(RdVal url);
 RdVal rd_http_get_timeout(RdVal url, RdVal timeout);
 RdVal rd_http_post(RdVal url, RdVal body);
 RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
-RdVal rd_json_parse_unsupported(void);
-RdVal rd_json_stringify_unsupported(RdVal v);
+RdVal rd_json_parse(RdVal s, const char *desc);
+RdVal rd_json_stringify(RdVal v);
+
+typedef RdVal (*RdFn1)(RdVal);
+RdVal rd_task_spawn(RdFn1 fn, RdVal arg);
+RdVal rd_task_join(RdVal handle);
+RdVal rd_task_map(RdVal list, RdFn1 fn);
 
 #endif
