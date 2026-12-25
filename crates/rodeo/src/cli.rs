@@ -183,8 +183,11 @@ fn dispatch(invocation: Invocation) -> ExitCode {
 fn cmd_saddle(args: &[String]) -> ExitCode {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("rodeo saddle (repl) — start an interactive session");
-        println!("usage: rodeo saddle");
+        println!("usage: rodeo saddle [--json]");
         return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--json") {
+        return ExitCode::from(crate::repl::run_json() as u8);
     }
     ExitCode::from(crate::repl::run_stdio() as u8)
 }

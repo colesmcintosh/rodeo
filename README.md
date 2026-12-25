@@ -31,7 +31,7 @@ Rodeo is a general-purpose language, and its flagship use case is the code agent
 
 ## Quickstart
 
-You need Rust (`cargo`), a C compiler (`cc` / `clang`), and `curl` for HTTP.
+You need Rust 1.85 or later (`cargo`), a C compiler (`cc` / `clang`), and `curl` for HTTP.
 
 ```
 ./install.sh
@@ -46,9 +46,20 @@ $ rodeo rope --json examples/hello.rodeo
 $ rodeo wrangle examples/hello.rodeo
 ```
 
+### Try it interactively
+
+```
+$ rodeo saddle
+saddle> let n: i64 = 42
+saddle> n
+=> 42 : i64
+```
+
+`rodeo repl` is the same command. Agents can drive a session with `rodeo saddle --json`.
+
 Agents should load [`llms.txt`](llms.txt). The full language is in [`SPEC.md`](SPEC.md). A short tour is in [`primer.md`](primer.md).
 
-Commands: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo corral` (`pkg`).
+Commands: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo saddle` (`repl`), `rodeo corral` (`pkg`).
 
 ## A taste of Rodeo
 
@@ -87,7 +98,7 @@ fn main() -> !void {
 
 ## Status
 
-**Rodeo v0 compiles `.rodeo` files to native binaries.** `ride`, `brand`, `wrangle`, and `rope` work today. `corral` is a stub: v0 programs use the standard library and need no packages.
+**Rodeo v0 compiles `.rodeo` files to native binaries.** `ride`, `brand`, `wrangle`, `rope`, and `saddle` work today. `corral` is a stub: v0 programs use the standard library and need no packages.
 
 ## Roadmap
 
@@ -98,7 +109,7 @@ fn main() -> !void {
 - [x] Native backend
 - [x] Standard library: `http`, `json`, `fs`, `proc`, `time`, `env`, `task`
 - [x] Tooling: CLI and formatter
-- [ ] REPL
+- [x] REPL
 - [ ] Benchmarks against existing languages on automation workloads
 
 ## License
