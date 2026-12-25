@@ -44,7 +44,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
             if sig.native_abi {
                 let _ = writeln!(
                     g.out,
-                    "{} rd_impl_{}({});",
+                    "static {} rd_impl_{}({});",
                     native_ret_c(&sig),
                     sanitize(&f.name),
                     native_params_decl(f)
@@ -304,7 +304,7 @@ impl Gen {
         }
         let _ = writeln!(
             self.out,
-            "{} rd_impl_{}({}) {{",
+            "static {} rd_impl_{}({}) {{",
             native_ret_c(sig),
             sanitize(&f.name),
             native_params_decl(f)
@@ -596,13 +596,30 @@ impl Gen {
     ) {
         match iter {
             ForIter::Range { start, end, .. } => {
-                let a = self.emit_expr(start);
-                let b = self.emit_expr(end);
+                let a = if self.unbox {
+                    self.emit_native(start)
+                        .filter(|(native, _)| *native == Native::I64)
+                        .map(|(_, expr)| expr)
+                        .unwrap_or_else(|| format!("({}).as.i", self.emit_expr(start)))
+                } else {
+                    format!("({}).as.i", self.emit_expr(start))
+                };
+                let b = if self.unbox {
+                    self.emit_native(end)
+                        .filter(|(native, _)| *native == Native::I64)
+                        .map(|(_, expr)| expr)
+                        .unwrap_or_else(|| format!("({}).as.i", self.emit_expr(end)))
+                } else {
+                    format!("({}).as.i", self.emit_expr(end))
+                };
+                let start_tmp = self.fresh("start");
+                let end_tmp = self.fresh("end");
                 let i = self.fresh("i");
+                let _ = writeln!(self.out, "    int64_t {start_tmp} = {a};");
+                let _ = writeln!(self.out, "    int64_t {end_tmp} = {b};");
                 let _ = writeln!(
                     self.out,
-                    "    for (int64_t {i} = {}.as.i; {i} < {}.as.i; {i}++) {{",
-                    a, b
+                    "    for (int64_t {i} = {start_tmp}; {i} < {end_tmp}; {i}++) {{"
                 );
                 if self.unbox {
                     let _ = writeln!(self.out, "        int64_t {} = {i};", native_name(name));
