@@ -28,6 +28,16 @@ if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 85 ]; }; then
     exit 1
 fi
 
+probe=$(mktemp)
+printf '#include <curl/curl.h>\nint main(void){return 0;}\n' > "$probe"
+if ! cc -fsyntax-only "$probe" >/dev/null 2>&1; then
+    rm -f "$probe"
+    echo "error: libcurl headers were not found" >&2
+    echo "fix: install libcurl development files (libcurl4-openssl-dev on Debian/Ubuntu)" >&2
+    exit 1
+fi
+rm -f "$probe"
+
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cargo install --path "$ROOT/crates/rodeo" --locked --force
 

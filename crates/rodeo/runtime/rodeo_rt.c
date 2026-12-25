@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#include <curl/curl.h>
 
 typedef struct ArenaBlock {
     struct ArenaBlock *next;
@@ -1061,41 +1062,80 @@ RdVal rd_time_now_ms(void) {
 RdVal rd_time_duration_ms(RdVal d) {
     return rd_i64(rd_as_i64(d));
 }
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} HttpBuf;
+
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+static __thread CURL *tls_curl = NULL;
+
+static void curl_boot(void) {
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+static size_t http_write(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    HttpBuf *buf = (HttpBuf *)userdata;
+    size_t n = size * nmemb;
+    if (buf->len + n + 1 > buf->cap) {
+        size_t cap = buf->cap ? buf->cap : 256;
+        while (cap < buf->len + n + 1) cap *= 2;
+        char *next = (char *)realloc(buf->data, cap);
+        if (!next) return 0;
+        buf->data = next;
+        buf->cap = cap;
+    }
+    memcpy(buf->data + buf->len, ptr, n);
+    buf->len += n;
+    buf->data[buf->len] = 0;
+    return n;
+}
+
+static CURL *http_handle(void) {
+    pthread_once(&curl_once, curl_boot);
+    if (!tls_curl) {
+        tls_curl = curl_easy_init();
+    } else {
+        curl_easy_reset(tls_curl);
+    }
+    return tls_curl;
+}
+
 static RdVal http_request(RdVal url, int is_post, RdVal body, int64_t timeout_ms) {
     RdStr u = rd_as_str(url);
-    RdVal args = rd_list_new();
-    rd_list_push(args, rd_str_lit("curl", 4));
-    rd_list_push(args, rd_str_lit("-sS", 3));
-    rd_list_push(args, rd_str_lit("-L", 2));
-    rd_list_push(args, rd_str_lit("--max-time", 10));
-    char tbuf[32];
-    double secs = timeout_ms / 1000.0;
-    if (secs < 0.001) secs = 0.001;
-    snprintf(tbuf, sizeof tbuf, "%.3f", secs);
-    rd_list_push(args, rd_str_lit(tbuf, (int64_t)strlen(tbuf)));
-    rd_list_push(args, rd_str_lit("-w", 2));
-    rd_list_push(args, rd_str_lit("\n%{http_code}", 13));
+    CURL *curl = http_handle();
+    if (!curl) return rd_err(rd_error(rd_str_lit("http client failed to start", 27)));
+    HttpBuf buf = {0};
+    struct curl_slist *headers = NULL;
+    curl_easy_setopt(curl, CURLOPT_URL, u.ptr);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (timeout_ms < 1) timeout_ms = 1;
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)timeout_ms);
     if (is_post) {
-        rd_list_push(args, rd_str_lit("-X", 2));
-        rd_list_push(args, rd_str_lit("POST", 4));
-        rd_list_push(args, rd_str_lit("-H", 2));
-        rd_list_push(args, rd_str_lit("Content-Type: text/plain", 24));
-        rd_list_push(args, rd_str_lit("--data-binary", 13));
-        rd_list_push(args, body);
+        RdStr b = rd_as_str(body);
+        headers = curl_slist_append(headers, "Content-Type: text/plain");
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, b.ptr);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)b.len);
     }
-    rd_list_push(args, url);
-    (void)u;
-    RdVal ran = rd_proc_run(args);
-    if (ran.tag == RD_ERR) return ran;
-    RdVal out = rd_struct_get(ran.tag == RD_OK ? ran.as.st->fields[0] : ran, "stdout");
-    RdStr s = rd_as_str(out);
-    int64_t split = s.len;
-    while (split > 0 && s.ptr[split - 1] != '\n') split--;
-    if (split == 0) return rd_err(rd_error(rd_str_lit("http response missing status", 28)));
-    RdVal body_s = rd_str_lit(s.ptr, split - 1);
-    int64_t status = strtoll(s.ptr + split, NULL, 10);
+    CURLcode rc = curl_easy_perform(curl);
+    if (headers) curl_slist_free_all(headers);
+    if (rc != CURLE_OK) {
+        free(buf.data);
+        const char *msg = curl_easy_strerror(rc);
+        return rd_err(rd_error(rd_str_lit(msg, (int64_t)strlen(msg))));
+    }
+    long status = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    RdVal body_s = rd_str_lit(buf.data ? buf.data : "", (int64_t)buf.len);
+    free(buf.data);
     RdVal resp = rd_struct_new("http.Response", 3);
-    rd_struct_set(resp, 0, "status", rd_i64(status));
+    rd_struct_set(resp, 0, "status", rd_i64((int64_t)status));
     rd_struct_set(resp, 1, "body", body_s);
     rd_struct_set(resp, 2, "ok", rd_bool(status >= 200 && status <= 299));
     return rd_ok(resp);

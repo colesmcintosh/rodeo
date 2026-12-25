@@ -112,6 +112,7 @@ fn compile_cached(
             "-I",
             tmp.to_str().unwrap(),
             "-pthread",
+            "-lcurl",
         ])
         .status()
         .map_err(|err| {
@@ -131,7 +132,7 @@ fn compile_cached(
             file.to_string(),
             crate::span::Span::dummy(),
             "C compiler failed",
-            "re-run with the generated C if you are debugging the compiler",
+            "install libcurl development headers and libraries, then rebuild",
         )]);
     }
 
@@ -307,6 +308,23 @@ pub fn print_diags(file: &str, diags: &[Diagnostic], json: bool) {
     }
 }
 
+fn libcurl_headers_available(cc: &str) -> bool {
+    let probe = std::env::temp_dir().join(format!("rodeo-curl-probe-{}.c", unique_suffix()));
+    if fs::write(
+        &probe,
+        "#include <curl/curl.h>\nint main(void){return 0;}\n",
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let status = Command::new(cc)
+        .args(["-fsyntax-only", probe.to_str().unwrap_or("probe.c")])
+        .status();
+    let _ = fs::remove_file(&probe);
+    matches!(status, Ok(s) if s.success())
+}
+
 fn runtime_object_key(cc: &str) -> String {
     let mut hasher = DefaultHasher::new();
     include_str!("../runtime/rodeo_rt.c").hash(&mut hasher);
@@ -315,6 +333,7 @@ fn runtime_object_key(cc: &str) -> String {
     "-O2".hash(&mut hasher);
     "-std=c11".hash(&mut hasher);
     "-pthread".hash(&mut hasher);
+    "-lcurl".hash(&mut hasher);
     if let Ok(output) = Command::new(cc).arg("--version").output() {
         output.stdout.hash(&mut hasher);
         output.stderr.hash(&mut hasher);
@@ -338,6 +357,15 @@ fn ensure_runtime_object(
     let _lock = CacheLock::acquire(&lock_path).map_err(|err| io_diag(path, err))?;
     if obj.is_file() {
         return Ok(obj);
+    }
+    if !libcurl_headers_available(cc) {
+        return Err(vec![crate::diag::Diagnostic::error(
+            "E0404",
+            file.to_string(),
+            crate::span::Span::dummy(),
+            "libcurl headers were not found",
+            "install libcurl development files (`libcurl4-openssl-dev` on Debian/Ubuntu, or the Xcode/macOS SDK curl headers)",
+        )]);
     }
 
     let tmp = cache.join(format!("rt-{key}.tmp.{}", unique_suffix()));
@@ -385,7 +413,7 @@ fn ensure_runtime_object(
             file.to_string(),
             crate::span::Span::dummy(),
             "C compiler failed",
-            "re-run with the generated C if you are debugging the compiler",
+            "install libcurl development headers and libraries, then rebuild",
         )]);
     }
 

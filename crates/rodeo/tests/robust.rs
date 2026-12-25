@@ -93,6 +93,7 @@ fn null_deref_reports_segmentation_fault() {
             "-I",
             runtime.to_str().unwrap(),
             "-pthread",
+            "-lcurl",
         ])
         .status()
         .unwrap();
