@@ -109,6 +109,8 @@ pub fn method_sig(recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
             "get" => Some((vec![Ty::I64], Ty::Result(elem.clone()))),
             "slice" => Some((vec![Ty::I64, Ty::I64], recv.clone())),
             "contains" if elem.is_comparable() => Some((vec![(**elem).clone()], Ty::Bool)),
+            "sort" if elem.is_comparable() => Some((vec![], Ty::Void)),
+            "join" if **elem == Ty::Str => Some((vec![Ty::Str], Ty::Str)),
             _ => None,
         },
         Ty::Map(k, v) => match name {
@@ -129,6 +131,10 @@ pub fn method_sig(recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
             "slice" => Some((vec![Ty::I64, Ty::I64], Ty::Str)),
             "to_i64" => Some((vec![], Ty::Result(Box::new(Ty::I64)))),
             "to_f64" => Some((vec![], Ty::Result(Box::new(Ty::F64)))),
+            _ => None,
+        },
+        Ty::F64 | Ty::I64 => match name {
+            "fmt" => Some((vec![Ty::I64], Ty::Str)),
             _ => None,
         },
         _ => None,

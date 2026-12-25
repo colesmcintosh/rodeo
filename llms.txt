@@ -96,11 +96,11 @@ match s {
 ## Strings
 
 Interpolation: `"{repo.name}"`. Literal braces: `"\{"`. Also `s.lines()`, `s.split(sep)`, `s.trim()`, `s.len()`, `s.contains(part)`, `s.replace(old, new)`, `s.slice(start, end)`, `s.lower()`, `s.upper()`.
-Numbers: `i64.parse(s) -> !i64`, `f64.parse(s) -> !f64`, `str(n)`.
+Numbers: `i64.parse(s) -> !i64`, `f64.parse(s) -> !f64`, `str(n)`, `n.fmt(2)`.
 
 ## Collections
 
-`xs.push(x)` `xs.len()` `xs[i]` `xs.get(i)` `xs.slice(a, b)` `xs.contains(x)`
+`xs.push(x)` `xs.len()` `xs[i]` `xs.get(i)` `xs.slice(a, b)` `xs.contains(x)` `xs.sort()` `xs.sort_by(key)` `xs.join(sep)`
 `m.keys()` `m.get_or(k, default)` `m.has(k)` `m.set(k, v)` `m[k]` `m.len()`
 
 ## Standard library
@@ -143,6 +143,11 @@ task.join(h: task.Handle<U>) -> U
 task.map(xs, f)   // parallel, preserves order; f is a named function
 // let h: task.Handle<i64> = task.spawn(double, 21)
 // let n: i64 = task.join(h)
+
+xs.sort()                 // in place; i64, f64, bool, str, Duration
+xs.sort_by(key)           // key is a named function
+xs.join(sep)              // [str] -> str
+n.fmt(2)                  // "3.14"
 ```
 
 ## Do not write

@@ -421,6 +421,72 @@ RdVal rd_list_push(RdVal list, RdVal item) {
     return rd_void();
 }
 
+static int rd_val_cmp(RdVal a, RdVal b) {
+    if (a.tag == RD_I64 && b.tag == RD_I64) return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
+    if (a.tag == RD_F64 && b.tag == RD_F64) return a.as.f < b.as.f ? -1 : a.as.f > b.as.f;
+    if (a.tag == RD_BOOL && b.tag == RD_BOOL) return a.as.b < b.as.b ? -1 : a.as.b > b.as.b;
+    if (a.tag == RD_DUR && b.tag == RD_DUR) return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
+    if (a.tag == RD_STR && b.tag == RD_STR) {
+        RdStr x = a.as.s, y = b.as.s;
+        int64_t n = x.len < y.len ? x.len : y.len;
+        int c = n ? memcmp(x.ptr, y.ptr, (size_t)n) : 0;
+        if (c) return c;
+        return x.len < y.len ? -1 : x.len > y.len;
+    }
+    rd_abort("sort needs orderable values");
+    return 0;
+}
+
+static int rd_qsort_cmp(const void *a, const void *b) {
+    return rd_val_cmp(*(const RdVal *)a, *(const RdVal *)b);
+}
+
+RdVal rd_list_sort(RdVal list) {
+    if (list.tag != RD_LIST) rd_abort("sort needs a list");
+    if (list.as.list->len > 1) {
+        qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), rd_qsort_cmp);
+    }
+    return rd_void();
+}
+
+RdVal rd_list_sort_by(RdVal list, RdFn1 key) {
+    if (list.tag != RD_LIST) rd_abort("sort_by needs a list");
+    if (!key) rd_abort("sort_by needs a named function");
+    RdList *l = list.as.list;
+    for (int64_t i = 1; i < l->len; i++) {
+        RdVal item = l->data[i];
+        RdVal k = key(item);
+        int64_t j = i;
+        while (j > 0 && rd_val_cmp(key(l->data[j - 1]), k) > 0) {
+            l->data[j] = l->data[j - 1];
+            j--;
+        }
+        l->data[j] = item;
+    }
+    return rd_void();
+}
+
+RdVal rd_str_join(RdVal list, RdVal sep) {
+    if (list.tag != RD_LIST) rd_abort("join needs a list");
+    RdStr s = rd_as_str(sep);
+    RdVal out = rd_str_lit("", 0);
+    for (int64_t i = 0; i < list.as.list->len; i++) {
+        if (list.as.list->data[i].tag != RD_STR) rd_abort("join needs [str]");
+        if (i) out = rd_concat(out, rd_str_lit(s.ptr, s.len));
+        out = rd_concat(out, list.as.list->data[i]);
+    }
+    return out;
+}
+
+RdVal rd_num_fmt(RdVal n, RdVal decimals) {
+    int64_t d = rd_as_i64(decimals);
+    if (d < 0 || d > 20) rd_abort("fmt decimals must be between 0 and 20");
+    double v = n.tag == RD_F64 ? n.as.f : (double)rd_as_i64(n);
+    char buf[64];
+    snprintf(buf, sizeof buf, "%.*f", (int)d, v);
+    return rd_str_lit(buf, (int64_t)strlen(buf));
+}
+
 RdVal rd_list_len(RdVal list) {
     if (list.tag == RD_LIST) return rd_i64(list.as.list->len);
     if (list.tag == RD_STR) return rd_i64(list.as.s.len);

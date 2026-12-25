@@ -598,6 +598,13 @@ impl Gen {
                 }
             }
             let recv = self.emit_expr(base);
+            if name == "sort_by" {
+                let f = match args.first().map(|a| &a.value.kind) {
+                    Some(ExprKind::Ident(n)) => format!("rd_fn_{}", sanitize(n)),
+                    _ => "NULL".into(),
+                };
+                return format!("rd_list_sort_by({recv}, {f})");
+            }
             if let Some(c) = method_c(name) {
                 let mut all = vec![recv];
                 all.extend(argv);
@@ -799,6 +806,9 @@ fn method_c(name: &str) -> Option<&'static str> {
     Some(match name {
         "len" => "rd_list_len",
         "push" => "rd_list_push",
+        "sort" => "rd_list_sort",
+        "join" => "rd_str_join",
+        "fmt" => "rd_num_fmt",
         "get" => "rd_list_get_ok",
         "slice" => "rd_list_slice",
         "contains" => "rd_list_contains",

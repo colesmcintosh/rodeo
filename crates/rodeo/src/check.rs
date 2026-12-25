@@ -661,9 +661,11 @@ impl Checker {
                     self.error(expr.span, "E0224", format!("unknown name `{name}`"), fix);
                     Ty::Unknown
                 } else {
-                    let fix = self
-                        .did_you_mean(name)
-                        .unwrap_or_else(|| "declare it before use, or check the spelling".into());
+                    let fix = type_name_value_fix(name).unwrap_or_else(|| {
+                        self.did_you_mean(name).unwrap_or_else(|| {
+                            "declare it before use, or check the spelling".into()
+                        })
+                    });
                     self.error(expr.span, "E0221", format!("unknown name `{name}`"), fix);
                     Ty::Unknown
                 }
@@ -1121,6 +1123,9 @@ impl Checker {
             if !matches!(&base.kind, ExprKind::Ident(m) if self.fns.contains_key(&format!("{m}.{name}")))
             {
                 let recv = self.check_expr(base, None);
+                if name == "sort_by" {
+                    return self.check_sort_by(expr, &recv, args);
+                }
                 if let Some((params, ret)) = method_sig(&recv, name) {
                     self.check_positional(expr, args, &params);
                     return ret;
@@ -1162,6 +1167,65 @@ impl Checker {
                 Ty::Unknown
             }
         }
+    }
+
+    fn check_sort_by(&mut self, expr: &Expr, recv: &Ty, args: &[Arg]) -> Ty {
+        let Ty::List(elem) = recv else {
+            self.error(
+                expr.span,
+                "E0258",
+                format!("`{recv}` has no method `sort_by`"),
+                "use `sort_by` on a list",
+            );
+            return Ty::Unknown;
+        };
+        if args.len() != 1 {
+            self.error(
+                expr.span,
+                "E0244",
+                "`sort_by` takes one named function",
+                "write `xs.sort_by(key)`",
+            );
+            return Ty::Void;
+        }
+        let fname = match &args[0].value.kind {
+            ExprKind::Ident(n) => n.clone(),
+            _ => {
+                self.error(
+                    args[0].span,
+                    "E0248",
+                    "`sort_by` needs a named function",
+                    "pass a function name, not a closure",
+                );
+                return Ty::Void;
+            }
+        };
+        let Some((params, ret)) = self.fns.get(&fname).cloned() else {
+            self.error(
+                args[0].span,
+                "E0221",
+                format!("unknown name `{fname}`"),
+                "declare the key function before sorting",
+            );
+            return Ty::Void;
+        };
+        if params.len() != 1 || params[0] != **elem {
+            self.error(
+                args[0].span,
+                "E0301",
+                format!("`{fname}` must take one {elem}"),
+                format!("write `fn {fname}(x: {elem}) -> ...`"),
+            );
+        }
+        if !ret.is_comparable() {
+            self.error(
+                args[0].span,
+                "E0301",
+                format!("sort key `{fname}` must return an orderable type"),
+                "return i64, f64, bool, str, or Duration",
+            );
+        }
+        Ty::Void
     }
 
     fn check_task_spawn(&mut self, expr: &Expr, args: &[Arg]) -> Ty {
@@ -1583,6 +1647,21 @@ fn callee_name(expr: &Expr) -> Option<String> {
         }
         _ => None,
     }
+}
+
+fn type_name_value_fix(name: &str) -> Option<String> {
+    Some(
+        match name {
+            "i64" => "i64 is a type, not a value; convert with `i64.parse(s)` or `i64.from_f64(x)`",
+            "f64" => "f64 is a type, not a value; convert with `f64.parse(s)` or `f64.from_i64(x)`",
+            "str" => "str is a type, not a value; convert with `str(x)`",
+            "bool" => "bool is a type, not a value; write `true` or `false`",
+            "void" => "void is a return type, not a value",
+            "Duration" => "Duration is a type, not a value; write a duration literal such as `1s`",
+            _ => return None,
+        }
+        .into(),
+    )
 }
 
 fn is_stdlib_module(name: &str) -> bool {
