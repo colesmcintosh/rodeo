@@ -1,0 +1,8 @@
+region,product,units,amount
+east,widget,2,10.50
+east,widget,1,5.25
+east,gadget,3,9.00
+west,widget,4,20.00
+west,gadget,1,3.50
+west,gadget,2,7.00
+north,widget,1,4.25

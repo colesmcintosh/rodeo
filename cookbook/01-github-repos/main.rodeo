@@ -1,0 +1,44 @@
+struct Repo { name: str, stargazers_count: i64 }
+
+fn name_key(repo: Repo) -> str {
+    return repo.name
+}
+
+fn stars_desc(repo: Repo) -> i64 {
+    return 0 - repo.stargazers_count
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    var username: str = "colesmcintosh"
+    var limit: i64 = 5
+    if args.len() >= 1 {
+        username = args[0]
+    }
+    if args.len() >= 2 {
+        limit = i64.parse(args[1])?
+    }
+    if limit < 1 {
+        return Err(error: Error("limit must be >= 1"))
+    }
+    let base: str = env.get_or("GITHUB_API_BASE", "https://api.github.com")
+    let url: str = "{base}/users/{username}/repos"
+    let res: http.Response = http.get(url)?
+    if !res.ok {
+        return Err(error: Error("GitHub API status {res.status}"))
+    }
+    var repos: [Repo] = json.parse<[Repo]>(res.body)?
+    repos.sort_by(name_key)
+    repos.sort_by(stars_desc)
+    print("user: {username}")
+    print("repos: {repos.len()}")
+    print("top {limit}:")
+    var shown: i64 = 0
+    for repo: Repo in repos {
+        if shown >= limit {
+            break
+        }
+        print("{repo.name}  stars={repo.stargazers_count}")
+        shown = shown + 1
+    }
+}

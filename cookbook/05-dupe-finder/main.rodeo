@@ -1,0 +1,75 @@
+struct FileRec { path: str, size: i64, body: str }
+
+struct Group { size: i64, paths: [str] }
+
+fn path_key(file: FileRec) -> str {
+    return file.path
+}
+
+fn first_path(group: Group) -> str {
+    return group.paths[0]
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    var root: str = "cookbook/05-dupe-finder/tree"
+    if args.len() >= 1 {
+        root = args[0]
+    }
+    let entries: [fs.Entry] = fs.walk(root)?
+    var files: [FileRec] = []
+    for entry: fs.Entry in entries where entry.is_file {
+        let body: str = fs.read(entry.path)?
+        files.push(FileRec { path: entry.path, size: entry.size, body: body })
+    }
+    files.sort_by(path_key)
+    var by_size: {i64: [FileRec]} = {}
+    for file: FileRec in files {
+        var bucket: [FileRec] = by_size.get_or(file.size, [])
+        bucket.push(file)
+        by_size.set(file.size, bucket)
+    }
+    var groups: [Group] = []
+    var reclaimable: i64 = 0
+    let sizes: [i64] = by_size.keys()
+    for size: i64 in sizes {
+        let bucket: [FileRec] = by_size[size]
+        if bucket.len() < 2 {
+            continue
+        }
+        var used: {str: bool} = {}
+        for i: i64 in 0..bucket.len() {
+            let left: FileRec = bucket[i]
+            if used.has(left.path) {
+                continue
+            }
+            var paths: [str] = [left.path]
+            for j: i64 in (i + 1)..bucket.len() {
+                let right: FileRec = bucket[j]
+                if used.has(right.path) {
+                    continue
+                }
+                if left.body == right.body {
+                    paths.push(right.path)
+                    used.set(right.path, true)
+                }
+            }
+            if paths.len() >= 2 {
+                used.set(left.path, true)
+                paths.sort()
+                groups.push(Group { size: size, paths: paths })
+                reclaimable = reclaimable + size * (paths.len() - 1)
+            }
+        }
+    }
+    groups.sort_by(first_path)
+    print("files: {files.len()}")
+    print("groups: {groups.len()}")
+    print("reclaimable: {reclaimable}")
+    for group: Group in groups {
+        print("size={group.size} copies={group.paths.len()} reclaim={group.size * (group.paths.len() - 1)}")
+        for path: str in group.paths {
+            print("  {path}")
+        }
+    }
+}

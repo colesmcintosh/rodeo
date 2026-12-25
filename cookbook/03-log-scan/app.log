@@ -1,0 +1,12 @@
+INFO 10.0.0.1 GET /health ok
+INFO 10.0.0.1 GET /index ok
+WARN 10.0.0.2 slow query
+ERROR 10.0.0.8 disk full
+ERROR 10.0.0.8 disk full
+ERROR 192.168.1.9 timeout talking to db
+INFO 10.0.0.3 GET /health ok
+ERROR 10.0.0.8 connection reset
+INFO 192.168.1.9 GET /index ok
+WARN 10.0.0.2 cache miss
+INFO 10.0.0.1 GET /health ok
+INFO 10.0.0.4 GET /index ok

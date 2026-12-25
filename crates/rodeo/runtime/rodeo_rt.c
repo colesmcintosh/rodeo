@@ -21,6 +21,11 @@
 #include <curl/curl.h>
 #endif
 
+#ifndef RD_VERSION
+#define RD_VERSION "0.1.0"
+#endif
+#define RD_USER_AGENT "rodeo/" RD_VERSION
+
 typedef struct ArenaBlock {
     struct ArenaBlock *next;
     size_t cap;
@@ -994,6 +999,7 @@ RdVal rd_i64_from_f64(RdVal v) {
 RdVal rd_f64_from_i64(RdVal v) { return rd_f64((double)rd_as_i64(v)); }
 
 int rd_main_status(RdVal v) {
+    fflush(stdout);
     if (v.tag == RD_ERR) {
         RdVal msg = rd_struct_get(v, "msg");
         fprintf(stderr, "error: %.*s\n", (int)msg.as.s.len, msg.as.s.ptr);
@@ -1357,6 +1363,7 @@ static RdVal http_request(RdVal url, int is_post, RdVal body, int64_t timeout_ms
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, RD_USER_AGENT);
     if (timeout_ms < 1) timeout_ms = 1;
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)timeout_ms);
     if (is_post) {

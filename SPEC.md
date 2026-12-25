@@ -352,6 +352,7 @@ struct http.Response { status: i64, body: str, ok: bool }
 ```
 
 - Default timeout is `30s`.
+- Every request sends `User-Agent: rodeo/<version>`, for example `rodeo/0.1.0`. The v0 HTTP API does not take custom headers.
 - HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
 - Network failure and timeout are `Error`.
 - `http.post` sends `Content-Type: text/plain`.

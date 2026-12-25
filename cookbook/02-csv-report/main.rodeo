@@ -1,0 +1,68 @@
+struct Sale { region: str, product: str, amount: f64 }
+
+struct Group { key: str, region: str, product: str, count: i64, total: f64 }
+
+fn group_key(group: Group) -> str {
+    return group.key
+}
+
+fn parse_sale(line: str) -> !Sale {
+    let cols: [str] = line.split(",")
+    if cols.len() < 4 {
+        return Err(error: Error("expected region,product,units,amount"))
+    }
+    let amount: f64 = f64.parse(cols[3].trim())?
+    return Sale { region: cols[0].trim(), product: cols[1].trim(), amount: amount }
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    var csv_path: str = "cookbook/02-csv-report/sales.csv"
+    var report_path: str = "sales-report.txt"
+    if args.len() >= 1 {
+        csv_path = args[0]
+    }
+    if args.len() >= 2 {
+        report_path = args[1]
+    }
+    let body: str = fs.read(csv_path)?
+    var groups: {str: Group} = {}
+    var rows: i64 = 0
+    var line_no: i64 = 0
+    for line: str in body.lines() {
+        line_no = line_no + 1
+        if line_no == 1 {
+            continue
+        }
+        if line.trim() == "" {
+            continue
+        }
+        let sale: Sale = parse_sale(line)?
+        let key: str = "{sale.region}|{sale.product}"
+        var group: Group = groups.get_or(key, Group { key: key, region: sale.region, product: sale.product, count: 0, total: 0.0 })
+        group.count = group.count + 1
+        group.total = group.total + sale.amount
+        groups.set(key, group)
+        rows = rows + 1
+    }
+    var ordered: [Group] = []
+    for key: str in groups.keys() {
+        ordered.push(groups[key])
+    }
+    ordered.sort_by(group_key)
+    var report: str = "region,product,count,total,average\n"
+    var grand: f64 = 0.0
+    for group: Group in ordered {
+        let average: f64 = group.total / f64.from_i64(group.count)
+        report = report + "{group.region},{group.product},{group.count},{group.total.fmt(2)},{average.fmt(2)}\n"
+        grand = grand + group.total
+    }
+    fs.write(report_path, report)?
+    print("rows: {rows}")
+    print("groups: {ordered.len()}")
+    print("grand_total: {grand.fmt(2)}")
+    for group: Group in ordered {
+        let average: f64 = group.total / f64.from_i64(group.count)
+        print("{group.region} {group.product} count={group.count} total={group.total.fmt(2)} avg={average.fmt(2)}")
+    }
+}

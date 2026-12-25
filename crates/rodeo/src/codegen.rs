@@ -30,6 +30,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         stream_only: HashMap::new(),
         interp_lets: HashMap::new(),
         interp_only: HashMap::new(),
+        loops: Vec::new(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -99,6 +100,18 @@ struct Gen {
     stream_only: HashMap<String, bool>,
     interp_lets: HashMap<String, String>,
     interp_only: HashMap<String, bool>,
+    loops: Vec<LoopKind>,
+}
+
+#[derive(Clone)]
+enum LoopKind {
+    Plain,
+    Stream {
+        at_end: String,
+        i: String,
+        start: String,
+        needle: String,
+    },
 }
 
 #[derive(Clone)]
@@ -528,7 +541,7 @@ impl Gen {
                 }
             }
             Stmt::Break { .. } => self.out.push_str("    break;\n"),
-            Stmt::Continue { .. } => self.out.push_str("    continue;\n"),
+            Stmt::Continue { .. } => self.emit_continue(),
             Stmt::If {
                 cond,
                 then_block,
@@ -565,7 +578,9 @@ impl Gen {
                     let c = self.emit_expr(cond);
                     let _ = writeln!(self.out, "        if (!{c}.as.b) break;");
                 }
+                self.loops.push(LoopKind::Plain);
                 self.emit_block(body);
+                self.loops.pop();
                 self.out.push_str("    }\n");
             }
             Stmt::For {
@@ -636,7 +651,9 @@ impl Gen {
                         let _ = writeln!(self.out, "        if (!{c}.as.b) continue;");
                     }
                 }
+                self.loops.push(LoopKind::Plain);
                 self.emit_block(body);
+                self.loops.pop();
                 self.natives.remove(name);
                 self.out.push_str("    }\n");
             }
@@ -693,7 +710,9 @@ impl Gen {
                     let c = self.emit_expr(filter);
                     let _ = writeln!(self.out, "        if (!{}.as.b) continue;", c);
                 }
+                self.loops.push(LoopKind::Plain);
                 self.emit_block(body);
+                self.loops.pop();
                 self.natives.remove(name);
                 self.locals.remove(name);
                 self.out.push_str("    }\n");
@@ -1592,6 +1611,8 @@ impl Gen {
         let needle = self.fresh("sep");
         let start = self.fresh("start");
         let i = self.fresh("i");
+        let at_end = self.fresh("at_end");
+        let match_sep = self.fresh("match_sep");
         let _ = writeln!(self.out, "    RdStr {source} = rd_as_str({text});");
         let _ = writeln!(self.out, "    RdStr {needle} = rd_as_str({sep});");
         let _ = writeln!(self.out, "    int64_t {start} = 0;");
@@ -1599,21 +1620,24 @@ impl Gen {
             self.out,
             "    for (int64_t {i} = 0; {i} <= {source}.len; ) {{"
         );
-        let _ = writeln!(self.out, "        int _at_end = {i} == {source}.len;");
+        let _ = writeln!(self.out, "        int {at_end} = {i} == {source}.len;");
         let _ = writeln!(
             self.out,
-            "        int _match_sep = !_at_end && {needle}.len > 0 && {i} + {needle}.len <= {source}.len && memcmp({source}.ptr + {i}, {needle}.ptr, (size_t){needle}.len) == 0;"
+            "        int {match_sep} = !{at_end} && {needle}.len > 0 && {i} + {needle}.len <= {source}.len && memcmp({source}.ptr + {i}, {needle}.ptr, (size_t){needle}.len) == 0;"
         );
         let _ = writeln!(
             self.out,
-            "        if (!_at_end && !_match_sep) {{ {i}++; continue; }}"
+            "        if (!{at_end} && !{match_sep}) {{ {i}++; continue; }}"
         );
         if src.lines {
             let _ = writeln!(
                 self.out,
-                "        if (_at_end && {start} == {source}.len && {source}.len > 0 && {source}.ptr[{source}.len - 1] == '\\n') break;"
+                "        if ({at_end} && {start} == {source}.len && {source}.len > 0 && {source}.ptr[{source}.len - 1] == '\\n') break;"
             );
-            let _ = writeln!(self.out, "        if (_at_end && {source}.len == 0) break;");
+            let _ = writeln!(
+                self.out,
+                "        if ({at_end} && {source}.len == 0) break;"
+            );
         }
         let _ = writeln!(self.out, "        RdVal {};", sanitize(name));
         let _ = writeln!(self.out, "        {}.tag = RD_STR;", sanitize(name));
@@ -1631,21 +1655,49 @@ impl Gen {
         if let Some(filter) = filter {
             let c = self.emit_expr(filter);
             let _ = writeln!(self.out, "        if (!{c}.as.b) {{");
-            let _ = writeln!(self.out, "            if (_at_end) break;");
+            let _ = writeln!(self.out, "            if ({at_end}) break;");
             let _ = writeln!(
                 self.out,
                 "            {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i}; continue;"
             );
             let _ = writeln!(self.out, "        }}");
         }
+        self.loops.push(LoopKind::Stream {
+            at_end: at_end.clone(),
+            i: i.clone(),
+            start: start.clone(),
+            needle: needle.clone(),
+        });
         self.emit_block(body);
+        self.loops.pop();
         self.locals.remove(name);
-        let _ = writeln!(self.out, "        if (_at_end) break;");
+        let _ = writeln!(self.out, "        if ({at_end}) break;");
         let _ = writeln!(
             self.out,
             "        {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i};"
         );
         let _ = writeln!(self.out, "    }}");
+    }
+
+    fn emit_continue(&mut self) {
+        let stream = match self.loops.last() {
+            Some(LoopKind::Stream {
+                at_end,
+                i,
+                start,
+                needle,
+            }) => Some((at_end.clone(), i.clone(), start.clone(), needle.clone())),
+            _ => None,
+        };
+        if let Some((at_end, i, start, needle)) = stream {
+            let _ = writeln!(self.out, "        if ({at_end}) break;");
+            let _ = writeln!(
+                self.out,
+                "        {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i}; continue;"
+            );
+        } else {
+            self.out.push_str("    continue;\n");
+        }
     }
 
     fn emit_native_peek(&self, expr: &Expr) -> Option<Native> {

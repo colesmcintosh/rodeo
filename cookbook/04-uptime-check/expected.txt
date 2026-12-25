@@ -1,0 +1,7 @@
+url  status  latency_ms  result
+{{BASE}}/ok  200  {{LATENCY}}  up
+{{BASE}}/missing  404  {{LATENCY}}  down
+{{BASE}}/boom  500  {{LATENCY}}  down
+{{BASE}}/slow  0  {{LATENCY}}  timeout
+checked: 4
+down: 3

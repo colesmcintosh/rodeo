@@ -1,0 +1,6 @@
+commits: 5
+authors: 3
+  3  Alice
+  1  Bob
+  1  Cara
+busiest_day: 2026-03-02 (3)

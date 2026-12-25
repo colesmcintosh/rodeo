@@ -1,0 +1,80 @@
+[
+  {
+    "id": 101,
+    "name": "rodeo",
+    "full_name": "colesmcintosh/rodeo",
+    "private": false,
+    "owner": { "login": "colesmcintosh", "id": 82463175 },
+    "html_url": "https://github.com/colesmcintosh/rodeo",
+    "description": "A natively compiled language for AI agents",
+    "fork": false,
+    "stargazers_count": 42,
+    "language": "Rodeo",
+    "archived": false
+  },
+  {
+    "id": 102,
+    "name": "agent-protocol",
+    "full_name": "colesmcintosh/agent-protocol",
+    "private": false,
+    "owner": { "login": "colesmcintosh", "id": 82463175 },
+    "html_url": "https://github.com/colesmcintosh/agent-protocol",
+    "description": "A protocol for agent cooperation",
+    "fork": true,
+    "stargazers_count": 17,
+    "language": "Python",
+    "archived": false
+  },
+  {
+    "id": 103,
+    "name": "notes",
+    "full_name": "colesmcintosh/notes",
+    "private": false,
+    "owner": { "login": "colesmcintosh", "id": 82463175 },
+    "html_url": "https://github.com/colesmcintosh/notes",
+    "description": null,
+    "fork": false,
+    "stargazers_count": 9,
+    "language": null,
+    "archived": false
+  },
+  {
+    "id": 104,
+    "name": "adk-python",
+    "full_name": "colesmcintosh/adk-python",
+    "private": false,
+    "owner": { "login": "colesmcintosh", "id": 82463175 },
+    "html_url": "https://github.com/colesmcintosh/adk-python",
+    "description": "Python toolkit for AI agents",
+    "fork": true,
+    "stargazers_count": 9,
+    "language": null,
+    "archived": false
+  },
+  {
+    "id": 105,
+    "name": "hello",
+    "full_name": "colesmcintosh/hello",
+    "private": false,
+    "owner": { "login": "colesmcintosh", "id": 82463175 },
+    "html_url": "https://github.com/colesmcintosh/hello",
+    "description": "Sample app",
+    "fork": false,
+    "stargazers_count": 3,
+    "language": "Go",
+    "archived": false
+  },
+  {
+    "id": 106,
+    "name": "scratch",
+    "full_name": "colesmcintosh/scratch",
+    "private": false,
+    "owner": { "login": "colesmcintosh", "id": 82463175 },
+    "html_url": "https://github.com/colesmcintosh/scratch",
+    "description": "Scratch pad",
+    "fork": false,
+    "stargazers_count": 0,
+    "language": "Text",
+    "archived": false
+  }
+]

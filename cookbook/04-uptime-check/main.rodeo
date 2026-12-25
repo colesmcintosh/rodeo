@@ -1,0 +1,66 @@
+struct Check { url: str, status: i64, latency_ms: i64, up: bool, detail: str }
+
+fn request_timeout() -> Duration {
+    let args: [str] = env.args()
+    if args.len() >= 2 {
+        if args[1] == "400ms" {
+            return 400ms
+        }
+        if args[1] == "5s" {
+            return 5s
+        }
+    }
+    return 5s
+}
+
+fn check_url(url: str) -> Check {
+    let timeout: Duration = request_timeout()
+    let started: i64 = time.now_ms()
+    match http.get_timeout(url, timeout) {
+        Ok(value: http.Response) => {
+            let latency_ms: i64 = time.now_ms() - started
+            var detail: str = "up"
+            if !value.ok {
+                detail = "down"
+            }
+            return Check { url: url, status: value.status, latency_ms: latency_ms, up: value.ok, detail: detail }
+        }
+        Err(error: Error) => {
+            let latency_ms: i64 = time.now_ms() - started
+            return Check { url: url, status: 0, latency_ms: latency_ms, up: false, detail: "timeout" }
+        }
+    }
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    var list_path: str = "cookbook/04-uptime-check/urls.txt"
+    if args.len() >= 1 {
+        list_path = args[0]
+    }
+    let body: str = fs.read(list_path)?
+    var urls: [str] = []
+    for line: str in body.lines() {
+        let url: str = line.trim()
+        if url != "" {
+            urls.push(url)
+        }
+    }
+    if urls.len() == 0 {
+        return Err(error: Error("no URLs in {list_path}"))
+    }
+    let checks: [Check] = task.map(urls, check_url)
+    print("url  status  latency_ms  result")
+    var down: i64 = 0
+    for check: Check in checks {
+        print("{check.url}  {check.status}  {check.latency_ms}  {check.detail}")
+        if !check.up {
+            down = down + 1
+        }
+    }
+    print("checked: {checks.len()}")
+    print("down: {down}")
+    if down > 0 {
+        return Err(error: Error("{down} URL(s) down"))
+    }
+}
