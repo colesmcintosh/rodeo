@@ -22,6 +22,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         json_protos: String::new(),
         json_defs: String::new(),
         natives: HashMap::new(),
+        unbox: epilogue.is_none(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -66,6 +67,7 @@ struct Gen {
     json_protos: String,
     json_defs: String,
     natives: HashMap<String, Native>,
+    unbox: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,28 +221,33 @@ impl Gen {
             Stmt::Let {
                 name, ty, value, ..
             } => {
-                if let Some(native) = native_of(ty) {
-                    let dst = native_name(name);
-                    if let Some((got, expr)) = self.emit_native(value) {
-                        if got == native {
-                            let _ =
-                                writeln!(self.out, "    {} {dst} = {expr};", native_c_type(native));
-                            self.natives.insert(name.clone(), native);
-                            return;
+                if self.unbox {
+                    if let Some(native) = native_of(ty) {
+                        let dst = native_name(name);
+                        if let Some((got, expr)) = self.emit_native(value) {
+                            if got == native {
+                                let _ = writeln!(
+                                    self.out,
+                                    "    {} {dst} = {expr};",
+                                    native_c_type(native)
+                                );
+                                self.natives.insert(name.clone(), native);
+                                return;
+                            }
                         }
+                        let v = self.emit_expr(value);
+                        let field = native_field(native);
+                        let _ = writeln!(
+                            self.out,
+                            "    {} {dst} = {v}.{field};",
+                            native_c_type(native)
+                        );
+                        self.natives.insert(name.clone(), native);
+                        return;
                     }
-                    let v = self.emit_expr(value);
-                    let field = native_field(native);
-                    let _ = writeln!(
-                        self.out,
-                        "    {} {dst} = {v}.{field};",
-                        native_c_type(native)
-                    );
-                    self.natives.insert(name.clone(), native);
-                } else {
-                    let v = self.emit_expr(value);
-                    let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
                 }
+                let v = self.emit_expr(value);
+                let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
             }
             Stmt::Assign { target, value, .. } => {
                 if let ExprKind::Ident(name) = &target.kind {
@@ -374,8 +381,12 @@ impl Gen {
                     "    for (int64_t {i} = {}.as.i; {i} < {}.as.i; {i}++) {{",
                     a, b
                 );
-                let _ = writeln!(self.out, "        int64_t {} = {i};", native_name(name));
-                self.natives.insert(name.to_string(), Native::I64);
+                if self.unbox {
+                    let _ = writeln!(self.out, "        int64_t {} = {i};", native_name(name));
+                    self.natives.insert(name.to_string(), Native::I64);
+                } else {
+                    let _ = writeln!(self.out, "        RdVal {} = rd_i64({i});", sanitize(name));
+                }
                 if let Some(filter) = filter {
                     if let Some((Native::Bool, c)) = self.emit_native(filter) {
                         let _ = writeln!(self.out, "        if (!({c})) continue;");
