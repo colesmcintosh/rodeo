@@ -242,6 +242,204 @@ fn ride_json_nested_structs_lists_maps() {
 }
 
 #[test]
+fn ride_error_struct_literal() {
+    let path = write_src(
+        "errlit.rodeo",
+        "fn main() -> !void {\n    let e: Error = Error { msg: \"custom\", code: \"E42\" }\n    print(\"{e.msg} {e.code}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "custom E42\n");
+}
+
+#[test]
+fn ride_interpolation_call_index_method() {
+    let path = write_src(
+        "interp.rodeo",
+        "fn double(n: i64) -> i64 {\n    return n + n\n}\nfn main() -> !void {\n    let xs: [i64] = [7]\n    let s: str = \"  hi  \"\n    print(\"{xs[0]}\")\n    print(\"[{s.trim()}]\")\n    print(\"{double(3)}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n[hi]\n6\n");
+}
+
+#[test]
+fn ride_json_map_type_arg() {
+    let path = write_src(
+        "jsonmap.rodeo",
+        "fn main() -> !void {\n    let raw: str = \"\\{\\\"a\\\":1\\}\"\n    let m: {str: i64} = json.parse<{str: i64}>(raw)?\n    print(str(m[\"a\"]))\n    print(json.stringify<{str: i64}>(m))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("1\n"), "{stdout}");
+    assert!(
+        stdout.contains("\"a\":1") || stdout.contains("\"a\": 1"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn ride_match_assign_and_return_arms() {
+    let path = write_src(
+        "matcharms.rodeo",
+        "enum Status { Ready, Failed(msg: str) }\nfn describe(s: Status) -> str {\n    match s {\n        Ready => return \"ready\",\n        Failed(msg: str) => return msg,\n    }\n}\nfn main() -> !void {\n    var out: str = \"\"\n    match Ready {\n        Ready => out = \"ready\",\n        Failed(msg: str) => out = msg,\n    }\n    print(out)\n    print(describe(Ready))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ready\nready\n");
+}
+
+#[test]
+fn ride_mkdir_creates_parents() {
+    let dir = std::env::temp_dir()
+        .join("rodeo-mkdir-parents")
+        .join("a")
+        .join("b");
+    let _ = fs::remove_dir_all(std::env::temp_dir().join("rodeo-mkdir-parents"));
+    let path = write_src(
+        "mkdir.rodeo",
+        &format!(
+            "fn main() -> !void {{\n    fs.mkdir(\"{}\")?\n    print(\"made\")\n}}\n",
+            dir.display()
+        ),
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.is_dir());
+}
+
+#[test]
+fn ride_wordcount_usage_exits_nonzero() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let file = root.join("examples/wordcount.rodeo");
+    let output = rodeo()
+        .current_dir(&root)
+        .args(["ride", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("usage: wordcount"));
+}
+
+#[test]
+fn ride_json_nested_float_and_bool() {
+    let path = write_src(
+        "jsonfloat.rodeo",
+        "struct RepoNoTags { name: str, stars: i64 }\nstruct User { login: str, repo: RepoNoTags, score: f64, active: bool }\nfn main() -> !void {\n    let raw: str = \"\\{\\\"login\\\": \\\"cole\\\", \\\"repo\\\": \\{\\\"name\\\": \\\"rodeo\\\", \\\"stars\\\": 7\\}, \\\"score\\\": 1.5, \\\"active\\\": true\\}\"\n    let b: User = json.parse<User>(raw)?\n    print(b.login)\n    print(b.repo.name)\n    print(str(b.active))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "cole\nrodeo\ntrue\n"
+    );
+}
+
+#[test]
+fn ride_interpolation_quoted_arg() {
+    let path = write_src(
+        "interpquote.rodeo",
+        "fn main() -> !void {\n    let s: str = \"rodeo\"\n    print(\"{s.contains(\"ode\")}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+}
+
+#[test]
+fn ride_string_append_1e6() {
+    let path = write_src(
+        "append1e6.rodeo",
+        "fn main() -> !void {\n    var s: str = \"\"\n    for i: i64 in 0..1000000 {\n        s = s + \"x\"\n    }\n    print(str(s.len()))\n}\n",
+    );
+    let start = std::time::Instant::now();
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(8),
+        "1e6 appends took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn ride_task_map_preserves_order_under_stress() {
+    let path = write_src(
+        "taskorder.rodeo",
+        "fn id(x: i64) -> i64 {\n    return x\n}\nfn main() -> !void {\n    var xs: [i64] = []\n    for i: i64 in 0..20000 {\n        xs.push(i)\n    }\n    var run: i64 = 0\n    while run < 10 {\n        let ys: [i64] = task.map(xs, id)\n        for i: i64 in 0..20000 {\n            if ys[i] != i {\n                print(\"bad\")\n                return\n            }\n        }\n        run = run + 1\n    }\n    print(\"ok\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

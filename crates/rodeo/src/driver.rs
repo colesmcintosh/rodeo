@@ -12,15 +12,7 @@ pub struct CompileOk {
 }
 
 pub fn compile_file(path: &Path, out: Option<&Path>) -> Result<CompileOk, Vec<Diagnostic>> {
-    let source = fs::read_to_string(path).map_err(|err| {
-        vec![crate::diag::Diagnostic::error(
-            "E0400",
-            path.display().to_string(),
-            crate::span::Span::dummy(),
-            format!("cannot read `{}`: {err}", path.display()),
-            "pass a readable .rodeo file",
-        )]
-    })?;
+    let source = read_source(path)?;
     compile_source(path, &source, out)
 }
 
@@ -89,9 +81,48 @@ pub fn compile_source(
 
 pub fn run_binary(binary: &Path, args: &[String]) -> i32 {
     match Command::new(binary).args(args).status() {
-        Ok(status) => status.code().unwrap_or(1),
+        Ok(status) => {
+            if let Some(code) = status.code() {
+                return code;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(sig) = status.signal() {
+                    if sig == 11 {
+                        eprintln!("error: stack overflow (recursion too deep)");
+                    } else {
+                        eprintln!("error: runtime crash (signal {sig})");
+                    }
+                    eprintln!("fix: check indexes, recursion depth, and division");
+                    return 1;
+                }
+            }
+            1
+        }
         Err(_) => 1,
     }
+}
+
+pub fn read_source(path: &Path) -> Result<String, Vec<Diagnostic>> {
+    let bytes = fs::read(path).map_err(|err| {
+        vec![crate::diag::Diagnostic::error(
+            "E0400",
+            path.display().to_string(),
+            crate::span::Span::dummy(),
+            format!("cannot read `{}`: {err}", path.display()),
+            "pass a readable .rodeo file",
+        )]
+    })?;
+    String::from_utf8(bytes).map_err(|_| {
+        vec![crate::diag::Diagnostic::error(
+            "E0403",
+            path.display().to_string(),
+            crate::span::Span::dummy(),
+            format!("`{}` is not valid UTF-8", path.display()),
+            "save the file as UTF-8",
+        )]
+    })
 }
 
 pub fn print_diags(file: &str, diags: &[Diagnostic], json: bool) {
