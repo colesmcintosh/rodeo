@@ -33,7 +33,7 @@ pub fn compile_source(
     let c_src = emit_c(&program);
     let cache = cache_dir();
     fs::create_dir_all(&cache).map_err(|err| io_diag(path, err))?;
-    let hash = hash_source(source);
+    let hash = hash_source(&cache_key(source, &c_src));
     let work = cache.join(&hash);
     let cached = work.join("a.out");
     if out.is_none() && cached.is_file() {
@@ -53,7 +53,7 @@ pub fn compile_c(
     let file = path.display().to_string();
     let cache = cache_dir();
     fs::create_dir_all(&cache).map_err(|err| io_diag(path, err))?;
-    let hash = hash_source(&format!("{source}\n{extra}"));
+    let hash = hash_source(&cache_key(&format!("{source}\n{extra}"), c_src));
     let work = cache.join(&hash);
     let cached = work.join("a.out");
     if cached.is_file() {
@@ -100,31 +100,33 @@ fn compile_cached(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| tmp_bin.clone());
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-    let rt_obj = ensure_runtime_object(path, file, cache, &cc)?;
-    let status = Command::new(&cc)
-        .args([
-            "-O2",
-            "-std=c11",
-            "-o",
-            dest.to_str().unwrap_or("a.out"),
-            c_path.to_str().unwrap(),
-            rt_obj.to_str().unwrap(),
-            "-I",
-            tmp.to_str().unwrap(),
-            "-pthread",
-            "-lcurl",
-        ])
-        .status()
-        .map_err(|err| {
-            let _ = fs::remove_dir_all(&tmp);
-            vec![crate::diag::Diagnostic::error(
-                "E0401",
-                file.to_string(),
-                crate::span::Span::dummy(),
-                format!("failed to invoke C compiler `{cc}`: {err}"),
-                "install clang or gcc and ensure `cc` is on PATH",
-            )]
-        })?;
+    let uses_http = c_src.contains("rd_http_");
+    let rt_obj = ensure_runtime_object(path, file, cache, &cc, uses_http)?;
+    let mut link = Command::new(&cc);
+    link.args([
+        "-O2",
+        "-std=c11",
+        "-o",
+        dest.to_str().unwrap_or("a.out"),
+        c_path.to_str().unwrap(),
+        rt_obj.to_str().unwrap(),
+        "-I",
+        tmp.to_str().unwrap(),
+        "-pthread",
+    ]);
+    if uses_http {
+        link.arg("-lcurl");
+    }
+    let status = link.status().map_err(|err| {
+        let _ = fs::remove_dir_all(&tmp);
+        vec![crate::diag::Diagnostic::error(
+            "E0401",
+            file.to_string(),
+            crate::span::Span::dummy(),
+            format!("failed to invoke C compiler `{cc}`: {err}"),
+            "install clang or gcc and ensure `cc` is on PATH",
+        )]
+    })?;
     if !status.success() {
         let _ = fs::remove_dir_all(&tmp);
         return Err(vec![crate::diag::Diagnostic::error(
@@ -132,7 +134,11 @@ fn compile_cached(
             file.to_string(),
             crate::span::Span::dummy(),
             "C compiler failed",
-            "install libcurl development headers and libraries, then rebuild",
+            if uses_http {
+                "install libcurl development headers and libraries, then rebuild"
+            } else {
+                "read the C compiler error above and fix the generated program or toolchain"
+            },
         )]);
     }
 
@@ -325,7 +331,15 @@ fn libcurl_headers_available(cc: &str) -> bool {
     matches!(status, Ok(s) if s.success())
 }
 
-fn runtime_object_key(cc: &str) -> String {
+fn cache_key(source: &str, c_src: &str) -> String {
+    if c_src.contains("rd_http_") {
+        format!("{source}\nlink:http")
+    } else {
+        format!("{source}\nlink:base")
+    }
+}
+
+fn runtime_object_key(cc: &str, uses_http: bool) -> String {
     let mut hasher = DefaultHasher::new();
     include_str!("../runtime/rodeo_rt.c").hash(&mut hasher);
     include_str!("../runtime/rodeo_rt.h").hash(&mut hasher);
@@ -333,7 +347,11 @@ fn runtime_object_key(cc: &str) -> String {
     "-O2".hash(&mut hasher);
     "-std=c11".hash(&mut hasher);
     "-pthread".hash(&mut hasher);
-    "-lcurl".hash(&mut hasher);
+    uses_http.hash(&mut hasher);
+    if uses_http {
+        "-DRD_WITH_CURL".hash(&mut hasher);
+        "-lcurl".hash(&mut hasher);
+    }
     if let Ok(output) = Command::new(cc).arg("--version").output() {
         output.stdout.hash(&mut hasher);
         output.stderr.hash(&mut hasher);
@@ -346,8 +364,9 @@ fn ensure_runtime_object(
     file: &str,
     cache: &Path,
     cc: &str,
+    uses_http: bool,
 ) -> Result<PathBuf, Vec<Diagnostic>> {
-    let key = runtime_object_key(cc);
+    let key = runtime_object_key(cc, uses_http);
     let dir = cache.join(format!("rt-{key}"));
     let obj = dir.join("rodeo_rt.o");
     if obj.is_file() {
@@ -358,7 +377,7 @@ fn ensure_runtime_object(
     if obj.is_file() {
         return Ok(obj);
     }
-    if !libcurl_headers_available(cc) {
+    if uses_http && !libcurl_headers_available(cc) {
         return Err(vec![crate::diag::Diagnostic::error(
             "E0404",
             file.to_string(),
@@ -383,29 +402,31 @@ fn ensure_runtime_object(
         return Err(io_diag(path, err));
     }
 
-    let status = Command::new(cc)
-        .args([
-            "-O2",
-            "-std=c11",
-            "-c",
-            rt_c.to_str().unwrap(),
-            "-o",
-            tmp_obj.to_str().unwrap(),
-            "-I",
-            tmp.to_str().unwrap(),
-            "-pthread",
-        ])
-        .status()
-        .map_err(|err| {
-            let _ = fs::remove_dir_all(&tmp);
-            vec![crate::diag::Diagnostic::error(
-                "E0401",
-                file.to_string(),
-                crate::span::Span::dummy(),
-                format!("failed to invoke C compiler `{cc}`: {err}"),
-                "install clang or gcc and ensure `cc` is on PATH",
-            )]
-        })?;
+    let mut compile = Command::new(cc);
+    compile.args([
+        "-O2",
+        "-std=c11",
+        "-c",
+        rt_c.to_str().unwrap(),
+        "-o",
+        tmp_obj.to_str().unwrap(),
+        "-I",
+        tmp.to_str().unwrap(),
+        "-pthread",
+    ]);
+    if uses_http {
+        compile.arg("-DRD_WITH_CURL");
+    }
+    let status = compile.status().map_err(|err| {
+        let _ = fs::remove_dir_all(&tmp);
+        vec![crate::diag::Diagnostic::error(
+            "E0401",
+            file.to_string(),
+            crate::span::Span::dummy(),
+            format!("failed to invoke C compiler `{cc}`: {err}"),
+            "install clang or gcc and ensure `cc` is on PATH",
+        )]
+    })?;
     if !status.success() {
         let _ = fs::remove_dir_all(&tmp);
         return Err(vec![crate::diag::Diagnostic::error(
@@ -413,7 +434,11 @@ fn ensure_runtime_object(
             file.to_string(),
             crate::span::Span::dummy(),
             "C compiler failed",
-            "install libcurl development headers and libraries, then rebuild",
+            if uses_http {
+                "install libcurl development headers and libraries, then rebuild"
+            } else {
+                "install clang or gcc and ensure `cc` is on PATH"
+            },
         )]);
     }
 

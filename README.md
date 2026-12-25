@@ -31,7 +31,7 @@ Rodeo is a general-purpose language, and its flagship use case is the code agent
 
 ## Quickstart
 
-You need Rust 1.85 or later (`cargo`), a C compiler (`cc` / `clang`), and libcurl development headers (`libcurl4-openssl-dev` on Debian/Ubuntu; the macOS SDK already ships them). HTTP is linked in-process against libcurl.
+You need Rust 1.85 or later (`cargo`) and a C compiler (`cc` / `clang`). Programs that use `http` also need libcurl development headers (`libcurl4-openssl-dev` on Debian/Ubuntu; the macOS SDK already ships them). HTTP is linked in-process against libcurl only for those programs.
 
 ```
 ./install.sh

@@ -17,7 +17,9 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#ifdef RD_WITH_CURL
 #include <curl/curl.h>
+#endif
 
 typedef struct ArenaBlock {
     struct ArenaBlock *next;
@@ -1204,6 +1206,7 @@ RdVal rd_time_now_ms(void) {
 RdVal rd_time_duration_ms(RdVal d) {
     return rd_i64(rd_as_i64(d));
 }
+#ifdef RD_WITH_CURL
 typedef struct {
     char *data;
     size_t len;
@@ -1287,6 +1290,12 @@ RdVal rd_http_get(RdVal url) { return http_request(url, 0, rd_void(), 30000); }
 RdVal rd_http_get_timeout(RdVal url, RdVal timeout) { return http_request(url, 0, rd_void(), rd_as_i64(timeout)); }
 RdVal rd_http_post(RdVal url, RdVal body) { return http_request(url, 1, body, 30000); }
 RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { return http_request(url, 1, body, rd_as_i64(timeout)); }
+#else
+RdVal rd_http_get(RdVal url) { (void)url; rd_abort("HTTP support was not linked into this program"); return rd_void(); }
+RdVal rd_http_get_timeout(RdVal url, RdVal timeout) { (void)url; (void)timeout; rd_abort("HTTP support was not linked into this program"); return rd_void(); }
+RdVal rd_http_post(RdVal url, RdVal body) { (void)url; (void)body; rd_abort("HTTP support was not linked into this program"); return rd_void(); }
+RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { (void)url; (void)body; (void)timeout; rd_abort("HTTP support was not linked into this program"); return rd_void(); }
+#endif
 
 typedef RdVal (*RdFn1)(RdVal);
 

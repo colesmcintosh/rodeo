@@ -355,7 +355,7 @@ struct http.Response { status: i64, body: str, ok: bool }
 - HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
 - Network failure and timeout are `Error`.
 - `http.post` sends `Content-Type: text/plain`.
-- HTTP is performed in-process with libcurl. Building a program requires libcurl development headers and libraries.
+- HTTP is performed in-process with libcurl. Programs that call `http` link libcurl and need its development headers. Other programs do not.
 
 ### `task`
 
