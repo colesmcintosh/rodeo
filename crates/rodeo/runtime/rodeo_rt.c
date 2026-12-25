@@ -420,10 +420,17 @@ static void list_ensure_boxed(RdList *l) {
     RdVal *data = NULL;
     if (l->cap > 0) {
         data = (RdVal *)rd_alloc(sizeof(RdVal) * (size_t)l->cap);
-        for (int64_t i = 0; i < l->len; i++) data[i] = rd_i64(l->idata[i]);
+        for (int64_t i = 0; i < l->len; i++) {
+            if (l->elem == 1) data[i] = rd_i64(l->idata[i]);
+            else {
+                RdVal v; v.tag = RD_STR; v.as.s = l->sdata[i];
+                data[i] = v;
+            }
+        }
     }
     l->data = data;
     l->idata = NULL;
+    l->sdata = NULL;
     l->elem = 0;
 }
 
@@ -431,6 +438,7 @@ RdVal rd_list_new(void) {
     RdList *l = (RdList *)rd_alloc(sizeof(RdList));
     l->data = NULL;
     l->idata = NULL;
+    l->sdata = NULL;
     l->len = 0;
     l->cap = 0;
     l->elem = 0;
@@ -441,6 +449,7 @@ RdVal rd_list_new_i64(void) {
     RdList *l = (RdList *)rd_alloc(sizeof(RdList));
     l->data = NULL;
     l->idata = NULL;
+    l->sdata = NULL;
     l->len = 0;
     l->cap = 0;
     l->elem = 1;
@@ -464,6 +473,45 @@ RdVal rd_list_push_i64(RdVal list, int64_t item) {
     return rd_void();
 }
 
+RdVal rd_list_new_str(void) {
+    RdList *l = (RdList *)rd_alloc(sizeof(RdList));
+    l->data = NULL;
+    l->idata = NULL;
+    l->sdata = NULL;
+    l->len = 0;
+    l->cap = 0;
+    l->elem = 2;
+    RdVal v; v.tag = RD_LIST; v.as.list = l; return v;
+}
+
+RdVal rd_list_push_str(RdVal list, RdStr item) {
+    if (list.tag != RD_LIST) rd_abort("push needs a list");
+    RdList *l = list.as.list;
+    if (l->elem != 2) {
+        RdVal v; v.tag = RD_STR; v.as.s = item;
+        return rd_list_push(list, v);
+    }
+    if (l->len == l->cap) {
+        int64_t cap = l->cap ? l->cap * 2 : 4;
+        RdStr *data = (RdStr *)rd_alloc(sizeof(RdStr) * (size_t)cap);
+        if (l->len) memcpy(data, l->sdata, sizeof(RdStr) * (size_t)l->len);
+        l->sdata = data;
+        l->cap = cap;
+    }
+    l->sdata[l->len++] = item;
+    return rd_void();
+}
+
+RdStr rd_list_get_str(RdVal list, int64_t index) {
+    if (list.tag != RD_LIST) rd_abort("index needs a list");
+    RdList *l = list.as.list;
+    if (index < 0 || index >= l->len) rd_abort("list index out of bounds");
+    if (l->elem == 2) return l->sdata[index];
+    list_ensure_boxed(l);
+    if (l->data[index].tag != RD_STR) rd_abort("expected str");
+    return l->data[index].as.s;
+}
+
 int64_t rd_list_get_i64(RdVal list, int64_t index) {
     if (list.tag != RD_LIST) rd_abort("index needs a list");
     RdList *l = list.as.list;
@@ -477,6 +525,7 @@ RdVal rd_list_push(RdVal list, RdVal item) {
     if (list.tag != RD_LIST) rd_abort("push needs a list");
     RdList *l = list.as.list;
     if (l->elem == 1 && item.tag == RD_I64) return rd_list_push_i64(list, item.as.i);
+    if (l->elem == 2 && item.tag == RD_STR) return rd_list_push_str(list, item.as.s);
     list_ensure_boxed(l);
     if (l->len == l->cap) {
         int64_t cap = l->cap ? l->cap * 2 : 4;
@@ -581,6 +630,10 @@ RdVal rd_list_get(RdVal list, RdVal index) {
     int64_t i = rd_as_i64(index);
     if (i < 0 || i >= list.as.list->len) rd_abort("list index out of bounds");
     if (list.as.list->elem == 1) return rd_i64(list.as.list->idata[i]);
+    if (list.as.list->elem == 2) {
+        RdVal v; v.tag = RD_STR; v.as.s = list.as.list->sdata[i];
+        return v;
+    }
     return list.as.list->data[i];
 }
 
@@ -589,6 +642,10 @@ RdVal rd_list_get_ok(RdVal list, RdVal index) {
     int64_t i = rd_as_i64(index);
     if (i < 0 || i >= list.as.list->len) return rd_err(rd_error(rd_str_lit("list index out of bounds", 24)));
     if (list.as.list->elem == 1) return rd_ok(rd_i64(list.as.list->idata[i]));
+    if (list.as.list->elem == 2) {
+        RdVal v; v.tag = RD_STR; v.as.s = list.as.list->sdata[i];
+        return rd_ok(v);
+    }
     return rd_ok(list.as.list->data[i]);
 }
 
@@ -597,9 +654,12 @@ RdVal rd_list_slice(RdVal list, RdVal start, RdVal end) {
     if (list.tag != RD_LIST) rd_abort("slice needs a list");
     int64_t a = rd_as_i64(start), b = rd_as_i64(end);
     if (a < 0 || b < a || b > list.as.list->len) rd_abort("list slice out of bounds");
-    RdVal out = list.as.list->elem == 1 ? rd_list_new_i64() : rd_list_new();
+    RdVal out = list.as.list->elem == 1 ? rd_list_new_i64()
+        : list.as.list->elem == 2 ? rd_list_new_str()
+        : rd_list_new();
     for (int64_t i = a; i < b; i++) {
         if (list.as.list->elem == 1) rd_list_push_i64(out, list.as.list->idata[i]);
+        else if (list.as.list->elem == 2) rd_list_push_str(out, list.as.list->sdata[i]);
         else rd_list_push(out, list.as.list->data[i]);
     }
     return out;
@@ -794,28 +854,30 @@ RdVal rd_str_len(RdVal s) { return rd_i64(rd_as_str(s).len); }
 RdVal rd_str_split(RdVal s, RdVal sep) {
     RdStr a = rd_as_str(s);
     RdStr b = rd_as_str(sep);
-    RdVal out = rd_list_new();
+    RdVal out = rd_list_new_str();
     if (b.len == 0) {
-        rd_list_push(out, s);
+        rd_list_push_str(out, a);
         return out;
     }
     int64_t start = 0;
     for (int64_t i = 0; i + b.len <= a.len; ) {
         if (memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) {
-            rd_list_push(out, str_view(a.ptr + start, i - start));
+            RdStr part = { a.ptr + start, i - start };
+            rd_list_push_str(out, part);
             i += b.len;
             start = i;
         } else i++;
     }
-    rd_list_push(out, str_view(a.ptr + start, a.len - start));
+    RdStr tail = { a.ptr + start, a.len - start };
+    rd_list_push_str(out, tail);
     return out;
 }
 
 RdVal rd_str_lines(RdVal s) {
     RdVal parts = rd_str_split(s, rd_str_lit("\n", 1));
     if (parts.as.list->len > 0) {
-        RdVal last = parts.as.list->data[parts.as.list->len - 1];
-        if (last.tag == RD_STR && last.as.s.len == 0) parts.as.list->len--;
+        RdStr last = rd_list_get_str(parts, parts.as.list->len - 1);
+        if (last.len == 0) parts.as.list->len--;
     }
     return parts;
 }
@@ -849,7 +911,7 @@ RdVal rd_str_replace(RdVal s, RdVal oldv, RdVal newv) {
     RdVal out = rd_str_lit("", 0);
     for (int64_t i = 0; i < parts.as.list->len; i++) {
         if (i) out = rd_concat(out, newv);
-        out = rd_concat(out, parts.as.list->data[i]);
+        out = rd_concat(out, rd_list_get(parts, rd_i64(i)));
     }
     return out;
 }
