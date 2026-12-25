@@ -48,9 +48,15 @@ typedef struct RdVal {
 
 struct RdList {
     RdVal *data;
+    int64_t *idata;
     int64_t len;
     int64_t cap;
+    int elem; /* 0 = boxed RdVal, 1 = unboxed i64 */
 };
+
+RdVal rd_list_new_i64(void);
+RdVal rd_list_push_i64(RdVal list, int64_t item);
+int64_t rd_list_get_i64(RdVal list, int64_t index);
 
 typedef struct {
     RdStr key_s;

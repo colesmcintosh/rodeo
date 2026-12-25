@@ -384,9 +384,20 @@ impl Gen {
                         return;
                     }
                 }
-                let v = self.emit_expr(value);
-                let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
-                self.locals.insert(name.clone(), ty.clone());
+                if is_i64_list(ty)
+                    && matches!(value.kind, ExprKind::List(ref items) if items.is_empty())
+                {
+                    let _ = writeln!(
+                        self.out,
+                        "    RdVal {} = rd_list_new_i64();",
+                        sanitize(name)
+                    );
+                    self.locals.insert(name.clone(), ty.clone());
+                } else {
+                    let v = self.emit_expr(value);
+                    let _ = writeln!(self.out, "    RdVal {} = {};", sanitize(name), v);
+                    self.locals.insert(name.clone(), ty.clone());
+                }
             }
             Stmt::Assign { target, value, .. } => {
                 if let ExprKind::Ident(name) = &target.kind {
@@ -577,11 +588,20 @@ impl Gen {
                     self.out,
                     "    for (int64_t {i} = 0; {i} < {list}.as.list->len; {i}++) {{"
                 );
-                let _ = writeln!(
-                    self.out,
-                    "        RdVal {} = {list}.as.list->data[{i}];",
-                    sanitize(name)
-                );
+                if self.unbox && is_i64_list(ty) {
+                    let _ = writeln!(
+                        self.out,
+                        "        int64_t {} = rd_list_get_i64({list}, {i});",
+                        native_name(name)
+                    );
+                    self.natives.insert(name.to_string(), Native::I64);
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "        RdVal {} = rd_list_get({list}, rd_i64({i}));",
+                        sanitize(name)
+                    );
+                }
                 self.locals.insert(name.to_string(), ty.clone());
                 if let Some(native) = native_of(ty) {
                     let _ = writeln!(
@@ -752,10 +772,22 @@ impl Gen {
             }
             ExprKind::List(items) => {
                 let t = self.fresh("list");
-                let _ = writeln!(self.out, "    RdVal {t} = rd_list_new();");
-                for item in items {
-                    let v = self.emit_expr(item);
-                    let _ = writeln!(self.out, "    rd_list_push({t}, {v});");
+                let all_i64 = !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| matches!(self.emit_native_peek(item), Some(Native::I64)));
+                if all_i64 {
+                    let _ = writeln!(self.out, "    RdVal {t} = rd_list_new_i64();");
+                    for item in items {
+                        let (_, v) = self.emit_native(item).unwrap();
+                        let _ = writeln!(self.out, "    rd_list_push_i64({t}, {v});");
+                    }
+                } else {
+                    let _ = writeln!(self.out, "    RdVal {t} = rd_list_new();");
+                    for item in items {
+                        let v = self.emit_expr(item);
+                        let _ = writeln!(self.out, "    rd_list_push({t}, {v});");
+                    }
                 }
                 t
             }
@@ -847,10 +879,24 @@ impl Gen {
                 let b = self.emit_expr(base);
                 let i = self.emit_expr(index);
                 let t = self.fresh("idx");
-                let _ = writeln!(
-                    self.out,
-                    "    RdVal {t} = ({b}.tag == RD_MAP) ? rd_map_get({b}, {i}) : rd_list_get({b}, {i});"
-                );
+                if self.expr_is_i64_list(base) {
+                    if let Some((_, iv)) = self.emit_native(index) {
+                        let _ = writeln!(
+                            self.out,
+                            "    RdVal {t} = rd_i64(rd_list_get_i64({b}, {iv}));"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.out,
+                            "    RdVal {t} = rd_i64(rd_list_get_i64({b}, {i}.as.i));"
+                        );
+                    }
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "    RdVal {t} = ({b}.tag == RD_MAP) ? rd_map_get({b}, {i}) : rd_list_get({b}, {i});"
+                    );
+                }
                 t
             }
             ExprKind::Try { expr } => {
@@ -1374,6 +1420,25 @@ impl Gen {
         }
     }
 
+    fn emit_native_peek(&self, expr: &Expr) -> Option<Native> {
+        match &expr.kind {
+            ExprKind::Int(_) => Some(Native::I64),
+            ExprKind::Float(_) => Some(Native::F64),
+            ExprKind::Bool(_) => Some(Native::Bool),
+            ExprKind::Ident(name) => self.natives.get(name).copied(),
+            ExprKind::Group(inner) => self.emit_native_peek(inner),
+            _ => None,
+        }
+    }
+
+    fn expr_is_i64_list(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.locals.get(name).is_some_and(is_i64_list),
+            ExprKind::Group(inner) => self.expr_is_i64_list(inner),
+            _ => false,
+        }
+    }
+
     fn field_offset(&self, base: &Expr, name: &str) -> Option<usize> {
         let ty = self.expr_struct_name(base)?;
         self.structs
@@ -1524,6 +1589,10 @@ fn flatten_add<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         }
         _ => out.push(expr),
     }
+}
+
+fn is_i64_list(ty: &Type) -> bool {
+    matches!(&ty.kind, TypeKind::List(inner) if native_of(inner) == Some(Native::I64))
 }
 
 fn native_of(ty: &Type) -> Option<Native> {

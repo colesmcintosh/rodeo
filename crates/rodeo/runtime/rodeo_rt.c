@@ -413,17 +413,69 @@ RdVal rd_or(RdVal a, RdVal b) {
     return rd_bool(a.as.b || b.as.b);
 }
 
+static void list_ensure_boxed(RdList *l) {
+    if (!l || l->elem == 0) return;
+    RdVal *data = NULL;
+    if (l->cap > 0) {
+        data = (RdVal *)rd_alloc(sizeof(RdVal) * (size_t)l->cap);
+        for (int64_t i = 0; i < l->len; i++) data[i] = rd_i64(l->idata[i]);
+    }
+    l->data = data;
+    l->idata = NULL;
+    l->elem = 0;
+}
+
 RdVal rd_list_new(void) {
     RdList *l = (RdList *)rd_alloc(sizeof(RdList));
     l->data = NULL;
+    l->idata = NULL;
     l->len = 0;
     l->cap = 0;
+    l->elem = 0;
     RdVal v; v.tag = RD_LIST; v.as.list = l; return v;
+}
+
+RdVal rd_list_new_i64(void) {
+    RdList *l = (RdList *)rd_alloc(sizeof(RdList));
+    l->data = NULL;
+    l->idata = NULL;
+    l->len = 0;
+    l->cap = 0;
+    l->elem = 1;
+    RdVal v; v.tag = RD_LIST; v.as.list = l; return v;
+}
+
+RdVal rd_list_push_i64(RdVal list, int64_t item) {
+    if (list.tag != RD_LIST) rd_abort("push needs a list");
+    RdList *l = list.as.list;
+    if (l->elem != 1) {
+        return rd_list_push(list, rd_i64(item));
+    }
+    if (l->len == l->cap) {
+        int64_t cap = l->cap ? l->cap * 2 : 4;
+        int64_t *data = (int64_t *)rd_alloc(sizeof(int64_t) * (size_t)cap);
+        if (l->len) memcpy(data, l->idata, sizeof(int64_t) * (size_t)l->len);
+        l->idata = data;
+        l->cap = cap;
+    }
+    l->idata[l->len++] = item;
+    return rd_void();
+}
+
+int64_t rd_list_get_i64(RdVal list, int64_t index) {
+    if (list.tag != RD_LIST) rd_abort("index needs a list");
+    RdList *l = list.as.list;
+    if (index < 0 || index >= l->len) rd_abort("list index out of bounds");
+    if (l->elem == 1) return l->idata[index];
+    if (l->data[index].tag != RD_I64) rd_abort("expected i64");
+    return l->data[index].as.i;
 }
 
 RdVal rd_list_push(RdVal list, RdVal item) {
     if (list.tag != RD_LIST) rd_abort("push needs a list");
     RdList *l = list.as.list;
+    if (l->elem == 1 && item.tag == RD_I64) return rd_list_push_i64(list, item.as.i);
+    list_ensure_boxed(l);
     if (l->len == l->cap) {
         int64_t cap = l->cap ? l->cap * 2 : 4;
         RdVal *data = (RdVal *)rd_alloc(sizeof(RdVal) * (size_t)cap);
@@ -455,8 +507,19 @@ static int rd_qsort_cmp(const void *a, const void *b) {
     return rd_val_cmp(*(const RdVal *)a, *(const RdVal *)b);
 }
 
+static int i64_cmp(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
 RdVal rd_list_sort(RdVal list) {
     if (list.tag != RD_LIST) rd_abort("sort needs a list");
+    if (list.as.list->elem == 1) {
+        if (list.as.list->len > 1) {
+            qsort(list.as.list->idata, (size_t)list.as.list->len, sizeof(int64_t), i64_cmp);
+        }
+        return rd_void();
+    }
     if (list.as.list->len > 1) {
         qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), rd_qsort_cmp);
     }
@@ -467,6 +530,7 @@ RdVal rd_list_sort_by(RdVal list, RdFn1 key) {
     if (list.tag != RD_LIST) rd_abort("sort_by needs a list");
     if (!key) rd_abort("sort_by needs a named function");
     RdList *l = list.as.list;
+    list_ensure_boxed(l);
     for (int64_t i = 1; i < l->len; i++) {
         RdVal item = l->data[i];
         RdVal k = key(item);
@@ -482,6 +546,7 @@ RdVal rd_list_sort_by(RdVal list, RdFn1 key) {
 
 RdVal rd_str_join(RdVal list, RdVal sep) {
     if (list.tag != RD_LIST) rd_abort("join needs a list");
+    list_ensure_boxed(list.as.list);
     RdStr s = rd_as_str(sep);
     RdVal out = rd_str_lit("", 0);
     for (int64_t i = 0; i < list.as.list->len; i++) {
@@ -513,6 +578,7 @@ RdVal rd_list_get(RdVal list, RdVal index) {
     if (list.tag != RD_LIST) rd_abort("index needs a list");
     int64_t i = rd_as_i64(index);
     if (i < 0 || i >= list.as.list->len) rd_abort("list index out of bounds");
+    if (list.as.list->elem == 1) return rd_i64(list.as.list->idata[i]);
     return list.as.list->data[i];
 }
 
@@ -520,6 +586,7 @@ RdVal rd_list_get_ok(RdVal list, RdVal index) {
     if (list.tag != RD_LIST) rd_abort("get needs a list");
     int64_t i = rd_as_i64(index);
     if (i < 0 || i >= list.as.list->len) return rd_err(rd_error(rd_str_lit("list index out of bounds", 24)));
+    if (list.as.list->elem == 1) return rd_ok(rd_i64(list.as.list->idata[i]));
     return rd_ok(list.as.list->data[i]);
 }
 
@@ -528,14 +595,24 @@ RdVal rd_list_slice(RdVal list, RdVal start, RdVal end) {
     if (list.tag != RD_LIST) rd_abort("slice needs a list");
     int64_t a = rd_as_i64(start), b = rd_as_i64(end);
     if (a < 0 || b < a || b > list.as.list->len) rd_abort("list slice out of bounds");
-    RdVal out = rd_list_new();
-    for (int64_t i = a; i < b; i++) rd_list_push(out, list.as.list->data[i]);
+    RdVal out = list.as.list->elem == 1 ? rd_list_new_i64() : rd_list_new();
+    for (int64_t i = a; i < b; i++) {
+        if (list.as.list->elem == 1) rd_list_push_i64(out, list.as.list->idata[i]);
+        else rd_list_push(out, list.as.list->data[i]);
+    }
     return out;
 }
 
 RdVal rd_list_contains(RdVal list, RdVal item) {
     if (list.tag == RD_STR) return rd_str_contains(list, item);
     if (list.tag != RD_LIST) rd_abort("contains needs a list");
+    if (list.as.list->elem == 1 && item.tag == RD_I64) {
+        for (int64_t i = 0; i < list.as.list->len; i++) {
+            if (list.as.list->idata[i] == item.as.i) return rd_bool(1);
+        }
+        return rd_bool(0);
+    }
+    list_ensure_boxed(list.as.list);
     for (int64_t i = 0; i < list.as.list->len; i++) {
         if (val_eq(list.as.list->data[i], item)) return rd_bool(1);
     }
@@ -1060,6 +1137,7 @@ RdVal rd_proc_run(RdVal args) {
     if (args.tag != RD_LIST || args.as.list->len < 1) {
         return rd_err(rd_error(rd_str_lit("proc.run needs a non-empty argument list", 39)));
     }
+    list_ensure_boxed(args.as.list);
     int64_t n = args.as.list->len;
     char **argv = (char **)rd_alloc(sizeof(char *) * (size_t)(n + 1));
     for (int64_t i = 0; i < n; i++) {
@@ -1268,6 +1346,7 @@ static void *map_worker(void *p) {
 
 RdVal rd_task_map(RdVal list, RdFn1 fn) {
     if (list.tag != RD_LIST) rd_abort("task.map needs a list");
+    list_ensure_boxed(list.as.list);
     int64_t n = list.as.list->len;
     RdVal out = rd_list_new();
     if (n == 0) return out;
@@ -1856,6 +1935,7 @@ static RdVal stringify_inner(RdVal v) {
         case RD_NULL: return rd_str_lit("null", 4);
         case RD_I64: case RD_F64: case RD_BOOL: return rd_str_of(v);
         case RD_LIST: {
+            list_ensure_boxed(v.as.list);
             RdVal out = rd_str_lit("[", 1);
             for (int64_t i = 0; i < v.as.list->len; i++) {
                 if (i) out = rd_concat(out, rd_str_lit(",", 1));
