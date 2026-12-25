@@ -71,6 +71,8 @@ if count > 0 { print("some") } else { print("none") }
 while count < 3 { count = count + 1 }
 ```
 
+`&&` and `||` short-circuit. The right operand is evaluated only when the left operand does not already decide the result.
+
 Literal `{` in a string is written `\{`.
 
 ## Standard library

@@ -168,6 +168,7 @@ From highest to lowest precedence:
 - Integer `/` truncates toward zero. Division or modulo by zero aborts the process with a diagnostic. Check the divisor first.
 - `+` on `str` concatenates.
 - `==` and `!=` work on `i64`, `f64`, `bool`, `str`, `Duration`.
+- `&&` and `||` short-circuit. `a && b` evaluates `b` only when `a` is `true`. `a || b` evaluates `b` only when `a` is `false`. The skipped operand is not evaluated, including index expressions and `?`.
 - No `+=`, `++`, ternary `?:`, or bitwise operators.
 
 `?` unwraps `!T`: on `Ok` it yields `T`; on `Err` it returns that `Error` from the enclosing function. The enclosing function must return `!U`.

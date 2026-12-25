@@ -364,6 +364,29 @@ impl Gen {
         }
     }
 
+    fn emit_short_circuit(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> String {
+        let a = self.emit_expr(left);
+        let tmp = self.fresh("sc");
+        let label = if op == BinaryOp::And { "&&" } else { "||" };
+        let _ = writeln!(self.out, "    RdVal {tmp} = {a};");
+        let _ = writeln!(
+            self.out,
+            "    if ({tmp}.tag != RD_BOOL) rd_abort(\"{label} needs bool\");"
+        );
+        let saved = std::mem::take(&mut self.out);
+        let b = self.emit_expr(right);
+        let right_stmts = std::mem::replace(&mut self.out, saved);
+        if op == BinaryOp::And {
+            let _ = writeln!(self.out, "    if ({tmp}.as.b) {{");
+        } else {
+            let _ = writeln!(self.out, "    if (!{tmp}.as.b) {{");
+        }
+        self.out.push_str(&right_stmts);
+        let _ = writeln!(self.out, "        {tmp} = {b};");
+        self.out.push_str("    }\n");
+        tmp
+    }
+
     fn emit_expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Int(v) => format!("rd_i64({v})"),
@@ -435,6 +458,9 @@ impl Gen {
                     UnaryOp::Not => format!("rd_not({v})"),
                 }
             }
+            ExprKind::Binary { op, left, right } if matches!(op, BinaryOp::And | BinaryOp::Or) => {
+                self.emit_short_circuit(*op, left, right)
+            }
             ExprKind::Binary { op, left, right } => {
                 let a = self.emit_expr(left);
                 let b = self.emit_expr(right);
@@ -450,8 +476,7 @@ impl Gen {
                     BinaryOp::Le => "rd_le",
                     BinaryOp::Gt => "rd_gt",
                     BinaryOp::Ge => "rd_ge",
-                    BinaryOp::And => "rd_and",
-                    BinaryOp::Or => "rd_or",
+                    BinaryOp::And | BinaryOp::Or => unreachable!(),
                 };
                 format!("{f}({a}, {b})")
             }
