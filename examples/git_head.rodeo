@@ -1,0 +1,4 @@
+fn main() -> !void {
+    let out: proc.Output = proc.run(["git", "rev-parse", "--is-inside-work-tree"])?
+    print(out.stdout.trim())
+}
