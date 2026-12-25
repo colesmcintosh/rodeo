@@ -92,6 +92,7 @@ match s {
 ```
 
 `0..3` is 0,1,2. `where` filters a `for` loop. `break` / `continue` work.
+`&&` and `||` short-circuit: the right operand runs only when the left operand does not already decide the result. `j > 0 && xs[j - 1] > x` does not read `xs[-1]`.
 
 ## Strings
 
