@@ -1,27 +1,34 @@
-# Rodeo v0 primer (draft)
+# Rodeo v0 primer
 
 Rodeo is a statically typed, ahead-of-time compiled language for AI agents writing fast automations.
 Memory is managed by regions (arenas): no garbage collector, no borrow checker.
-Syntax: curly braces, no semicolons. EVERY binding, parameter, return type, and loop variable is explicitly typed.
+Syntax: curly braces, no semicolons. EVERY binding, parameter, return type, loop variable, and match payload is explicitly typed.
+Source files use `.rodeo`. Full rules: [`SPEC.md`](SPEC.md). Agent one-pager: [`llms.txt`](llms.txt).
 
 ## Bindings
 ```
 let n: i64 = 42
-var count: i64 = 0                 // var = mutable, let = immutable
+var count: i64 = 0                 // var = reassignable, let = frozen name
 let name: str = "rodeo"
 let ok: bool = true
 let ratio: f64 = 0.5
-let xs: [i64] = [1, 2, 3]          // list
+let xs: [i64] = [1, 2, 3]          // list; xs.push(4) is allowed on let
 let m: {str: i64} = {"a": 1}       // map
+let timeout: Duration = 5s         // also 200ms, 2m, 1h
 ```
+
+`let` freezes the binding, not list/map/struct contents.
 
 ## Types
 ```
 struct Repo { name: str, stars: i64 }
 struct User { login: str, repos: [Repo] }
-enum Status { Ok, Failed(msg: str) }
+enum Status { Ready, Failed(msg: str) }
+
+let repo: Repo = Repo { name: "rodeo", stars: 1 }
+let s: Status = Failed(msg: "nope")
 ```
-Primitive types: i64, f64, bool, str, void. `[T]` is a list, `{K: V}` is a map.
+Primitive types: `i64`, `f64`, `bool`, `str`, `void`, `Duration`, `Error`. `[T]` is a list, `{K: V}` is a map. `!T` means `T` or `Error`.
 
 ## Functions and errors
 ```
@@ -32,13 +39,21 @@ fn load(url: str) -> !User {        // !T = returns T or an Error
     return json.parse<User>(res.body)?
 }
 
-fn main() -> !void { ... }
+fn main() -> !void {
+    match load("https://example.com/user.json") {
+        Ok(value: User) => print(value.login),
+        Err(error: Error) => print(error.msg),
+    }
+}
 ```
+
+Construct errors with `Error("message")`. Match `!T` as `Ok(value: T)` / `Err(error: Error)`.
+A `!T` may be stored in a binding and must be consumed by `?`, `match`, or `return`.
 
 ## Control flow
 ```
 match s {
-    Ok => print("ok"),
+    Ready => print("ready"),
     Failed(msg: str) => print(msg),
 }
 
@@ -46,10 +61,35 @@ for repo: Repo in user.repos where repo.stars > 10 {   // where filters the loop
     print("{repo.name}: {repo.stars}")                 // {expr} interpolates inside strings
 }
 
+for i: i64 in 0..3 { print(str(i)) }                  // 0, 1, 2
+
 if count > 0 { print("some") } else { print("none") }
+while count < 3 { count = count + 1 }
 ```
 
+Literal `{` in a string is written `\{`.
+
 ## Standard library
-Modules: `http`, `json`, `fs`, `proc` (run shell commands), `time`, `env`, `task` (concurrency).
-Shown so far: `http.get(url) -> !http.Response` (with a `.body: str` field), `json.parse<T>(s) -> !T`, `print(s)`.
-Other functions are not specified yet.
+Modules are always in scope: `http`, `json`, `fs`, `proc`, `time`, `env`, `task`.
+
+```
+fs.read(path: str) -> !str
+fs.write(path: str, contents: str) -> !void
+fs.walk(path: str) -> ![fs.Entry]          // Entry has path, is_file, is_dir, size
+env.args() -> [str]                       // does not include the program name
+proc.run(args: [str]) -> !proc.Output     // argument list, no shell; nonzero exit is Error
+time.sleep(d: Duration) -> void
+json.parse<T>(s: str) -> !T
+json.stringify<T>(value: T) -> str
+http.get(url: str) -> !http.Response      // Response has status, body, ok; 404 is not an Error
+http.get_timeout(url: str, timeout: Duration) -> !http.Response
+http.post(url: str, body: str) -> !http.Response
+task.spawn(f, arg) -> task.Handle
+task.join(handle)
+task.map(xs, f)                           // parallel map; f is a named function
+```
+
+Methods: `xs.push(x)`, `xs.len()`, `s.lines()`, `s.split(sep)`, `m.keys()`, `m.get_or(k, default)`.
+Parse numbers with `i64.parse(s)` and `f64.parse(s)`. Print with `print(s)`.
+
+Tools: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo corral` (`pkg`).

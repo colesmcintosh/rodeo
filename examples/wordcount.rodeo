@@ -1,0 +1,18 @@
+fn main() -> !void {
+    let args: [str] = env.args()
+    if args.len() < 1 {
+        print("usage: wordcount <file>")
+        return Err(Error("usage: wordcount <file>"))
+    }
+    let body: str = fs.read(args[0])?
+    var lines: i64 = 0
+    var words: i64 = 0
+    for line: str in body.lines() {
+        lines = lines + 1
+        for word: str in line.split(" ") where word.trim() != "" {
+            words = words + 1
+        }
+    }
+    print("lines: {lines}")
+    print("words: {words}")
+}
