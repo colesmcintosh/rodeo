@@ -184,6 +184,44 @@ fn cold_brand_reuses_precompiled_runtime() {
 }
 
 #[test]
+fn hello_binary_does_not_link_libcurl() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rodeo-no-curl-{stamp}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("hello.rodeo");
+    let bin = dir.join("hello");
+    std::fs::write(&src, "fn main() -> !void {\n    print(\"hello\")\n}\n").unwrap();
+    let output = rodeo()
+        .env("RODEO_CACHE", dir.join("cache"))
+        .args(["brand", src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let linked = Command::new("ldd").arg(&bin).output().unwrap();
+        let text = String::from_utf8_lossy(&linked.stdout);
+        assert!(!text.contains("libcurl"), "{text}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let linked = Command::new("otool")
+            .args(["-L", bin.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&linked.stdout);
+        assert!(!text.contains("libcurl"), "{text}");
+    }
+}
+
+#[test]
 fn ride_without_file_names_the_fix() {
     let output = rodeo().arg("ride").output().unwrap();
     assert_eq!(output.status.code(), Some(2));
