@@ -20,6 +20,7 @@ pub fn parse_expression(file: &str, tokens: Vec<Token>) -> ExprParseOutput {
         index: 0,
         diagnostics: Vec::new(),
         allow_struct_lit: true,
+        depth: 0,
     };
     let expr = parser.parse_expr();
     if expr.is_some() && !parser.at_eof() && !matches!(parser.peek_kind(), TokenKind::Newline) {
@@ -43,9 +44,12 @@ pub fn parse(file: &str, tokens: Vec<Token>) -> ParseOutput {
         index: 0,
         diagnostics: Vec::new(),
         allow_struct_lit: true,
+        depth: 0,
     }
     .parse_program()
 }
+
+const MAX_NESTING: u32 = 256;
 
 struct Parser {
     file: String,
@@ -53,6 +57,7 @@ struct Parser {
     index: usize,
     diagnostics: Vec<Diagnostic>,
     allow_struct_lit: bool,
+    depth: u32,
 }
 
 impl Parser {
@@ -213,8 +218,17 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Option<Type> {
+        if !self.enter_nesting() {
+            return None;
+        }
         self.skip_newlines();
         let start = self.peek_span();
+        let ty = self.parse_type_inner(start);
+        self.leave_nesting();
+        ty
+    }
+
+    fn parse_type_inner(&mut self, start: Span) -> Option<Type> {
         if self.check(&TokenKind::Bang) {
             self.bump();
             let inner = self.parse_type()?;
@@ -289,6 +303,15 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Option<Block> {
+        if !self.enter_nesting() {
+            return None;
+        }
+        let block = self.parse_block_inner();
+        self.leave_nesting();
+        block
+    }
+
+    fn parse_block_inner(&mut self) -> Option<Block> {
         let start = self.expect(TokenKind::LBrace, "E0130", "expected `{` to start a block")?;
         self.skip_newlines();
         let mut stmts = Vec::new();
@@ -602,8 +625,31 @@ impl Parser {
         })
     }
 
+    fn enter_nesting(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            self.error(
+                self.peek_span(),
+                "E0166",
+                "expression nesting is too deep",
+                "reduce nested parentheses, lists, or blocks",
+            );
+            return false;
+        }
+        true
+    }
+
+    fn leave_nesting(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
     fn parse_expr(&mut self) -> Option<Expr> {
-        self.parse_or()
+        if !self.enter_nesting() {
+            return None;
+        }
+        let expr = self.parse_or();
+        self.leave_nesting();
+        expr
     }
 
     fn parse_expr_no_struct(&mut self) -> Option<Expr> {
@@ -704,6 +750,15 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Option<Expr> {
+        if !self.enter_nesting() {
+            return None;
+        }
+        let expr = self.parse_unary_inner();
+        self.leave_nesting();
+        expr
+    }
+
+    fn parse_unary_inner(&mut self) -> Option<Expr> {
         if self.check(&TokenKind::Minus) {
             let start = self.bump().span;
             let expr = self.parse_unary()?;
