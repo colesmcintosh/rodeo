@@ -88,6 +88,8 @@ struct Gen {
     fns: HashMap<String, FnSig>,
     current_native_abi: bool,
     locals: HashMap<String, Type>,
+    /// REPL snapshots read locals by their Rodeo names as `RdVal`. Keep boxed
+    /// locals when an epilogue is present so those names stay valid.
     unbox: bool,
 }
 
@@ -603,16 +605,18 @@ impl Gen {
                     );
                 }
                 self.locals.insert(name.to_string(), ty.clone());
-                if let Some(native) = native_of(ty) {
-                    let _ = writeln!(
-                        self.out,
-                        "        {} {} = {}.{};",
-                        native_c_type(native),
-                        native_name(name),
-                        sanitize(name),
-                        native_field(native)
-                    );
-                    self.natives.insert(name.to_string(), native);
+                if self.unbox {
+                    if let Some(native) = native_of(ty) {
+                        let _ = writeln!(
+                            self.out,
+                            "        {} {} = {}.{};",
+                            native_c_type(native),
+                            native_name(name),
+                            sanitize(name),
+                            native_field(native)
+                        );
+                        self.natives.insert(name.to_string(), native);
+                    }
                 }
                 if let Some(filter) = filter {
                     let c = self.emit_expr(filter);
