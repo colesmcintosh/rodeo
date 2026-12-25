@@ -320,8 +320,10 @@ json.stringify<T>(value: T) -> str
 ```
 
 - `T` may be a primitive, list, map with `str` keys, struct, or a combination.
-- Missing struct fields, extra JSON fields, and type mismatches are `Error`.
-- JSON `null` is an `Error` (no optional type).
+- Unknown or extra JSON object fields are ignored when parsing into a struct. Real APIs send extra fields.
+- A declared struct field that is missing is an `Error`.
+- JSON `null` is an `Error` for a declared field (no optional type). Extra fields may be `null`.
+- Type mismatches are `Error`.
 - Struct field names match JSON object keys exactly.
 
 ### `http`

@@ -28,7 +28,8 @@ typedef enum {
     RD_STRUCT,
     RD_ENUM,
     RD_OK,
-    RD_ERR
+    RD_ERR,
+    RD_NULL
 } RdTag;
 
 typedef struct RdVal {

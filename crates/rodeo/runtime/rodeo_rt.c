@@ -995,6 +995,10 @@ static RdVal json_parse_value(JsonParser *j, const char *desc) {
         return rd_void();
     }
     if (*j->p == 'n' && strncmp(j->p, "null", 4) == 0) {
+        j->p += 4;
+        if (strcmp(desc, "any") == 0) {
+            RdVal v; v.tag = RD_NULL; v.as.i = 0; return v;
+        }
         j->err = "JSON null is not allowed";
         return rd_void();
     }
@@ -1070,6 +1074,10 @@ static RdVal json_parse_value(JsonParser *j, const char *desc) {
 
 static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
     if (strcmp(desc, "any") == 0) return raw;
+    if (raw.tag == RD_NULL) {
+        j->err = "JSON null is not allowed";
+        return rd_void();
+    }
     if (strncmp(desc, "struct:", 7) == 0) {
         if (raw.tag != RD_MAP) { j->err = "expected JSON object for struct"; return rd_void(); }
         // struct:Name:field=type,field=type
@@ -1129,6 +1137,10 @@ static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
                 return rd_void();
             }
             RdVal fv = rd_map_get(raw, key);
+            if (fv.tag == RD_NULL) {
+                j->err = "JSON null is not allowed";
+                return rd_void();
+            }
             RdVal conv = json_convert(j, fv, fty);
             if (j->err) return rd_void();
             rd_struct_set(st, i++, fname[0] ? rd_as_str(key).ptr : fname, conv);
@@ -1136,7 +1148,6 @@ static RdVal json_convert(JsonParser *j, RdVal raw, const char *desc) {
             st.as.st->names[i - 1] = rd_as_str(rd_str_lit(fname, (int64_t)strlen(fname))).ptr;
             q = comma ? comma + 1 : q + strlen(q);
         }
-        if (raw.as.map->len != n) { j->err = "extra JSON field"; return rd_void(); }
         return st;
     }
     if (desc[0] == '[') {
@@ -1204,6 +1215,7 @@ static RdVal stringify_inner(RdVal v) {
             }
             return rd_concat(out, rd_str_lit("\"", 1));
         }
+        case RD_NULL: return rd_str_lit("null", 4);
         case RD_I64: case RD_F64: case RD_BOOL: return rd_str_of(v);
         case RD_LIST: {
             RdVal out = rd_str_lit("[", 1);
