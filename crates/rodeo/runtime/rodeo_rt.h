@@ -63,6 +63,8 @@ struct RdMap {
     RdMapEntry *data;
     int64_t len;
     int64_t cap;
+    int64_t *buckets;
+    int64_t nbuckets;
 };
 
 struct RdStruct {
