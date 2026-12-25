@@ -13,41 +13,54 @@
 #include <time.h>
 #include <unistd.h>
 
-static char *arena = NULL;
-static size_t arena_cap = 0;
-static size_t arena_len = 0;
+typedef struct ArenaBlock {
+    struct ArenaBlock *next;
+    size_t cap;
+    size_t len;
+} ArenaBlock;
+
+static ArenaBlock *arena_head = NULL;
 static int g_argc = 0;
 static char **g_argv = NULL;
 static pthread_mutex_t arena_mu = PTHREAD_MUTEX_INITIALIZER;
 
-void rd_init(int argc, char **argv) {
-    g_argc = argc;
-    g_argv = argv;
-    arena_cap = 1024 * 1024;
-    arena = (char *)malloc(arena_cap);
-    if (!arena) {
+static ArenaBlock *arena_new_block(size_t need) {
+    size_t cap = 1024 * 1024;
+    while (cap < need) {
+        if (cap > SIZE_MAX / 2) {
+            cap = need;
+            break;
+        }
+        cap *= 2;
+    }
+    ArenaBlock *block = (ArenaBlock *)malloc(sizeof(ArenaBlock) + cap);
+    if (!block) {
         fprintf(stderr, "error: out of memory\n");
         exit(1);
     }
+    block->next = NULL;
+    block->cap = cap;
+    block->len = 0;
+    return block;
+}
+
+void rd_init(int argc, char **argv) {
+    g_argc = argc;
+    g_argv = argv;
+    arena_head = arena_new_block(1024 * 1024);
 }
 
 void *rd_alloc(size_t n) {
     pthread_mutex_lock(&arena_mu);
     n = (n + 7u) & ~7u;
-    if (arena_len + n > arena_cap) {
-        size_t next = arena_cap * 2;
-        while (next < arena_len + n) next *= 2;
-        char *grown = (char *)realloc(arena, next);
-        if (!grown) {
-            pthread_mutex_unlock(&arena_mu);
-            fprintf(stderr, "error: out of memory\n");
-            exit(1);
-        }
-        arena = grown;
-        arena_cap = next;
+    if (!arena_head) arena_head = arena_new_block(n);
+    if (arena_head->len + n > arena_head->cap) {
+        ArenaBlock *block = arena_new_block(n);
+        block->next = arena_head;
+        arena_head = block;
     }
-    void *p = arena + arena_len;
-    arena_len += n;
+    void *p = (char *)(arena_head + 1) + arena_head->len;
+    arena_head->len += n;
     memset(p, 0, n);
     pthread_mutex_unlock(&arena_mu);
     return p;

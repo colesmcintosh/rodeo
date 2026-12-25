@@ -170,6 +170,60 @@ fn ride_task_map() {
 }
 
 #[test]
+fn ride_string_concat_loop_600() {
+    let path = write_src(
+        "concat600.rodeo",
+        "fn main() -> !void {\n    var s: str = \"\"\n    for i: i64 in 0..600 {\n        s = s + \"0123456789\"\n    }\n    print(str(s.len()))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "6000\n");
+}
+
+#[test]
+fn ride_list_push_stress() {
+    let path = write_src(
+        "listpush.rodeo",
+        "fn main() -> !void {\n    var xs: [i64] = []\n    for i: i64 in 0..1000000 {\n        xs.push(i)\n    }\n    print(str(xs.len()))\n    print(str(xs[999999]))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n999999\n");
+}
+
+#[test]
+fn ride_task_arena_growth() {
+    let path = write_src(
+        "taskarena.rodeo",
+        "fn work(x: i64) -> str {\n    var s: str = \"\"\n    for i: i64 in 0..3000 {\n        s = s + \"0123456789\"\n    }\n    return s\n}\nfn main() -> !void {\n    let xs: [i64] = [1, 2, 3, 4, 5, 6, 7, 8]\n    let ys: [str] = task.map(xs, work)\n    var total: i64 = 0\n    for y: str in ys {\n        total = total + y.len()\n    }\n    print(str(total))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "240000\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",
