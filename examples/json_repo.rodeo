@@ -1,0 +1,7 @@
+struct Repo { name: str, stars: i64 }
+
+fn main() -> !void {
+    let raw: str = fs.read("examples/repo.json")?
+    let repo: Repo = json.parse<Repo>(raw)?
+    print("{repo.name}: {repo.stars}")
+}
