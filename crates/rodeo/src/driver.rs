@@ -63,6 +63,7 @@ pub fn compile_source(
             rt_c.to_str().unwrap(),
             "-I",
             work.to_str().unwrap(),
+            "-pthread",
         ])
         .status()
         .map_err(|err| {

@@ -465,6 +465,29 @@ impl Gen {
             let v = argv.first().cloned().unwrap_or_else(|| "rd_void()".into());
             return format!("rd_json_stringify({v})");
         }
+        if call_name(callee).as_deref() == Some("task.spawn") {
+            let f = match args.first().map(|a| &a.value.kind) {
+                Some(ExprKind::Ident(n)) => format!("rd_fn_{}", sanitize(n)),
+                _ => "NULL".into(),
+            };
+            let arg = argv.get(1).cloned().unwrap_or_else(|| "rd_void()".into());
+            return format!("rd_task_spawn({f}, {arg})");
+        }
+        if call_name(callee).as_deref() == Some("task.join") {
+            let h = argv.first().cloned().unwrap_or_else(|| "rd_void()".into());
+            return format!("rd_task_join({h})");
+        }
+        if call_name(callee).as_deref() == Some("task.map") {
+            let xs = argv
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "rd_list_new()".into());
+            let f = match args.get(1).map(|a| &a.value.kind) {
+                Some(ExprKind::Ident(n)) => format!("rd_fn_{}", sanitize(n)),
+                _ => "NULL".into(),
+            };
+            return format!("rd_task_map({xs}, {f})");
+        }
         if let Some(name) = call_name(callee) {
             if name == "Ok" {
                 return format!(

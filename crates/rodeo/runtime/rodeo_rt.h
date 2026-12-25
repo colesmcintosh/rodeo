@@ -173,4 +173,9 @@ RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
 RdVal rd_json_parse(RdVal s, const char *desc);
 RdVal rd_json_stringify(RdVal v);
 
+typedef RdVal (*RdFn1)(RdVal);
+RdVal rd_task_spawn(RdFn1 fn, RdVal arg);
+RdVal rd_task_join(RdVal handle);
+RdVal rd_task_map(RdVal list, RdFn1 fn);
+
 #endif

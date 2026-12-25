@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -17,6 +18,7 @@ static size_t arena_cap = 0;
 static size_t arena_len = 0;
 static int g_argc = 0;
 static char **g_argv = NULL;
+static pthread_mutex_t arena_mu = PTHREAD_MUTEX_INITIALIZER;
 
 void rd_init(int argc, char **argv) {
     g_argc = argc;
@@ -30,12 +32,14 @@ void rd_init(int argc, char **argv) {
 }
 
 void *rd_alloc(size_t n) {
+    pthread_mutex_lock(&arena_mu);
     n = (n + 7u) & ~7u;
     if (arena_len + n > arena_cap) {
         size_t next = arena_cap * 2;
         while (next < arena_len + n) next *= 2;
         char *grown = (char *)realloc(arena, next);
         if (!grown) {
+            pthread_mutex_unlock(&arena_mu);
             fprintf(stderr, "error: out of memory\n");
             exit(1);
         }
@@ -45,6 +49,7 @@ void *rd_alloc(size_t n) {
     void *p = arena + arena_len;
     arena_len += n;
     memset(p, 0, n);
+    pthread_mutex_unlock(&arena_mu);
     return p;
 }
 
@@ -776,10 +781,100 @@ RdVal rd_time_now_ms(void) {
 RdVal rd_time_duration_ms(RdVal d) {
     return rd_i64(rd_as_i64(d));
 }
-RdVal rd_http_get(RdVal url) { (void)url; return unimplemented("http.get"); }
-RdVal rd_http_get_timeout(RdVal url, RdVal timeout) { (void)url; (void)timeout; return unimplemented("http.get_timeout"); }
-RdVal rd_http_post(RdVal url, RdVal body) { (void)url; (void)body; return unimplemented("http.post"); }
-RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { (void)url; (void)body; (void)timeout; return unimplemented("http.post_timeout"); }
+static RdVal http_request(RdVal url, int is_post, RdVal body, int64_t timeout_ms) {
+    RdStr u = rd_as_str(url);
+    RdVal args = rd_list_new();
+    rd_list_push(args, rd_str_lit("curl", 4));
+    rd_list_push(args, rd_str_lit("-sS", 3));
+    rd_list_push(args, rd_str_lit("-L", 2));
+    rd_list_push(args, rd_str_lit("--max-time", 10));
+    char tbuf[32];
+    double secs = timeout_ms / 1000.0;
+    if (secs < 0.001) secs = 0.001;
+    snprintf(tbuf, sizeof tbuf, "%.3f", secs);
+    rd_list_push(args, rd_str_lit(tbuf, (int64_t)strlen(tbuf)));
+    rd_list_push(args, rd_str_lit("-w", 2));
+    rd_list_push(args, rd_str_lit("\n%{http_code}", 12));
+    if (is_post) {
+        rd_list_push(args, rd_str_lit("-X", 2));
+        rd_list_push(args, rd_str_lit("POST", 4));
+        rd_list_push(args, rd_str_lit("-H", 2));
+        rd_list_push(args, rd_str_lit("Content-Type: text/plain", 24));
+        rd_list_push(args, rd_str_lit("--data-binary", 13));
+        rd_list_push(args, body);
+    }
+    rd_list_push(args, url);
+    (void)u;
+    RdVal ran = rd_proc_run(args);
+    if (ran.tag == RD_ERR) return ran;
+    RdVal out = rd_struct_get(ran.tag == RD_OK ? ran.as.st->fields[0] : ran, "stdout");
+    RdStr s = rd_as_str(out);
+    int64_t split = s.len;
+    while (split > 0 && s.ptr[split - 1] != '\n') split--;
+    if (split == 0) return rd_err(rd_error(rd_str_lit("http response missing status", 28)));
+    RdVal body_s = rd_str_lit(s.ptr, split - 1);
+    int64_t status = strtoll(s.ptr + split, NULL, 10);
+    RdVal resp = rd_struct_new("http.Response", 3);
+    rd_struct_set(resp, 0, "status", rd_i64(status));
+    rd_struct_set(resp, 1, "body", body_s);
+    rd_struct_set(resp, 2, "ok", rd_bool(status >= 200 && status <= 299));
+    return rd_ok(resp);
+}
+
+RdVal rd_http_get(RdVal url) { return http_request(url, 0, rd_void(), 30000); }
+RdVal rd_http_get_timeout(RdVal url, RdVal timeout) { return http_request(url, 0, rd_void(), rd_as_i64(timeout)); }
+RdVal rd_http_post(RdVal url, RdVal body) { return http_request(url, 1, body, 30000); }
+RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { return http_request(url, 1, body, rd_as_i64(timeout)); }
+
+typedef RdVal (*RdFn1)(RdVal);
+
+typedef struct {
+    pthread_t thread;
+    RdFn1 fn;
+    RdVal arg;
+    RdVal result;
+    int done;
+} RdTask;
+
+static void *task_trampoline(void *p) {
+    RdTask *t = (RdTask *)p;
+    t->result = t->fn(t->arg);
+    t->done = 1;
+    return NULL;
+}
+
+RdVal rd_task_spawn(RdFn1 fn, RdVal arg) {
+    RdTask *t = (RdTask *)rd_alloc(sizeof(RdTask));
+    t->fn = fn;
+    t->arg = arg;
+    t->done = 0;
+    t->result = rd_void();
+    pthread_create(&t->thread, NULL, task_trampoline, t);
+    RdVal v = rd_struct_new("task.Handle", 1);
+    rd_struct_set(v, 0, "ptr", rd_i64((int64_t)(intptr_t)t));
+    return v;
+}
+
+RdVal rd_task_join(RdVal handle) {
+    int64_t ptr = rd_struct_get(handle, "ptr").as.i;
+    RdTask *t = (RdTask *)(intptr_t)ptr;
+    pthread_join(t->thread, NULL);
+    return t->result;
+}
+
+RdVal rd_task_map(RdVal list, RdFn1 fn) {
+    if (list.tag != RD_LIST) rd_abort("task.map needs a list");
+    int64_t n = list.as.list->len;
+    RdVal handles = rd_list_new();
+    for (int64_t i = 0; i < n; i++) {
+        rd_list_push(handles, rd_task_spawn(fn, list.as.list->data[i]));
+    }
+    RdVal out = rd_list_new();
+    for (int64_t i = 0; i < n; i++) {
+        rd_list_push(out, rd_task_join(handles.as.list->data[i]));
+    }
+    return out;
+}
 typedef struct {
     const char *p;
     const char *err;

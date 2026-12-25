@@ -152,6 +152,24 @@ fn ride_json_struct() {
 }
 
 #[test]
+fn ride_task_map() {
+    let path = write_src(
+        "task.rodeo",
+        "fn double(n: i64) -> i64 {\n    return n + n\n}\nfn main() -> !void {\n    let xs: [i64] = task.map([1, 2, 3], double)\n    print(str(xs[0] + xs[1] + xs[2]))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "12\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",
