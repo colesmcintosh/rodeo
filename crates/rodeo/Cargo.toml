@@ -1,0 +1,15 @@
+[package]
+name = "rodeo"
+description = "Rodeo compiler and CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rodeo"
+path = "src/main.rs"
+
+[lib]
+name = "rodeo"
+path = "src/lib.rs"

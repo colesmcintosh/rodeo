@@ -68,7 +68,7 @@ fn main() -> !void {
 
 ## Status
 
-**Rodeo is in early design. There is nothing to run yet.** No compiler, interpreter, or toolchain exists, and the syntax shown here is provisional. Design decisions, with dates and reasoning, are recorded in [DESIGN.md](DESIGN.md).
+**Rodeo is in early design. There is nothing to run yet.** No compiler, interpreter, or toolchain exists, and the syntax shown here is provisional.
 
 ## Roadmap
 
