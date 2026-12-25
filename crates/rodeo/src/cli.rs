@@ -166,10 +166,10 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Corral => cmd_corral(&invocation.args),
-        Command::Ride => cmd_not_ready("ride", "run", &invocation.args),
-        Command::Brand => cmd_not_ready("brand", "build", &invocation.args),
-        Command::Wrangle => cmd_not_ready("wrangle", "fmt", &invocation.args),
-        Command::Rope => cmd_not_ready("rope", "check", &invocation.args),
+        Command::Ride => cmd_ride(&invocation.args),
+        Command::Brand => cmd_brand(&invocation.args),
+        Command::Wrangle => cmd_wrangle(&invocation.args),
+        Command::Rope => cmd_rope(&invocation.args),
     }
 }
 
@@ -184,26 +184,176 @@ fn cmd_corral(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn cmd_not_ready(themed: &str, alias: &str, args: &[String]) -> ExitCode {
+fn cmd_ride(args: &[String]) -> ExitCode {
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!(
-            "rodeo {themed} ({alias}) — {}",
-            parse_command(themed).unwrap().summary()
-        );
+        println!("rodeo ride (run) — compile and run a .rodeo file");
+        println!("usage: rodeo ride file.rodeo [-- args...]");
         return ExitCode::SUCCESS;
     }
-    if args.is_empty() {
+    let Some((path, rest)) = split_file_args(args) else {
         let _ = writeln!(
             io::stderr(),
-            "error: `rodeo {themed}` needs a .rodeo file\nfix: rodeo {themed} script.rodeo"
+            "error: `rodeo ride` needs a .rodeo file\nfix: rodeo ride script.rodeo"
         );
         return ExitCode::from(2);
+    };
+    match crate::driver::compile_file(std::path::Path::new(&path), None) {
+        Ok(ok) => ExitCode::from(crate::driver::run_binary(&ok.binary, &rest) as u8),
+        Err(diags) => {
+            crate::driver::print_diags(&path, &diags, false);
+            ExitCode::from(1)
+        }
     }
-    let _ = writeln!(
-        io::stderr(),
-        "error: `rodeo {themed}` is not implemented yet in this build\nfix: wait for the compiler backend; the command name and alias `{alias}` are reserved"
-    );
-    ExitCode::from(1)
+}
+
+fn cmd_brand(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("rodeo brand (build) — compile a .rodeo file to a native binary");
+        println!("usage: rodeo brand file.rodeo [-o path]");
+        return ExitCode::SUCCESS;
+    }
+    let mut out: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "-o" {
+            if i + 1 >= args.len() {
+                let _ = writeln!(
+                    io::stderr(),
+                    "error: `-o` needs a path\nfix: rodeo brand file.rodeo -o out"
+                );
+                return ExitCode::from(2);
+            }
+            out = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if !args[i].starts_with('-') && path.is_none() {
+            path = Some(args[i].clone());
+        }
+        i += 1;
+    }
+    let Some(path) = path else {
+        let _ = writeln!(
+            io::stderr(),
+            "error: `rodeo brand` needs a .rodeo file\nfix: rodeo brand script.rodeo -o script"
+        );
+        return ExitCode::from(2);
+    };
+    let out_path = out.unwrap_or_else(|| {
+        std::path::Path::new(&path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("a.out")
+            .to_string()
+    });
+    match crate::driver::compile_file(
+        std::path::Path::new(&path),
+        Some(std::path::Path::new(&out_path)),
+    ) {
+        Ok(ok) => {
+            println!("{}", ok.binary.display());
+            ExitCode::SUCCESS
+        }
+        Err(diags) => {
+            crate::driver::print_diags(&path, &diags, false);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn split_file_args(args: &[String]) -> Option<(String, Vec<String>)> {
+    let mut path = None;
+    let mut rest = Vec::new();
+    let mut after = false;
+    for a in args {
+        if a == "--" {
+            after = true;
+            continue;
+        }
+        if after {
+            rest.push(a.clone());
+        } else if path.is_none() && !a.starts_with('-') {
+            path = Some(a.clone());
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    path.map(|p| (p, rest))
+}
+
+fn cmd_rope(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("rodeo rope (check) — type-check a .rodeo file");
+        println!("usage: rodeo rope [--json] file.rodeo");
+        return ExitCode::SUCCESS;
+    }
+    let json = args.iter().any(|a| a == "--json");
+    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
+        let _ = writeln!(
+            io::stderr(),
+            "error: `rodeo rope` needs a .rodeo file\nfix: rodeo rope script.rodeo"
+        );
+        return ExitCode::from(2);
+    };
+    let source = match crate::driver::read_source(std::path::Path::new(path)) {
+        Ok(s) => s,
+        Err(diags) => {
+            crate::driver::print_diags(path, &diags, json);
+            return ExitCode::from(1);
+        }
+    };
+    let (diagnostics, _) = crate::check::compile_check(path, &source);
+    if json {
+        print!("{}", crate::diag::render_json(path, &diagnostics));
+    } else if diagnostics.is_empty() {
+        println!("ok");
+    } else {
+        eprint!("{}", crate::diag::render_human(&diagnostics));
+    }
+    if diagnostics.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn cmd_wrangle(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("rodeo wrangle (fmt) — format a .rodeo file");
+        println!("usage: rodeo wrangle file.rodeo");
+        return ExitCode::SUCCESS;
+    }
+    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
+        let _ = writeln!(
+            io::stderr(),
+            "error: `rodeo wrangle` needs a .rodeo file\nfix: rodeo wrangle script.rodeo"
+        );
+        return ExitCode::from(2);
+    };
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = writeln!(
+                io::stderr(),
+                "error: cannot read `{path}`: {err}\nfix: pass a readable .rodeo file"
+            );
+            return ExitCode::from(1);
+        }
+    };
+    match crate::fmt::format_source(path, &source) {
+        Ok(formatted) => {
+            if let Err(err) = std::fs::write(path, formatted) {
+                let _ = writeln!(io::stderr(), "error: cannot write `{path}`: {err}");
+                return ExitCode::from(1);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(diags) => {
+            crate::driver::print_diags(path, &diags, false);
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Convenience used by tests and `main`.

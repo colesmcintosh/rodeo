@@ -68,7 +68,7 @@ fn main() -> !void {
 - Parameter types and the return type are required.
 - `main` takes no parameters. Its return type is `void` or `!void`.
 - If `main` returns `Error`, the runtime prints `error: {msg}` to stderr and exits with status 1.
-- A function whose return type is not `void` must return a value on every path.
+- A function whose return type is not `void` or `!void` must return a value on every path. A `!void` function that reaches the end of its body succeeds.
 - Recursion is allowed.
 
 ## 5. Structs, enums, and literals
@@ -146,6 +146,7 @@ match status {
 - Interpolation: `{expr}` inside a string. `expr` is an identifier, field access, index, or a call. The value is converted with the same rules as `str(...)`.
 - Literal braces: `\{` and `\}`. `"{{"` is not an escape; write `"\{{"`.
 - `s.len()` is the length in bytes.
+- `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows the string buffer in place when it is the most recent allocation.
 - Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets.
 
 ## 9. Operators
@@ -210,6 +211,7 @@ Lists `[T]`:
 
 Maps `{K: V}`:
 
+- hash maps with amortized O(1) insert and lookup
 - literal: `{"a": 1}`, `{}` needs a type from context
 - `m.len() -> i64`
 - `m[k] -> V` (aborts if `k` is missing)
@@ -264,7 +266,7 @@ fs.write(path: str, contents: str) -> !void
 fs.append(path: str, contents: str) -> !void
 fs.exists(path: str) -> bool
 fs.remove(path: str) -> !void
-fs.mkdir(path: str) -> !void
+fs.mkdir(path: str) -> !void   // creates parent directories
 fs.walk(path: str) -> ![fs.Entry]
 ```
 
@@ -320,8 +322,10 @@ json.stringify<T>(value: T) -> str
 ```
 
 - `T` may be a primitive, list, map with `str` keys, struct, or a combination.
-- Missing struct fields, extra JSON fields, and type mismatches are `Error`.
-- JSON `null` is an `Error` (no optional type).
+- Unknown or extra JSON object fields are ignored when parsing into a struct. Real APIs send extra fields.
+- A declared struct field that is missing is an `Error`.
+- JSON `null` is an `Error` for a declared field (no optional type). Extra fields may be `null`.
+- Type mismatches are `Error`.
 - Struct field names match JSON object keys exactly.
 
 ### `http`
@@ -343,6 +347,7 @@ struct http.Response { status: i64, body: str, ok: bool }
 - HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
 - Network failure and timeout are `Error`.
 - `http.post` sends `Content-Type: text/plain`.
+- HTTP uses the system `curl` binary. `curl` must be on `PATH`.
 
 ### `task`
 
