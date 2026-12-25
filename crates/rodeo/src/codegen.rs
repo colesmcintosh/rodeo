@@ -1311,13 +1311,13 @@ impl Gen {
             TypeKind::List(inner) => {
                 let elem = self.json_read_expr(inner);
                 format!(
-                    "    if (!rd_json_take(j, '[')) {{ j->err = \"JSON array does not match expected type\"; return rd_void(); }}\n    RdVal list = rd_list_new();\n    rd_json_ws(j);\n    if (*j->p == ']') {{ j->p++; return list; }}\n    for (;;) {{\n        RdVal item = {elem};\n        if (j->err) return rd_void();\n        rd_list_push(list, item);\n        rd_json_ws(j);\n        if (*j->p == ',') {{ j->p++; continue; }}\n        if (*j->p == ']') {{ j->p++; return list; }}\n        j->err = \"expected `,` or `]` in JSON array\";\n        return rd_void();\n    }}\n"
+                    "    if (!rd_json_take(j, '[')) {{ rd_json_fail(j, \"array\"); return rd_void(); }}\n    RdVal list = rd_list_new();\n    rd_json_ws(j);\n    if (*j->p == ']') {{ j->p++; return list; }}\n    int64_t _ji = 0;\n    for (;;) {{\n        rd_json_path_index(j, _ji);\n        RdVal item = {elem};\n        rd_json_path_pop(j);\n        if (j->err) return rd_void();\n        rd_list_push(list, item);\n        _ji++;\n        rd_json_ws(j);\n        if (*j->p == ',') {{ j->p++; continue; }}\n        if (*j->p == ']') {{ j->p++; return list; }}\n        j->err = \"expected `,` or `]` in JSON array\";\n        return rd_void();\n    }}\n"
                 )
             }
             TypeKind::Map { value, .. } => {
                 let elem = self.json_read_expr(value);
                 format!(
-                    "    if (!rd_json_take(j, '{{')) {{ j->err = \"JSON object does not match expected type\"; return rd_void(); }}\n    RdVal map = rd_map_new();\n    rd_json_ws(j);\n    if (*j->p != '}}') {{\n        for (;;) {{\n            RdVal key = rd_json_read_str(j);\n            if (j->err) return rd_void();\n            if (!rd_json_take(j, ':')) {{ j->err = \"expected `:` in JSON object\"; return rd_void(); }}\n            RdVal val = {elem};\n            if (j->err) return rd_void();\n            rd_map_set(map, key, val);\n            rd_json_ws(j);\n            if (*j->p == ',') {{ j->p++; continue; }}\n            break;\n        }}\n    }}\n    if (!rd_json_take(j, '}}')) {{ j->err = \"expected `}}` in JSON object\"; return rd_void(); }}\n    return map;\n"
+                    "    if (!rd_json_take(j, '{{')) {{ rd_json_fail(j, \"object\"); return rd_void(); }}\n    RdVal map = rd_map_new();\n    rd_json_ws(j);\n    if (*j->p != '}}') {{\n        for (;;) {{\n            RdVal key = rd_json_read_str(j);\n            if (j->err) return rd_void();\n            if (!rd_json_take(j, ':')) {{ j->err = \"expected `:` in JSON object\"; return rd_void(); }}\n            rd_json_path_field(j, key.as.s.ptr, key.as.s.len);\n            RdVal val = {elem};\n            rd_json_path_pop(j);\n            if (j->err) return rd_void();\n            rd_map_set(map, key, val);\n            rd_json_ws(j);\n            if (*j->p == ',') {{ j->p++; continue; }}\n            break;\n        }}\n    }}\n    if (!rd_json_take(j, '}}')) {{ j->err = \"expected `}}` in JSON object\"; return rd_void(); }}\n    return map;\n"
                 )
             }
             TypeKind::Named { name, .. } => {
@@ -1363,7 +1363,7 @@ impl Gen {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "    if (!rd_json_take(j, '{{')) {{ j->err = \"expected JSON object for struct\"; return rd_void(); }}"
+            "    if (!rd_json_take(j, '{{')) {{ rd_json_fail(j, \"object\"); return rd_void(); }}"
         );
         let _ = writeln!(
             out,
@@ -1397,10 +1397,17 @@ impl Gen {
                 escape_c(fname),
                 fname.len()
             );
+            let _ = writeln!(
+                out,
+                "                rd_json_path_field(j, \"{}\", {});",
+                escape_c(fname),
+                fname.len()
+            );
             let _ = writeln!(out, "                RdVal fv = {read};");
+            out.push_str("                rd_json_path_pop(j);\n");
             out.push_str("                if (j->err) return rd_void();\n");
             out.push_str(
-                "                if (fv.tag == RD_NULL) { j->err = \"JSON null is not allowed\"; return rd_void(); }\n",
+                "                if (fv.tag == RD_NULL) { rd_json_fail_got(j, \"value\", \"null\"); return rd_void(); }\n",
             );
             let _ = writeln!(
                 out,
@@ -1426,10 +1433,12 @@ impl Gen {
         out.push_str(
             "    if (!rd_json_take(j, '}')) { j->err = \"expected `}` in JSON object\"; return rd_void(); }\n",
         );
-        for i in 0..fields.len() {
+        for (i, (fname, _)) in fields.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "    if (!seen_{i}) {{ j->err = \"missing JSON field\"; return rd_void(); }}"
+                "    if (!seen_{i}) {{ rd_json_fail_missing(j, \"{}\", {}); return rd_void(); }}",
+                escape_c(fname),
+                fname.len()
             );
         }
         out.push_str("    return st;\n");

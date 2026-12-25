@@ -196,6 +196,11 @@ RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
 typedef struct {
     const char *p;
     const char *err;
+    char *err_buf;
+    char path[256];
+    int path_len;
+    int path_mark[32];
+    int path_depth;
 } RdJson;
 
 void rd_json_init(RdJson *j, RdVal s);
@@ -209,6 +214,12 @@ RdVal rd_json_read_bool(RdJson *j);
 void rd_json_skip_value(RdJson *j);
 int rd_json_read_key(RdJson *j, const char **name, int64_t *len);
 RdVal rd_json_read_desc(RdJson *j, const char *desc);
+void rd_json_path_field(RdJson *j, const char *name, int64_t len);
+void rd_json_path_index(RdJson *j, int64_t index);
+void rd_json_path_pop(RdJson *j);
+void rd_json_fail(RdJson *j, const char *expected);
+void rd_json_fail_got(RdJson *j, const char *expected, const char *got);
+void rd_json_fail_missing(RdJson *j, const char *field, int64_t len);
 RdVal rd_json_parse(RdVal s, const char *desc);
 RdVal rd_json_stringify(RdVal v);
 
