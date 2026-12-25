@@ -1,0 +1,103 @@
+use std::fs;
+use std::process::Command;
+
+fn rodeo() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rodeo"))
+}
+
+fn write_src(name: &str, src: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("rodeo-e2e");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, src).unwrap();
+    path
+}
+
+#[test]
+fn ride_hello() {
+    let path = write_src(
+        "hello.rodeo",
+        "fn main() -> !void {\n    print(\"hello\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n");
+}
+
+#[test]
+fn ride_arithmetic_and_loop() {
+    let path = write_src(
+        "sum.rodeo",
+        "fn main() -> !void {\n    var total: i64 = 0\n    for i: i64 in 0..4 {\n        total = total + i\n    }\n    print(str(total))\n}\n",
+    );
+    let output = rodeo()
+        .args(["run", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "6\n");
+}
+
+#[test]
+fn brand_writes_binary() {
+    let path = write_src(
+        "brandme.rodeo",
+        "fn main() -> void {\n    print(\"branded\")\n}\n",
+    );
+    let out = std::env::temp_dir().join("rodeo-e2e").join("brandme");
+    let output = rodeo()
+        .args(["brand", path.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run = Command::new(&out).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "branded\n");
+}
+
+#[test]
+fn ride_struct_match_and_interp() {
+    let path = write_src(
+        "repo.rodeo",
+        "struct Repo { name: str, stars: i64 }\nfn main() -> !void {\n    let repo: Repo = Repo { name: \"rodeo\", stars: 3 }\n    print(\"{repo.name}:{repo.stars}\")\n    match Ok(value: 1) {\n        Ok(value: i64) => print(str(value)),\n        Err(error: Error) => print(error.msg),\n    }\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "rodeo:3\n1\n");
+}
+
+#[test]
+fn ride_reports_type_error() {
+    let path = write_src(
+        "bad.rodeo",
+        "fn main() -> void {\n    let n: i64 = true\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("fix:"));
+}

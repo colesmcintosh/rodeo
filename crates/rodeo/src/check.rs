@@ -1263,6 +1263,20 @@ impl Checker {
 
     fn field_ty(&mut self, base: &Ty, name: &str, span: Span) -> Ty {
         match base {
+            Ty::Error => {
+                if let Some(fields) = self.structs.get("Error") {
+                    if let Some((_, t)) = fields.iter().find(|(n, _)| n == name) {
+                        return t.clone();
+                    }
+                }
+                self.error(
+                    span,
+                    "E0257",
+                    format!("`Error` has no field `{name}`"),
+                    "use `error.msg` or `error.code`",
+                );
+                Ty::Unknown
+            }
             Ty::Struct(s) => {
                 if let Some(fields) = self.structs.get(s) {
                     if let Some((_, t)) = fields.iter().find(|(n, _)| n == name) {

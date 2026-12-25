@@ -1,0 +1,176 @@
+#ifndef RODEO_RT_H
+#define RODEO_RT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    const char *ptr;
+    int64_t len;
+} RdStr;
+
+typedef struct RdList RdList;
+typedef struct RdMap RdMap;
+typedef struct RdStruct RdStruct;
+
+typedef enum {
+    RD_VOID = 0,
+    RD_I64,
+    RD_F64,
+    RD_BOOL,
+    RD_STR,
+    RD_DUR,
+    RD_LIST,
+    RD_MAP,
+    RD_STRUCT,
+    RD_ENUM,
+    RD_OK,
+    RD_ERR
+} RdTag;
+
+typedef struct RdVal {
+    RdTag tag;
+    union {
+        int64_t i;
+        double f;
+        int b;
+        RdStr s;
+        RdList *list;
+        RdMap *map;
+        RdStruct *st;
+    } as;
+} RdVal;
+
+struct RdList {
+    RdVal *data;
+    int64_t len;
+    int64_t cap;
+};
+
+typedef struct {
+    RdStr key_s;
+    int64_t key_i;
+    int key_is_str;
+    RdVal value;
+} RdMapEntry;
+
+struct RdMap {
+    RdMapEntry *data;
+    int64_t len;
+    int64_t cap;
+};
+
+struct RdStruct {
+    const char *type_name;
+    const char **names;
+    RdVal *fields;
+    int64_t len;
+};
+
+void rd_init(int argc, char **argv);
+void *rd_alloc(size_t n);
+void rd_abort(const char *msg);
+
+RdVal rd_void(void);
+RdVal rd_i64(int64_t v);
+RdVal rd_f64(double v);
+RdVal rd_bool(int v);
+RdVal rd_dur(int64_t ms);
+RdVal rd_str_lit(const char *s, int64_t len);
+RdVal rd_ok(RdVal v);
+RdVal rd_err(RdVal err);
+RdVal rd_error(RdVal msg);
+
+RdStr rd_as_str(RdVal v);
+int64_t rd_as_i64(RdVal v);
+int rd_truthy_err(RdVal v);
+
+RdVal rd_print(RdVal v);
+RdVal rd_str_of(RdVal v);
+RdVal rd_concat(RdVal a, RdVal b);
+RdVal rd_add(RdVal a, RdVal b);
+RdVal rd_sub(RdVal a, RdVal b);
+RdVal rd_mul(RdVal a, RdVal b);
+RdVal rd_div(RdVal a, RdVal b);
+RdVal rd_rem(RdVal a, RdVal b);
+RdVal rd_neg(RdVal a);
+RdVal rd_not(RdVal a);
+RdVal rd_eq(RdVal a, RdVal b);
+RdVal rd_ne(RdVal a, RdVal b);
+RdVal rd_lt(RdVal a, RdVal b);
+RdVal rd_le(RdVal a, RdVal b);
+RdVal rd_gt(RdVal a, RdVal b);
+RdVal rd_ge(RdVal a, RdVal b);
+RdVal rd_and(RdVal a, RdVal b);
+RdVal rd_or(RdVal a, RdVal b);
+
+RdVal rd_list_new(void);
+RdVal rd_list_push(RdVal list, RdVal item);
+RdVal rd_list_len(RdVal list);
+RdVal rd_list_get(RdVal list, RdVal index);
+RdVal rd_list_get_ok(RdVal list, RdVal index);
+RdVal rd_list_slice(RdVal list, RdVal start, RdVal end);
+RdVal rd_list_contains(RdVal list, RdVal item);
+
+RdVal rd_map_new(void);
+RdVal rd_map_set(RdVal map, RdVal key, RdVal value);
+RdVal rd_map_get(RdVal map, RdVal key);
+RdVal rd_map_get_or(RdVal map, RdVal key, RdVal def);
+RdVal rd_map_has(RdVal map, RdVal key);
+RdVal rd_map_keys(RdVal map);
+RdVal rd_map_len(RdVal map);
+
+RdVal rd_struct_new(const char *type_name, int64_t n);
+void rd_struct_set(RdVal st, int64_t i, const char *name, RdVal v);
+RdVal rd_struct_get(RdVal st, const char *name);
+
+RdVal rd_enum_new(const char *name, int has_payload, RdVal payload);
+
+RdVal rd_str_len(RdVal s);
+RdVal rd_str_lines(RdVal s);
+RdVal rd_str_split(RdVal s, RdVal sep);
+RdVal rd_str_trim(RdVal s);
+RdVal rd_str_contains(RdVal s, RdVal part);
+RdVal rd_str_starts_with(RdVal s, RdVal part);
+RdVal rd_str_ends_with(RdVal s, RdVal part);
+RdVal rd_str_replace(RdVal s, RdVal oldv, RdVal newv);
+RdVal rd_str_slice(RdVal s, RdVal start, RdVal end);
+RdVal rd_str_lower(RdVal s);
+RdVal rd_str_upper(RdVal s);
+RdVal rd_str_to_i64(RdVal s);
+RdVal rd_str_to_f64(RdVal s);
+
+RdVal rd_i64_parse(RdVal s);
+RdVal rd_f64_parse(RdVal s);
+RdVal rd_i64_from_f64(RdVal v);
+RdVal rd_f64_from_i64(RdVal v);
+
+int rd_main_status(RdVal v);
+
+/* stdlib filled in later PRs; stubs abort with a clear message until then */
+RdVal rd_fs_read(RdVal path);
+RdVal rd_fs_write(RdVal path, RdVal contents);
+RdVal rd_fs_append(RdVal path, RdVal contents);
+RdVal rd_fs_exists(RdVal path);
+RdVal rd_fs_remove(RdVal path);
+RdVal rd_fs_mkdir(RdVal path);
+RdVal rd_fs_walk(RdVal path);
+RdVal rd_env_args(void);
+RdVal rd_env_get(RdVal name);
+RdVal rd_env_get_or(RdVal name, RdVal def);
+RdVal rd_env_cwd(void);
+RdVal rd_proc_run(RdVal args);
+RdVal rd_time_sleep(RdVal d);
+RdVal rd_time_now_ms(void);
+RdVal rd_time_duration_ms(RdVal d);
+RdVal rd_http_get(RdVal url);
+RdVal rd_http_get_timeout(RdVal url, RdVal timeout);
+RdVal rd_http_post(RdVal url, RdVal body);
+RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
+RdVal rd_json_parse_unsupported(void);
+RdVal rd_json_stringify_unsupported(RdVal v);
+
+#endif
