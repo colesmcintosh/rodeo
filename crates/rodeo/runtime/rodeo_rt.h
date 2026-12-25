@@ -114,6 +114,11 @@ RdVal rd_or(RdVal a, RdVal b);
 
 RdVal rd_list_new(void);
 RdVal rd_list_push(RdVal list, RdVal item);
+RdVal rd_list_sort(RdVal list);
+typedef RdVal (*RdFn1)(RdVal);
+RdVal rd_list_sort_by(RdVal list, RdFn1 key);
+RdVal rd_str_join(RdVal list, RdVal sep);
+RdVal rd_num_fmt(RdVal n, RdVal decimals);
 RdVal rd_list_len(RdVal list);
 RdVal rd_list_get(RdVal list, RdVal index);
 RdVal rd_list_get_ok(RdVal list, RdVal index);
@@ -179,7 +184,6 @@ RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout);
 RdVal rd_json_parse(RdVal s, const char *desc);
 RdVal rd_json_stringify(RdVal v);
 
-typedef RdVal (*RdFn1)(RdVal);
 RdVal rd_task_spawn(RdFn1 fn, RdVal arg);
 RdVal rd_task_join(RdVal handle);
 RdVal rd_task_map(RdVal list, RdFn1 fn);

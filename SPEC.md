@@ -211,6 +211,9 @@ Lists `[T]`:
 - `xs.get(i: i64) -> !T`
 - `xs.slice(start: i64, end: i64) -> [T]` (end exclusive; aborts if out of range)
 - `xs.contains(x: T) -> bool` (`T` must be comparable)
+- `xs.sort() -> void` sorts in place. `T` must be `i64`, `f64`, `bool`, `str`, or `Duration`.
+- `xs.sort_by(key) -> void` sorts in place by a named function `key` that takes `T` and returns an orderable type.
+- `xs.join(sep: str) -> str` joins `[str]`.
 
 Maps `{K: V}`:
 
@@ -240,6 +243,7 @@ Strings:
 - `s.to_f64() -> !f64`
 
 `str(x)` converts `i64`, `f64`, `bool`, `Duration`, or `str` to `str`.
+`n.fmt(decimals: i64) -> str` formats an `f64` or `i64` with a fixed number of decimal places. `3.14159.fmt(2)` is `"3.14"`.
 
 ## 13. Conversions
 
