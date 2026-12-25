@@ -148,7 +148,7 @@ match status {
 - Interpolation: `{expr}` inside a string. `expr` is an identifier, field access, index, or a call. The value is converted with the same rules as `str(...)`.
 - Literal braces: `\{` and `\}`. `"{{"` is not an escape; write `"\{{"`.
 - `s.len()` is the length in bytes.
-- `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows the string buffer in place when it is the most recent allocation.
+- `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows a dedicated string buffer with capacity doubling. A slice of a string that later grows is copied, so the slice stays valid.
 - Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets.
 
 ## 9. Operators
@@ -363,11 +363,12 @@ struct http.Response { status: i64, body: str, ok: bool }
 task.spawn<T, U>(f: fn(T) -> U, arg: T) -> task.Handle<U>
 task.join<U>(h: task.Handle<U>) -> U
 task.map<T, U>(xs: [T], f: fn(T) -> U) -> [U]
+task.map<T, U>(xs: [T], f: fn(T) -> U, workers: i64) -> [U]
 ```
 
 - `f` is a named function, not a closure.
 - If `U` is `!V`, `task.join` returns `!V` and `task.map` returns `[!V]`.
-- `task.map` runs in parallel and preserves input order. The worker count is the number of online CPUs, capped by the list length.
+- `task.map` runs in parallel and preserves input order. The worker count is the number of online CPUs, capped by the list length. An optional third argument sets the worker count explicitly; `0` keeps the CPU default. The count is still capped by the list length.
 - `task.Handle<U>` is opaque.
 
 ## 16. Diagnostics

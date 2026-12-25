@@ -417,6 +417,24 @@ fn ride_task_map_uses_cpu_workers() {
 }
 
 #[test]
+fn ride_task_map_accepts_explicit_workers() {
+    let path = write_src(
+        "taskworkers.rodeo",
+        "fn work(i: i64) -> i64 {\n    return i + 1\n}\nfn main() -> void {\n    let out: [i64] = task.map([1, 2, 3], work, 2)\n    print(\"{out[0]} {out[1]} {out[2]}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2 3 4\n");
+}
+
+#[test]
 fn ride_for_in_method_call_evaluates_iterable_once() {
     let path = write_src(
         "forlines.rodeo",
@@ -488,6 +506,24 @@ fn ride_string_append_1e6() {
         "1e6 appends took {:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn ride_slice_survives_later_string_growth() {
+    let path = write_src(
+        "slice_grow.rodeo",
+        "fn main() -> !void {\n    var s: str = \"abcd\"\n    let head: str = s.slice(0, 2)\n    for i: i64 in 0..200 {\n        s = s + \"xyz\"\n    }\n    print(head)\n    print(str(s.len()))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ab\n604\n");
 }
 
 #[test]

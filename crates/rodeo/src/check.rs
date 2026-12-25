@@ -1319,14 +1319,18 @@ impl Checker {
     }
 
     fn check_task_map(&mut self, expr: &Expr, args: &[Arg]) -> Ty {
-        if args.len() != 2 {
+        if args.len() != 2 && args.len() != 3 {
             self.error(
                 expr.span,
                 "E0250",
-                "`task.map` takes a list and a function",
-                "write `task.map(xs, work)`",
+                "`task.map` takes a list, a function, and an optional worker count",
+                "write `task.map(xs, work)` or `task.map(xs, work, workers)`",
             );
             return Ty::Unknown;
+        }
+        if args.len() == 3 {
+            let workers = self.check_expr(&args[2].value, Some(&Ty::I64));
+            self.expect_ty(args[2].span, &Ty::I64, &workers, "task.map workers");
         }
         let list_ty = self.check_expr(&args[0].value, None);
         let fname = match &args[1].value.kind {

@@ -28,6 +28,8 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         unbox: epilogue.is_none(),
         stream_lets: HashMap::new(),
         stream_only: HashMap::new(),
+        interp_lets: HashMap::new(),
+        interp_only: HashMap::new(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
@@ -42,7 +44,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
             if sig.native_abi {
                 let _ = writeln!(
                     g.out,
-                    "{} rd_impl_{}({});",
+                    "static {} rd_impl_{}({});",
                     native_ret_c(&sig),
                     sanitize(&f.name),
                     native_params_decl(f)
@@ -95,6 +97,8 @@ struct Gen {
     unbox: bool,
     stream_lets: HashMap<String, StreamSrc>,
     stream_only: HashMap<String, bool>,
+    interp_lets: HashMap<String, String>,
+    interp_only: HashMap<String, bool>,
 }
 
 #[derive(Clone)]
@@ -229,6 +233,8 @@ impl Gen {
         self.locals.clear();
         self.stream_lets.clear();
         self.stream_only = stream_only_lets(&f.body);
+        self.interp_lets.clear();
+        self.interp_only = interp_only_lets(&f.body);
         for p in &f.params {
             self.locals.insert(p.name.clone(), p.ty.clone());
         }
@@ -291,12 +297,14 @@ impl Gen {
         self.locals.clear();
         self.stream_lets.clear();
         self.stream_only = stream_only_lets(&f.body);
+        self.interp_lets.clear();
+        self.interp_only = interp_only_lets(&f.body);
         for p in &f.params {
             self.locals.insert(p.name.clone(), p.ty.clone());
         }
         let _ = writeln!(
             self.out,
-            "{} rd_impl_{}({}) {{",
+            "static {} rd_impl_{}({}) {{",
             native_ret_c(sig),
             sanitize(&f.name),
             native_params_decl(f)
@@ -408,6 +416,15 @@ impl Gen {
                         return;
                     }
                 }
+                if self.interp_only.get(name).copied().unwrap_or(false) {
+                    if let ExprKind::Str(text) = &value.kind {
+                        if text.contains('{') {
+                            self.interp_lets.insert(name.clone(), text.clone());
+                            self.locals.insert(name.clone(), ty.clone());
+                            return;
+                        }
+                    }
+                }
                 if is_i64_list(ty)
                     && matches!(value.kind, ExprKind::List(ref items) if items.is_empty())
                 {
@@ -446,6 +463,9 @@ impl Gen {
                     if parts.len() >= 2 && matches!(&parts[0].kind, ExprKind::Ident(n) if n == name)
                     {
                         for part in parts.iter().skip(1) {
+                            if self.append_interp_part(name, part) {
+                                continue;
+                            }
                             let rhs = self.emit_expr(part);
                             let _ = writeln!(
                                 self.out,
@@ -576,13 +596,30 @@ impl Gen {
     ) {
         match iter {
             ForIter::Range { start, end, .. } => {
-                let a = self.emit_expr(start);
-                let b = self.emit_expr(end);
+                let a = if self.unbox {
+                    self.emit_native(start)
+                        .filter(|(native, _)| *native == Native::I64)
+                        .map(|(_, expr)| expr)
+                        .unwrap_or_else(|| format!("({}).as.i", self.emit_expr(start)))
+                } else {
+                    format!("({}).as.i", self.emit_expr(start))
+                };
+                let b = if self.unbox {
+                    self.emit_native(end)
+                        .filter(|(native, _)| *native == Native::I64)
+                        .map(|(_, expr)| expr)
+                        .unwrap_or_else(|| format!("({}).as.i", self.emit_expr(end)))
+                } else {
+                    format!("({}).as.i", self.emit_expr(end))
+                };
+                let start_tmp = self.fresh("start");
+                let end_tmp = self.fresh("end");
                 let i = self.fresh("i");
+                let _ = writeln!(self.out, "    int64_t {start_tmp} = {a};");
+                let _ = writeln!(self.out, "    int64_t {end_tmp} = {b};");
                 let _ = writeln!(
                     self.out,
-                    "    for (int64_t {i} = {}.as.i; {i} < {}.as.i; {i}++) {{",
-                    a, b
+                    "    for (int64_t {i} = {start_tmp}; {i} < {end_tmp}; {i}++) {{"
                 );
                 if self.unbox {
                     let _ = writeln!(self.out, "        int64_t {} = {i};", native_name(name));
@@ -996,7 +1033,8 @@ impl Gen {
                 Some(ExprKind::Ident(n)) => format!("rd_fn_{}", sanitize(n)),
                 _ => "NULL".into(),
             };
-            return format!("rd_task_map({xs}, {f})");
+            let workers = argv.get(2).cloned().unwrap_or_else(|| "rd_i64(0)".into());
+            return format!("rd_task_map({xs}, {f}, {workers})");
         }
         if let Some(name) = call_name(callee) {
             if name == "Ok" {
@@ -1145,9 +1183,75 @@ impl Gen {
         }
         let mut acc = parts[0].clone();
         for p in parts.iter().skip(1) {
-            acc = format!("rd_concat({acc}, {p})");
+            acc = format!("rd_str_append({acc}, {p})");
         }
         acc
+    }
+
+    fn append_interp_part(&mut self, dest: &str, part: &Expr) -> bool {
+        let text = match &part.kind {
+            ExprKind::Str(text) if text.contains('{') => text.clone(),
+            ExprKind::Ident(name) => match self.interp_lets.get(name) {
+                Some(text) => text.clone(),
+                None => return false,
+            },
+            _ => return false,
+        };
+        self.emit_append_interp(dest, &text);
+        true
+    }
+
+    fn emit_append_interp(&mut self, dest: &str, s: &str) {
+        let chars: Vec<char> = s.chars().collect();
+        let mut i = 0;
+        let mut lit = String::new();
+        let dst = sanitize(dest);
+        while i < chars.len() {
+            if chars[i] == '{' {
+                if !lit.is_empty() {
+                    let decoded = lit.replace('\u{1}', "{").replace('\u{2}', "}");
+                    let _ = writeln!(
+                        self.out,
+                        "    {dst} = rd_str_append_bytes({dst}, \"{}\", {});",
+                        escape_c(&decoded),
+                        decoded.len()
+                    );
+                    lit.clear();
+                }
+                i += 1;
+                let mut expr = String::new();
+                while i < chars.len() && chars[i] != '}' {
+                    expr.push(chars[i]);
+                    i += 1;
+                }
+                let lexed = crate::lexer::lex("interp", &expr);
+                let parsed = crate::parser::parse_expression("interp", lexed.tokens);
+                if let Some(parsed_expr) = parsed.expr {
+                    if let Some((Native::I64, n)) = self.emit_native(&parsed_expr) {
+                        let _ = writeln!(self.out, "    {dst} = rd_str_append_i64({dst}, {n});");
+                    } else {
+                        let piece = self.emit_interp(&expr);
+                        let _ = writeln!(self.out, "    {dst} = rd_str_append({dst}, {piece});");
+                    }
+                }
+            } else if chars[i] == '\u{1}' {
+                lit.push('{');
+            } else if chars[i] == '\u{2}' {
+                lit.push('}');
+            } else {
+                lit.push(chars[i]);
+            }
+            i += 1;
+        }
+        if !lit.is_empty() {
+            let decoded = lit.replace('\u{1}', "{").replace('\u{2}', "}");
+            let _ = writeln!(
+                self.out,
+                "    {dst} = rd_str_append_bytes({dst}, \"{}\", {});",
+                escape_c(&decoded),
+                decoded.len()
+            );
+        }
     }
 
     fn emit_interp(&mut self, expr: &str) -> String {
@@ -1745,6 +1849,120 @@ fn stream_src(expr: &Expr) -> Option<StreamSrc> {
         });
     }
     None
+}
+
+fn interp_only_lets(block: &Block) -> HashMap<String, bool> {
+    let mut lets = HashMap::new();
+    let mut other_uses = HashMap::new();
+    collect_interp_lets(block, &mut lets, &mut other_uses);
+    lets.into_keys()
+        .map(|name| {
+            let used = other_uses.get(&name).copied().unwrap_or(0);
+            (name, used == 0)
+        })
+        .collect()
+}
+
+fn collect_interp_lets(
+    block: &Block,
+    lets: &mut HashMap<String, ()>,
+    other_uses: &mut HashMap<String, u32>,
+) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                if matches!(&value.kind, ExprKind::Str(text) if text.contains('{')) {
+                    lets.insert(name.clone(), ());
+                }
+                count_value_uses(value, other_uses);
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let ExprKind::Ident(name) = &target.kind {
+                    let mut parts = Vec::new();
+                    flatten_add(value, &mut parts);
+                    if parts.len() >= 2 && matches!(&parts[0].kind, ExprKind::Ident(n) if n == name)
+                    {
+                        for part in parts.iter().skip(1) {
+                            if let ExprKind::Ident(used) = &part.kind {
+                                // Appending this interpolated local does not count as another use.
+                                let _ = used;
+                            } else {
+                                count_value_uses(part, other_uses);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                count_value_uses(target, other_uses);
+                count_value_uses(value, other_uses);
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                count_value_uses(cond, other_uses);
+                collect_interp_lets(then_block, lets, other_uses);
+                match else_branch {
+                    Some(ElseBranch::Else(block)) => collect_interp_lets(block, lets, other_uses),
+                    Some(ElseBranch::ElseIf(stmt)) => collect_interp_lets(
+                        &Block {
+                            stmts: vec![(**stmt).clone()],
+                            span: stmt_span(stmt),
+                        },
+                        lets,
+                        other_uses,
+                    ),
+                    None => {}
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                count_value_uses(cond, other_uses);
+                collect_interp_lets(body, lets, other_uses);
+            }
+            Stmt::For {
+                iter, filter, body, ..
+            } => {
+                if let ForIter::Expr(expr) = iter {
+                    count_value_uses(expr, other_uses);
+                } else if let ForIter::Range { start, end, .. } = iter {
+                    count_value_uses(start, other_uses);
+                    count_value_uses(end, other_uses);
+                }
+                if let Some(filter) = filter {
+                    count_value_uses(filter, other_uses);
+                }
+                collect_interp_lets(body, lets, other_uses);
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                count_value_uses(scrutinee, other_uses);
+                for arm in arms {
+                    match &arm.body {
+                        ArmBody::Expr(expr) => count_value_uses(expr, other_uses),
+                        ArmBody::Block(block) => collect_interp_lets(block, lets, other_uses),
+                        ArmBody::Stmt(stmt) => collect_interp_lets(
+                            &Block {
+                                stmts: vec![(**stmt).clone()],
+                                span: stmt_span(stmt),
+                            },
+                            lets,
+                            other_uses,
+                        ),
+                    }
+                }
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    count_value_uses(value, other_uses);
+                }
+            }
+            Stmt::Expr { expr, .. } => count_value_uses(expr, other_uses),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
 }
 
 fn stmt_span(stmt: &Stmt) -> crate::span::Span {

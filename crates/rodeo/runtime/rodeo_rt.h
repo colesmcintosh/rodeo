@@ -106,6 +106,8 @@ RdVal rd_print(RdVal v);
 RdVal rd_str_of(RdVal v);
 RdVal rd_concat(RdVal a, RdVal b);
 RdVal rd_str_append(RdVal a, RdVal b);
+RdVal rd_str_append_bytes(RdVal a, const char *bytes, int64_t len);
+RdVal rd_str_append_i64(RdVal a, int64_t n);
 RdVal rd_add(RdVal a, RdVal b);
 RdVal rd_sub(RdVal a, RdVal b);
 RdVal rd_mul(RdVal a, RdVal b);
@@ -215,6 +217,6 @@ void rd_repl_write_display(const char *path, RdVal v);
 
 RdVal rd_task_spawn(RdFn1 fn, RdVal arg);
 RdVal rd_task_join(RdVal handle);
-RdVal rd_task_map(RdVal list, RdFn1 fn);
+RdVal rd_task_map(RdVal list, RdFn1 fn, RdVal workers);
 
 #endif
