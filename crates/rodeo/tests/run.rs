@@ -380,6 +380,66 @@ fn ride_json_nested_float_and_bool() {
 }
 
 #[test]
+fn ride_interpolation_quoted_arg() {
+    let path = write_src(
+        "interpquote.rodeo",
+        "fn main() -> !void {\n    let s: str = \"rodeo\"\n    print(\"{s.contains(\"ode\")}\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+}
+
+#[test]
+fn ride_string_append_1e6() {
+    let path = write_src(
+        "append1e6.rodeo",
+        "fn main() -> !void {\n    var s: str = \"\"\n    for i: i64 in 0..1000000 {\n        s = s + \"x\"\n    }\n    print(str(s.len()))\n}\n",
+    );
+    let start = std::time::Instant::now();
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(8),
+        "1e6 appends took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn ride_task_map_preserves_order_under_stress() {
+    let path = write_src(
+        "taskorder.rodeo",
+        "fn id(x: i64) -> i64 {\n    return x\n}\nfn main() -> !void {\n    var xs: [i64] = []\n    for i: i64 in 0..20000 {\n        xs.push(i)\n    }\n    var run: i64 = 0\n    while run < 10 {\n        let ys: [i64] = task.map(xs, id)\n        for i: i64 in 0..20000 {\n            if ys[i] != i {\n                print(\"bad\")\n                return\n            }\n        }\n        run = run + 1\n    }\n    print(\"ok\")\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok\n");
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",
