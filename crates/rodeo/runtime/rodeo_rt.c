@@ -1005,8 +1005,17 @@ static RdVal json_parse_value(JsonParser *j, const char *desc) {
             j->p = end;
             return rd_f64(v);
         }
+        const char *start = j->p;
         long long v = strtoll(j->p, &end, 10);
         if (end == j->p) { j->err = "invalid JSON number"; return rd_void(); }
+        int is_float = (*end == '.' || *end == 'e' || *end == 'E');
+        if (is_float || strcmp(desc, "f64") == 0) {
+            double fv = strtod(start, &end);
+            j->p = end;
+            if (strcmp(desc, "f64") == 0 || strcmp(desc, "any") == 0) return rd_f64(fv);
+            j->err = "JSON number does not match expected type";
+            return rd_void();
+        }
         j->p = end;
         if (strcmp(desc, "i64") == 0 || strcmp(desc, "any") == 0) return rd_i64((int64_t)v);
         if (strcmp(desc, "f64") == 0) return rd_f64((double)v);

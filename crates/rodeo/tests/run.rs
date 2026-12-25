@@ -359,6 +359,27 @@ fn ride_wordcount_usage_exits_nonzero() {
 }
 
 #[test]
+fn ride_json_nested_float_and_bool() {
+    let path = write_src(
+        "jsonfloat.rodeo",
+        "struct RepoNoTags { name: str, stars: i64 }\nstruct User { login: str, repo: RepoNoTags, score: f64, active: bool }\nfn main() -> !void {\n    let raw: str = \"\\{\\\"login\\\": \\\"cole\\\", \\\"repo\\\": \\{\\\"name\\\": \\\"rodeo\\\", \\\"stars\\\": 7\\}, \\\"score\\\": 1.5, \\\"active\\\": true\\}\"\n    let b: User = json.parse<User>(raw)?\n    print(b.login)\n    print(b.repo.name)\n    print(str(b.active))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "cole\nrodeo\ntrue\n"
+    );
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",
