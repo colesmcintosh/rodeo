@@ -90,6 +90,24 @@ fn rope_json_reports_fix() {
 }
 
 #[test]
+fn wrangle_formats_file() {
+    let dir = std::env::temp_dir();
+    let path = dir.join("rodeo_fmt.rodeo");
+    std::fs::write(&path, "fn main() -> !void {\nprint(\"hello\")\n}\n").unwrap();
+    let output = rodeo()
+        .args(["fmt", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let formatted = std::fs::read_to_string(&path).unwrap();
+    assert!(formatted.contains("    print(\"hello\")"));
+}
+
+#[test]
 fn ride_without_file_names_the_fix() {
     let output = rodeo().arg("ride").output().unwrap();
     assert_eq!(output.status.code(), Some(2));
