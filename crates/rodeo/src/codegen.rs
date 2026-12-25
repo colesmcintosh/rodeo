@@ -22,12 +22,29 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         json_protos: String::new(),
         json_defs: String::new(),
         natives: HashMap::new(),
+        fns: HashMap::new(),
+        current_native_abi: false,
         unbox: epilogue.is_none(),
     };
     g.collect(program);
     g.out.push_str("#include \"rodeo_rt.h\"\n\n");
     for item in &program.items {
         if let Item::Fn(f) = item {
+            let sig = g.fns.get(&f.name).cloned().unwrap_or(FnSig {
+                params: vec![],
+                ret_native: None,
+                ret_void: true,
+                native_abi: false,
+            });
+            if sig.native_abi {
+                let _ = writeln!(
+                    g.out,
+                    "{} rd_impl_{}({});",
+                    native_ret_c(&sig),
+                    sanitize(&f.name),
+                    native_params_decl(f)
+                );
+            }
             let _ = writeln!(
                 g.out,
                 "RdVal rd_fn_{}({});",
@@ -67,7 +84,17 @@ struct Gen {
     json_protos: String,
     json_defs: String,
     natives: HashMap<String, Native>,
+    fns: HashMap<String, FnSig>,
+    current_native_abi: bool,
     unbox: bool,
+}
+
+#[derive(Clone)]
+struct FnSig {
+    params: Vec<Option<Native>>,
+    ret_native: Option<Native>,
+    ret_void: bool,
+    native_abi: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,14 +177,39 @@ impl Gen {
                         self.enums.insert(v.name.clone(), e.name.clone());
                     }
                 }
-                Item::Fn(_) => {}
+                Item::Fn(f) => {
+                    let params: Vec<Option<Native>> =
+                        f.params.iter().map(|p| native_of(&p.ty)).collect();
+                    let ret_void = returns_voidish(&f.ret);
+                    let ret_native = if ret_void { None } else { native_of(&f.ret) };
+                    let native_abi = f.name != "main"
+                        && params.iter().all(|p| p.is_some())
+                        && (ret_void || ret_native.is_some())
+                        && !is_result_type(&f.ret);
+                    self.fns.insert(
+                        f.name.clone(),
+                        FnSig {
+                            params,
+                            ret_native,
+                            ret_void,
+                            native_abi,
+                        },
+                    );
+                }
             }
         }
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
+        let sig = self.fns.get(&f.name).cloned();
+        if sig.as_ref().is_some_and(|s| s.native_abi) {
+            self.emit_native_fn(f, sig.as_ref().unwrap());
+            self.emit_trampoline(f, sig.as_ref().unwrap());
+            return;
+        }
         self.current_ret = Some(f.ret.clone());
         self.in_main = f.name == "main";
+        self.current_native_abi = false;
         self.natives.clear();
         let _ = writeln!(
             self.out,
@@ -196,6 +248,7 @@ impl Gen {
         self.out.push_str("}\n\n");
         self.current_ret = None;
         self.in_main = false;
+        self.current_native_abi = false;
         self.natives.clear();
     }
 
@@ -208,6 +261,80 @@ impl Gen {
                 }
             }
         }
+    }
+
+    fn emit_native_fn(&mut self, f: &FnDecl, sig: &FnSig) {
+        self.current_ret = Some(f.ret.clone());
+        self.current_native_abi = true;
+        self.natives.clear();
+        let _ = writeln!(
+            self.out,
+            "{} rd_impl_{}({}) {{",
+            native_ret_c(sig),
+            sanitize(&f.name),
+            native_params_decl(f)
+        );
+        for p in &f.params {
+            if let Some(native) = native_of(&p.ty) {
+                self.natives.insert(p.name.clone(), native);
+                let _ = writeln!(
+                    self.out,
+                    "    {} {} = {};",
+                    native_c_type(native),
+                    native_name(&p.name),
+                    sanitize(&p.name)
+                );
+            }
+        }
+        self.emit_block(&f.body);
+        if sig.ret_void {
+            self.out.push_str("    return;\n");
+        } else {
+            self.out
+                .push_str("    rd_abort(\"missing return\");\n    return 0;\n");
+        }
+        self.out.push_str("}\n\n");
+        self.current_ret = None;
+        self.current_native_abi = false;
+        self.natives.clear();
+    }
+
+    fn emit_trampoline(&mut self, f: &FnDecl, sig: &FnSig) {
+        let _ = writeln!(
+            self.out,
+            "RdVal rd_fn_{}({}) {{",
+            sanitize(&f.name),
+            params_decl(f)
+        );
+        let args = f
+            .params
+            .iter()
+            .map(|p| {
+                let n = sanitize(&p.name);
+                match native_of(&p.ty) {
+                    Some(Native::I64) => format!("{n}.as.i"),
+                    Some(Native::F64) => format!("{n}.as.f"),
+                    Some(Native::Bool) => format!("{n}.as.b"),
+                    None => n,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if sig.ret_void {
+            let _ = writeln!(self.out, "    rd_impl_{}({args});", sanitize(&f.name));
+            if is_result_type(&f.ret) {
+                self.out.push_str("    return rd_ok(rd_void());\n");
+            } else {
+                self.out.push_str("    return rd_void();\n");
+            }
+        } else if let Some(native) = sig.ret_native {
+            let _ = writeln!(
+                self.out,
+                "    return {};",
+                box_native(native, &format!("rd_impl_{}({args})", sanitize(&f.name)))
+            );
+        }
+        self.out.push_str("}\n\n");
     }
 
     fn emit_block(&mut self, block: &Block) {
@@ -290,8 +417,8 @@ impl Gen {
             Stmt::Return { value, .. } => {
                 self.emit_main_epilogue();
                 if let Some(value) = value {
-                    let v = self.emit_expr(value);
                     if self.current_ret.as_ref().is_some_and(is_result_type) {
+                        let v = self.emit_expr(value);
                         let tmp = self.fresh("ret");
                         let _ = writeln!(self.out, "    RdVal {tmp} = {v};");
                         let _ = writeln!(
@@ -299,7 +426,22 @@ impl Gen {
                             "    if ({tmp}.tag == RD_OK || {tmp}.tag == RD_ERR) return {tmp};"
                         );
                         let _ = writeln!(self.out, "    return rd_ok({tmp});");
+                    } else if let Some(ret) = self.current_ret.as_ref().and_then(native_of) {
+                        if self.emitting_native_ret() {
+                            if let Some((got, expr)) = self.emit_native(value) {
+                                if got == ret {
+                                    let _ = writeln!(self.out, "    return {expr};");
+                                    return;
+                                }
+                            }
+                            let v = self.emit_expr(value);
+                            let _ = writeln!(self.out, "    return {v}.{};", native_field(ret));
+                        } else {
+                            let v = self.emit_expr(value);
+                            let _ = writeln!(self.out, "    return {};", v);
+                        }
                     } else {
+                        let v = self.emit_expr(value);
                         let _ = writeln!(self.out, "    return {};", v);
                     }
                 } else if self
@@ -307,7 +449,13 @@ impl Gen {
                     .as_ref()
                     .is_some_and(|ty| is_result_type(ty) && returns_voidish(ty))
                 {
-                    self.out.push_str("    return rd_ok(rd_void());\n");
+                    if self.emitting_native_void() {
+                        self.out.push_str("    return;\n");
+                    } else {
+                        self.out.push_str("    return rd_ok(rd_void());\n");
+                    }
+                } else if self.emitting_native_void() {
+                    self.out.push_str("    return;\n");
                 } else {
                     self.out.push_str("    return rd_void();\n");
                 }
@@ -774,6 +922,36 @@ impl Gen {
                 // not a function
             }
             if !name.contains('.') {
+                if let Some(sig) = self.fns.get(&name).cloned() {
+                    if sig.native_abi {
+                        let mut native_args = Vec::new();
+                        for (i, a) in args.iter().enumerate() {
+                            if let Some(native) = sig.params.get(i).copied().flatten() {
+                                if let Some((got, expr)) = self.emit_native(&a.value) {
+                                    if got == native {
+                                        native_args.push(expr);
+                                        continue;
+                                    }
+                                }
+                                let v = self.emit_expr(&a.value);
+                                native_args.push(format!("{v}.{}", native_field(native)));
+                            } else {
+                                native_args.push(self.emit_expr(&a.value));
+                            }
+                        }
+                        let call =
+                            format!("rd_impl_{}({})", sanitize(&name), native_args.join(", "));
+                        if sig.ret_void {
+                            let t = self.fresh("call");
+                            let _ = writeln!(self.out, "    {call};");
+                            let _ = writeln!(self.out, "    RdVal {t} = rd_void();");
+                            return t;
+                        }
+                        if let Some(ret) = sig.ret_native {
+                            return box_native(ret, &call);
+                        }
+                    }
+                }
                 return format!("rd_fn_{}({})", sanitize(&name), argv.join(", "));
             }
         }
@@ -1044,6 +1222,33 @@ impl Gen {
                 .get(name)
                 .copied()
                 .map(|native| (native, native_name(name))),
+            ExprKind::Call {
+                callee,
+                args,
+                type_args: _,
+            } => {
+                let name = call_name(callee)?;
+                let sig = self.fns.get(&name)?.clone();
+                if !sig.native_abi {
+                    return None;
+                }
+                let ret = sig.ret_native?;
+                let mut native_args = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let want = sig.params.get(i).copied().flatten()?;
+                    if let Some((got, expr)) = self.emit_native(&a.value) {
+                        if got == want {
+                            native_args.push(expr);
+                            continue;
+                        }
+                    }
+                    return None;
+                }
+                Some((
+                    ret,
+                    format!("rd_impl_{}({})", sanitize(&name), native_args.join(", ")),
+                ))
+            }
             ExprKind::Group(inner) => self.emit_native(inner),
             ExprKind::Unary { op, expr } => {
                 let (native, v) = self.emit_native(expr)?;
@@ -1116,9 +1321,46 @@ impl Gen {
         }
     }
 
+    fn emitting_native_ret(&self) -> bool {
+        self.current_native_abi
+            && self
+                .current_ret
+                .as_ref()
+                .is_some_and(|ty| native_of(ty).is_some() && !is_result_type(ty))
+    }
+
+    fn emitting_native_void(&self) -> bool {
+        self.current_native_abi
+            && self.current_ret.as_ref().is_some_and(returns_voidish)
+            && !self.current_ret.as_ref().is_some_and(is_result_type)
+    }
+
     fn fresh(&mut self, prefix: &str) -> String {
         self.tmp += 1;
         format!("_{prefix}{}", self.tmp)
+    }
+}
+
+fn native_ret_c(sig: &FnSig) -> &'static str {
+    if sig.ret_void {
+        "void"
+    } else {
+        native_c_type(sig.ret_native.unwrap_or(Native::I64))
+    }
+}
+
+fn native_params_decl(f: &FnDecl) -> String {
+    if f.params.is_empty() {
+        "void".into()
+    } else {
+        f.params
+            .iter()
+            .map(|p| {
+                let ty = native_of(&p.ty).map(native_c_type).unwrap_or("RdVal");
+                format!("{ty} {}", sanitize(&p.name))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
