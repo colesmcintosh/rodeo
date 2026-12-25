@@ -1019,7 +1019,7 @@ impl Parser {
                 TokenKind::Lt => depth += 1,
                 TokenKind::Gt => depth -= 1,
                 TokenKind::Newline | TokenKind::Eof => return false,
-                TokenKind::LBrace | TokenKind::EqEq => return false,
+                TokenKind::EqEq => return false,
                 _ => {}
             }
             i += 1;

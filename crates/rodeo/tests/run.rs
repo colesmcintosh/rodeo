@@ -278,6 +278,29 @@ fn ride_interpolation_call_index_method() {
 }
 
 #[test]
+fn ride_json_map_type_arg() {
+    let path = write_src(
+        "jsonmap.rodeo",
+        "fn main() -> !void {\n    let raw: str = \"\\{\\\"a\\\":1\\}\"\n    let m: {str: i64} = json.parse<{str: i64}>(raw)?\n    print(str(m[\"a\"]))\n    print(json.stringify<{str: i64}>(m))\n}\n",
+    );
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("1\n"), "{stdout}");
+    assert!(
+        stdout.contains("\"a\":1") || stdout.contains("\"a\": 1"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",
