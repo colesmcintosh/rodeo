@@ -184,6 +184,7 @@ match http.get(url) {
 - A `!T` may be stored in a binding: `let res: !http.Response = http.get(url)`.
 - A `!T` must be consumed by `?`, `match`, or `return`. Ignoring a `!T` is a type error.
 - `Ok(value)` and `Err(error)` construct `!T` when the expected type is known.
+- Returning a `T` from a function whose return type is `!T` wraps the value as `Ok`. `return Ok(value: x)` is equivalent.
 - There is one built-in `Error` type. User enums may still use their own variant names; do not use `Ok`/`Err` as user variant names.
 
 Runtime failures that are not `!T` (out-of-bounds index, missing map key, division by zero, integer overflow) abort the process with a diagnostic on stderr and exit status 1.
