@@ -398,6 +398,30 @@ fn ride_interpolation_quoted_arg() {
 }
 
 #[test]
+fn ride_string_append_1e6() {
+    let path = write_src(
+        "append1e6.rodeo",
+        "fn main() -> !void {\n    var s: str = \"\"\n    for i: i64 in 0..1000000 {\n        s = s + \"x\"\n    }\n    print(str(s.len()))\n}\n",
+    );
+    let start = std::time::Instant::now();
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000\n");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(8),
+        "1e6 appends took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
 fn ride_reports_type_error() {
     let path = write_src(
         "bad.rodeo",

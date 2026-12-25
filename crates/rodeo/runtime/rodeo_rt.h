@@ -10,6 +10,7 @@
 typedef struct {
     const char *ptr;
     int64_t len;
+    int64_t cap;
 } RdStr;
 
 typedef struct RdList RdList;
@@ -92,6 +93,7 @@ int rd_truthy_err(RdVal v);
 RdVal rd_print(RdVal v);
 RdVal rd_str_of(RdVal v);
 RdVal rd_concat(RdVal a, RdVal b);
+RdVal rd_str_append(RdVal a, RdVal b);
 RdVal rd_add(RdVal a, RdVal b);
 RdVal rd_sub(RdVal a, RdVal b);
 RdVal rd_mul(RdVal a, RdVal b);

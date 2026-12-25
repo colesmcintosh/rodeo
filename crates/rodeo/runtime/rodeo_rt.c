@@ -21,6 +21,8 @@ typedef struct ArenaBlock {
 } ArenaBlock;
 
 static ArenaBlock *arena_head = NULL;
+static void *arena_last = NULL;
+static size_t arena_last_n = 0;
 static int g_argc = 0;
 static char **g_argv = NULL;
 static pthread_mutex_t arena_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -63,8 +65,7 @@ void rd_init(int argc, char **argv) {
     arena_head = arena_new_block(1024 * 1024);
 }
 
-void *rd_alloc(size_t n) {
-    pthread_mutex_lock(&arena_mu);
+static void *rd_alloc_unlocked(size_t n) {
     n = (n + 7u) & ~7u;
     if (!arena_head) arena_head = arena_new_block(n);
     if (arena_head->len + n > arena_head->cap) {
@@ -75,8 +76,29 @@ void *rd_alloc(size_t n) {
     void *p = (char *)(arena_head + 1) + arena_head->len;
     arena_head->len += n;
     memset(p, 0, n);
+    arena_last = p;
+    arena_last_n = n;
+    return p;
+}
+
+void *rd_alloc(size_t n) {
+    pthread_mutex_lock(&arena_mu);
+    void *p = rd_alloc_unlocked(n);
     pthread_mutex_unlock(&arena_mu);
     return p;
+}
+
+static int arena_grow_last(void *p, size_t old_n, size_t new_n) {
+    new_n = (new_n + 7u) & ~7u;
+    if (p != arena_last || old_n != arena_last_n) return 0;
+    if (!arena_head) return 0;
+    char *base = (char *)(arena_head + 1);
+    if ((char *)p + old_n != base + arena_head->len) return 0;
+    if (arena_head->len - old_n + new_n > arena_head->cap) return 0;
+    if (new_n > old_n) memset((char *)p + old_n, 0, new_n - old_n);
+    arena_head->len = arena_head->len - old_n + new_n;
+    arena_last_n = new_n;
+    return 1;
 }
 
 void rd_abort(const char *msg) {
@@ -88,7 +110,7 @@ static RdStr str_copy(const char *s, int64_t len) {
     char *p = (char *)rd_alloc((size_t)len + 1);
     if (len > 0) memcpy(p, s, (size_t)len);
     p[len] = 0;
-    RdStr out = {p, len};
+    RdStr out = {p, len, (int64_t)((len + 1 + 7) & ~7)};
     return out;
 }
 
@@ -176,11 +198,47 @@ RdVal rd_str_of(RdVal v) {
 RdVal rd_concat(RdVal a, RdVal b) {
     RdStr x = rd_as_str(rd_str_of(a));
     RdStr y = rd_as_str(rd_str_of(b));
-    char *p = (char *)rd_alloc((size_t)(x.len + y.len) + 1);
-    memcpy(p, x.ptr, (size_t)x.len);
-    memcpy(p + x.len, y.ptr, (size_t)y.len);
+    int64_t need = x.len + y.len + 1;
+    int64_t cap = need < 16 ? 16 : need;
+    char *p = (char *)rd_alloc((size_t)cap);
+    if (x.len > 0) memcpy(p, x.ptr, (size_t)x.len);
+    if (y.len > 0) memcpy(p + x.len, y.ptr, (size_t)y.len);
     p[x.len + y.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len; v.as.s.cap = cap;
+    return v;
+}
+
+RdVal rd_str_append(RdVal a, RdVal b) {
+    if (a.tag != RD_STR) return rd_add(a, b);
+    RdStr x = rd_as_str(rd_str_of(a));
+    RdStr y = rd_as_str(rd_str_of(b));
+    int64_t need = x.len + y.len + 1;
+    char ytmp[256];
+    const char *ysrc = y.ptr;
+    if (y.len > 0 && y.len < (int64_t)sizeof ytmp) {
+        memcpy(ytmp, y.ptr, (size_t)y.len);
+        ysrc = ytmp;
+    }
+    pthread_mutex_lock(&arena_mu);
+    char *p = (char *)x.ptr;
+    int64_t cap = x.cap;
+    if (!p || cap < need) {
+        int64_t grown = cap > 0 ? cap * 2 : 16;
+        while (grown < need) grown *= 2;
+        size_t old_n = cap > 0 ? (size_t)((cap + 7) & ~7) : 0;
+        if (p && cap > 0 && arena_grow_last(p, old_n, (size_t)grown)) {
+            cap = grown;
+        } else {
+            char *nbuf = (char *)rd_alloc_unlocked((size_t)grown);
+            if (x.len > 0) memcpy(nbuf, x.ptr, (size_t)x.len);
+            p = nbuf;
+            cap = grown;
+        }
+    }
+    if (y.len > 0) memcpy(p + x.len, ysrc, (size_t)y.len);
+    p[x.len + y.len] = 0;
+    pthread_mutex_unlock(&arena_mu);
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len; v.as.s.cap = cap;
     return v;
 }
 
@@ -528,14 +586,14 @@ RdVal rd_str_lower(RdVal s) {
     char *p = (char *)rd_alloc((size_t)a.len + 1);
     for (int64_t i = 0; i < a.len; i++) p[i] = (char)tolower((unsigned char)a.ptr[i]);
     p[a.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; return v;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; v.as.s.cap = a.len + 1; return v;
 }
 RdVal rd_str_upper(RdVal s) {
     RdStr a = rd_as_str(s);
     char *p = (char *)rd_alloc((size_t)a.len + 1);
     for (int64_t i = 0; i < a.len; i++) p[i] = (char)toupper((unsigned char)a.ptr[i]);
     p[a.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; return v;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = a.len; v.as.s.cap = a.len + 1; return v;
 }
 
 static RdVal parse_i64_str(RdStr a) {
