@@ -211,6 +211,7 @@ Lists `[T]`:
 
 Maps `{K: V}`:
 
+- hash maps with amortized O(1) insert and lookup
 - literal: `{"a": 1}`, `{}` needs a type from context
 - `m.len() -> i64`
 - `m[k] -> V` (aborts if `k` is missing)
