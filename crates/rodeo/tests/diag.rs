@@ -81,7 +81,10 @@ fn bare_task_handle_asks_for_type_arg() {
         err.contains("change the declared type to `task.Handle<i64>`"),
         "{err}"
     );
-    assert!(!err.contains("convert the binding to `task.Handle`"), "{err}");
+    assert!(
+        !err.contains("convert the binding to `task.Handle`"),
+        "{err}"
+    );
 }
 
 #[test]
