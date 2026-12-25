@@ -526,11 +526,7 @@ impl Gen {
     fn emit_string(&mut self, s: &str) -> String {
         let decoded = s.replace('\u{1}', "{").replace('\u{2}', "}");
         if !s.contains('{') {
-            return format!(
-                "rd_str_lit(\"{}\", {})",
-                escape_c(&decoded),
-                decoded.len()
-            );
+            return format!("rd_str_lit(\"{}\", {})", escape_c(&decoded), decoded.len());
         }
         let mut parts: Vec<String> = Vec::new();
         let chars: Vec<char> = s.chars().collect();
