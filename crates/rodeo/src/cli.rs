@@ -296,13 +296,10 @@ fn cmd_rope(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    let source = match std::fs::read_to_string(path) {
+    let source = match crate::driver::read_source(std::path::Path::new(path)) {
         Ok(s) => s,
-        Err(err) => {
-            let _ = writeln!(
-                io::stderr(),
-                "error: cannot read `{path}`: {err}\nfix: pass a readable .rodeo file"
-            );
+        Err(diags) => {
+            crate::driver::print_diags(path, &diags, json);
             return ExitCode::from(1);
         }
     };
