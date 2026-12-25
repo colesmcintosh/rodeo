@@ -1,0 +1,6 @@
+region,product,count,total,average
+east,gadget,1,9.00,9.00
+east,widget,2,15.75,7.88
+north,widget,1,4.25,4.25
+west,gadget,2,10.50,5.25
+west,widget,1,20.00,20.00

@@ -57,7 +57,7 @@ saddle> n
 
 `rodeo repl` is the same command. Agents can drive a session with `rodeo saddle --json`.
 
-Agents should load [`llms.txt`](llms.txt). The full language is in [`SPEC.md`](SPEC.md). A short tour is in [`primer.md`](primer.md).
+Agents should load [`llms.txt`](llms.txt). The full language is in [`SPEC.md`](SPEC.md). A short tour is in [`primer.md`](primer.md). Worked automations live in [`cookbook/`](cookbook/).
 
 Commands: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo saddle` (`repl`), `rodeo corral` (`pkg`).
 
@@ -95,6 +95,10 @@ fn main() -> !void {
 | **Lean memory** | Region (arena) allocation: memory is taken in large blocks and freed all at once. No garbage collector and no borrow checker. |
 | **Fast automations** | Built-in HTTP, JSON, filesystem, process, time, environment, and concurrency support, with efficient I/O and parsing. |
 | **Good to work with** | Short, direct programs, errors that say exactly what to fix, and tooling that makes the generate, check, and fix loop quick. |
+
+## Cookbook
+
+[`cookbook/`](cookbook/) has six runnable recipes: GitHub repo ranking, CSV reports, log scans, parallel uptime checks, duplicate files, and git stats. Each recipe is a single `.rodeo` file with fixtures and sample output.
 
 ## Status
 

@@ -1,0 +1,10 @@
+files: 8
+groups: 2
+reclaimable: 49
+size=16 copies=3 reclaim=32
+  cookbook/05-dupe-finder/tree/backup/readme.txt
+  cookbook/05-dupe-finder/tree/docs/copy.txt
+  cookbook/05-dupe-finder/tree/readme.txt
+size=17 copies=2 reclaim=17
+  cookbook/05-dupe-finder/tree/backup/two.txt
+  cookbook/05-dupe-finder/tree/docs/one.txt

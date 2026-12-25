@@ -1,0 +1,93 @@
+struct Counted { name: str, count: i64 }
+
+fn name_key(item: Counted) -> str {
+    return item.name
+}
+
+fn count_desc(item: Counted) -> i64 {
+    return 0 - item.count
+}
+
+fn bump(counts: {str: i64}, key: str) -> void {
+    counts.set(key, counts.get_or(key, 0) + 1)
+}
+
+fn ranked(counts: {str: i64}) -> [Counted] {
+    var items: [Counted] = []
+    for key: str in counts.keys() {
+        items.push(Counted { name: key, count: counts[key] })
+    }
+    items.sort_by(name_key)
+    items.sort_by(count_desc)
+    return items
+}
+
+fn print_top(title: str, items: [Counted], limit: i64) -> void {
+    print(title)
+    var shown: i64 = 0
+    for item: Counted in items {
+        if shown >= limit {
+            break
+        }
+        print("  {item.count}  {item.name}")
+        shown = shown + 1
+    }
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    var log_path: str = "cookbook/03-log-scan/app.log"
+    var threshold: f64 = 50.0
+    if args.len() >= 1 {
+        log_path = args[0]
+    }
+    if args.len() >= 2 {
+        threshold = f64.parse(args[1])?
+    }
+    let body: str = fs.read(log_path)?
+    var levels: {str: i64} = {}
+    var errors: {str: i64} = {}
+    var ips: {str: i64} = {}
+    var lines: i64 = 0
+    var error_lines: i64 = 0
+    for line: str in body.lines() {
+        let trimmed: str = line.trim()
+        if trimmed == "" {
+            continue
+        }
+        let parts: [str] = trimmed.split(" ")
+        if parts.len() < 3 {
+            return Err(error: Error("bad log line: {trimmed}"))
+        }
+        let level: str = parts[0]
+        let ip: str = parts[1]
+        var message: str = parts[2]
+        for i: i64 in 3..parts.len() {
+            message = message + " " + parts[i]
+        }
+        bump(levels, level)
+        bump(ips, ip)
+        lines = lines + 1
+        if level == "ERROR" {
+            bump(errors, message)
+            error_lines = error_lines + 1
+        }
+    }
+    var rate: f64 = 0.0
+    if lines > 0 {
+        rate = f64.from_i64(error_lines) * 100.0 / f64.from_i64(lines)
+    }
+    print("lines: {lines}")
+    var level_names: [str] = levels.keys()
+    level_names.sort()
+    for level: str in level_names {
+        let n: i64 = levels[level]
+        print("{level}: {n}")
+    }
+    print("error_rate: {rate.fmt(2)}")
+    print_top("top errors:", ranked(errors), 5)
+    print_top("top ips:", ranked(ips), 5)
+    if rate > threshold {
+        return Err(error: Error("error rate {rate.fmt(2)} exceeds threshold {threshold.fmt(2)}"))
+    }
+}
