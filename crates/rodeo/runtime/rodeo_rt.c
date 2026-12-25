@@ -25,12 +25,11 @@ typedef struct ArenaBlock {
     size_t len;
 } ArenaBlock;
 
-static ArenaBlock *arena_head = NULL;
-static void *arena_last = NULL;
-static size_t arena_last_n = 0;
+static __thread ArenaBlock *arena_head = NULL;
+static __thread void *arena_last = NULL;
+static __thread size_t arena_last_n = 0;
 static int g_argc = 0;
 static char **g_argv = NULL;
-static pthread_mutex_t arena_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static ArenaBlock *arena_new_block(size_t need) {
     size_t cap = 1024 * 1024;
@@ -136,17 +135,13 @@ static void *rd_alloc_unlocked(size_t n) {
     }
     void *p = (char *)(arena_head + 1) + arena_head->len;
     arena_head->len += n;
-    memset(p, 0, n);
     arena_last = p;
     arena_last_n = n;
     return p;
 }
 
 void *rd_alloc(size_t n) {
-    pthread_mutex_lock(&arena_mu);
-    void *p = rd_alloc_unlocked(n);
-    pthread_mutex_unlock(&arena_mu);
-    return p;
+    return rd_alloc_unlocked(n);
 }
 
 static int arena_grow_last(void *p, size_t old_n, size_t new_n) {
@@ -156,10 +151,27 @@ static int arena_grow_last(void *p, size_t old_n, size_t new_n) {
     char *base = (char *)(arena_head + 1);
     if ((char *)p + old_n != base + arena_head->len) return 0;
     if (arena_head->len - old_n + new_n > arena_head->cap) return 0;
-    if (new_n > old_n) memset((char *)p + old_n, 0, new_n - old_n);
     arena_head->len = arena_head->len - old_n + new_n;
     arena_last_n = new_n;
     return 1;
+}
+
+static RdVal str_view(const char *p, int64_t len) {
+    RdVal v;
+    v.tag = RD_STR;
+    v.as.s.ptr = p;
+    v.as.s.len = len;
+    v.as.s.cap = 0;
+    return v;
+}
+
+static const char *rd_cstr(RdStr s) {
+    if (s.len == 0) return "";
+    if (s.cap > s.len && s.ptr[s.len] == 0) return s.ptr;
+    char *p = (char *)rd_alloc((size_t)s.len + 1);
+    memcpy(p, s.ptr, (size_t)s.len);
+    p[s.len] = 0;
+    return p;
 }
 
 void rd_abort(const char *msg) {
@@ -280,7 +292,6 @@ RdVal rd_str_append(RdVal a, RdVal b) {
         memcpy(ytmp, y.ptr, (size_t)y.len);
         ysrc = ytmp;
     }
-    pthread_mutex_lock(&arena_mu);
     char *p = (char *)x.ptr;
     int64_t cap = x.cap;
     if (!p || cap < need) {
@@ -298,7 +309,6 @@ RdVal rd_str_append(RdVal a, RdVal b) {
     }
     if (y.len > 0) memcpy(p + x.len, ysrc, (size_t)y.len);
     p[x.len + y.len] = 0;
-    pthread_mutex_unlock(&arena_mu);
     RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len; v.as.s.cap = cap;
     return v;
 }
@@ -405,6 +415,9 @@ RdVal rd_or(RdVal a, RdVal b) {
 
 RdVal rd_list_new(void) {
     RdList *l = (RdList *)rd_alloc(sizeof(RdList));
+    l->data = NULL;
+    l->len = 0;
+    l->cap = 0;
     RdVal v; v.tag = RD_LIST; v.as.list = l; return v;
 }
 
@@ -531,6 +544,11 @@ RdVal rd_list_contains(RdVal list, RdVal item) {
 
 RdVal rd_map_new(void) {
     RdMap *m = (RdMap *)rd_alloc(sizeof(RdMap));
+    m->data = NULL;
+    m->len = 0;
+    m->cap = 0;
+    m->buckets = NULL;
+    m->nbuckets = 0;
     RdVal v; v.tag = RD_MAP; v.as.map = m; return v;
 }
 
@@ -705,12 +723,12 @@ RdVal rd_str_split(RdVal s, RdVal sep) {
     int64_t start = 0;
     for (int64_t i = 0; i + b.len <= a.len; ) {
         if (memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) {
-            rd_list_push(out, rd_str_lit(a.ptr + start, i - start));
+            rd_list_push(out, str_view(a.ptr + start, i - start));
             i += b.len;
             start = i;
         } else i++;
     }
-    rd_list_push(out, rd_str_lit(a.ptr + start, a.len - start));
+    rd_list_push(out, str_view(a.ptr + start, a.len - start));
     return out;
 }
 
@@ -728,7 +746,7 @@ RdVal rd_str_trim(RdVal s) {
     int64_t i = 0, j = a.len;
     while (i < j && isspace((unsigned char)a.ptr[i])) i++;
     while (j > i && isspace((unsigned char)a.ptr[j - 1])) j--;
-    return rd_str_lit(a.ptr + i, j - i);
+    return str_view(a.ptr + i, j - i);
 }
 
 RdVal rd_str_contains(RdVal s, RdVal part) {
@@ -760,7 +778,7 @@ RdVal rd_str_slice(RdVal s, RdVal start, RdVal end) {
     RdStr a = rd_as_str(s);
     int64_t i = rd_as_i64(start), j = rd_as_i64(end);
     if (i < 0 || j < i || j > a.len) rd_abort("string slice out of bounds");
-    return rd_str_lit(a.ptr + i, j - i);
+    return str_view(a.ptr + i, j - i);
 }
 RdVal rd_str_lower(RdVal s) {
     RdStr a = rd_as_str(s);
@@ -832,27 +850,34 @@ static RdVal io_err(const char *prefix, const char *path) {
 
 RdVal rd_fs_read(RdVal path) {
     RdStr p = rd_as_str(path);
-    FILE *f = fopen(p.ptr, "rb");
-    if (!f) return io_err("cannot read", p.ptr);
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return io_err("cannot read", p.ptr); }
+    const char *cp = rd_cstr(p);
+    FILE *f = fopen(cp, "rb");
+    if (!f) return io_err("cannot read", cp);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return io_err("cannot read", cp); }
     long n = ftell(f);
-    if (n < 0) { fclose(f); return io_err("cannot read", p.ptr); }
+    if (n < 0) { fclose(f); return io_err("cannot read", cp); }
     rewind(f);
     char *buf = (char *)rd_alloc((size_t)n + 1);
     size_t got = fread(buf, 1, (size_t)n, f);
     fclose(f);
     buf[got] = 0;
-    return rd_ok(rd_str_lit(buf, (int64_t)got));
+    RdVal s;
+    s.tag = RD_STR;
+    s.as.s.ptr = buf;
+    s.as.s.len = (int64_t)got;
+    s.as.s.cap = (int64_t)(((size_t)got + 1 + 7u) & ~7u);
+    return rd_ok(s);
 }
 
 static RdVal write_file(RdVal path, RdVal contents, const char *mode, const char *verb) {
     RdStr p = rd_as_str(path);
     RdStr c = rd_as_str(contents);
-    FILE *f = fopen(p.ptr, mode);
-    if (!f) return io_err(verb, p.ptr);
+    const char *cp = rd_cstr(p);
+    FILE *f = fopen(cp, mode);
+    if (!f) return io_err(verb, cp);
     size_t n = fwrite(c.ptr, 1, (size_t)c.len, f);
     fclose(f);
-    if (n != (size_t)c.len) return io_err(verb, p.ptr);
+    if (n != (size_t)c.len) return io_err(verb, cp);
     return rd_ok(rd_void());
 }
 
@@ -862,12 +887,13 @@ RdVal rd_fs_append(RdVal path, RdVal contents) { return write_file(path, content
 RdVal rd_fs_exists(RdVal path) {
     RdStr p = rd_as_str(path);
     struct stat st;
-    return rd_bool(stat(p.ptr, &st) == 0);
+    return rd_bool(stat(rd_cstr(p), &st) == 0);
 }
 
 RdVal rd_fs_remove(RdVal path) {
     RdStr p = rd_as_str(path);
-    if (remove(p.ptr) != 0) return io_err("cannot remove", p.ptr);
+    const char *cp = rd_cstr(p);
+    if (remove(cp) != 0) return io_err("cannot remove", cp);
     return rd_ok(rd_void());
 }
 
@@ -889,7 +915,8 @@ static int mkdir_parents(const char *path) {
 
 RdVal rd_fs_mkdir(RdVal path) {
     RdStr p = rd_as_str(path);
-    if (mkdir_parents(p.ptr) != 0) return io_err("cannot mkdir", p.ptr);
+    const char *cp = rd_cstr(p);
+    if (mkdir_parents(cp) != 0) return io_err("cannot mkdir", cp);
     return rd_ok(rd_void());
 }
 
@@ -931,9 +958,10 @@ static int entry_path_cmp(const void *a, const void *b) {
 RdVal rd_fs_walk(RdVal path) {
     RdStr p = rd_as_str(path);
     struct stat st;
-    if (stat(p.ptr, &st) != 0) return io_err("cannot walk", p.ptr);
+    const char *cp = rd_cstr(p);
+    if (stat(cp, &st) != 0) return io_err("cannot walk", cp);
     RdVal list = rd_list_new();
-    walk_into(list, p.ptr);
+    walk_into(list, cp);
     qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), entry_path_cmp);
     return rd_ok(list);
 }
@@ -948,10 +976,11 @@ RdVal rd_env_args(void) {
 
 RdVal rd_env_get(RdVal name) {
     RdStr n = rd_as_str(name);
-    const char *v = getenv(n.ptr);
+    const char *cn = rd_cstr(n);
+    const char *v = getenv(cn);
     if (!v) {
         char buf[256];
-        snprintf(buf, sizeof buf, "environment variable `%s` is unset", n.ptr);
+        snprintf(buf, sizeof buf, "environment variable `%s` is unset", cn);
         return rd_err(rd_error(rd_str_lit(buf, (int64_t)strlen(buf))));
     }
     return rd_ok(rd_str_lit(v, (int64_t)strlen(v)));
@@ -959,7 +988,7 @@ RdVal rd_env_get(RdVal name) {
 
 RdVal rd_env_get_or(RdVal name, RdVal def) {
     RdStr n = rd_as_str(name);
-    const char *v = getenv(n.ptr);
+    const char *v = getenv(rd_cstr(n));
     if (!v) return def;
     return rd_str_lit(v, (int64_t)strlen(v));
 }
@@ -1001,7 +1030,7 @@ RdVal rd_proc_run(RdVal args) {
     for (int64_t i = 0; i < n; i++) {
         RdVal a = args.as.list->data[i];
         if (a.tag != RD_STR) return rd_err(rd_error(rd_str_lit("proc.run arguments must be str", 30)));
-        argv[i] = (char *)a.as.s.ptr;
+        argv[i] = (char *)rd_cstr(a.as.s);
     }
     argv[n] = NULL;
 
@@ -1108,7 +1137,7 @@ static RdVal http_request(RdVal url, int is_post, RdVal body, int64_t timeout_ms
     if (!curl) return rd_err(rd_error(rd_str_lit("http client failed to start", 27)));
     HttpBuf buf = {0};
     struct curl_slist *headers = NULL;
-    curl_easy_setopt(curl, CURLOPT_URL, u.ptr);
+    curl_easy_setopt(curl, CURLOPT_URL, rd_cstr(u));
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
@@ -1692,7 +1721,7 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
 
 RdVal rd_json_parse(RdVal s, const char *desc) {
     RdStr in = rd_as_str(s);
-    JsonParser j = { in.ptr, NULL };
+    JsonParser j = { rd_cstr(in), NULL };
     JsonType *ty = json_compile_desc(desc ? desc : "any");
     RdVal v = json_parse_typed(&j, ty);
     json_skip(&j);
@@ -1703,7 +1732,7 @@ RdVal rd_json_parse(RdVal s, const char *desc) {
 
 void rd_json_init(RdJson *j, RdVal s) {
     RdStr in = rd_as_str(s);
-    j->p = in.ptr;
+    j->p = rd_cstr(in);
     j->err = NULL;
 }
 

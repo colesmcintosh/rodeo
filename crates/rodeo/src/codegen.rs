@@ -308,18 +308,18 @@ impl Gen {
                 self.out.push_str("    }\n");
             }
             ForIter::Expr(expr) => {
-                let list = self.emit_expr(expr);
+                let list_expr = self.emit_expr(expr);
+                let list = self.fresh("list");
+                let _ = writeln!(self.out, "    RdVal {list} = {list_expr};");
                 let i = self.fresh("i");
                 let _ = writeln!(
                     self.out,
-                    "    for (int64_t {i} = 0; {i} < {}.as.list->len; {i}++) {{",
-                    list
+                    "    for (int64_t {i} = 0; {i} < {list}.as.list->len; {i}++) {{"
                 );
                 let _ = writeln!(
                     self.out,
-                    "        RdVal {} = {}.as.list->data[{i}];",
-                    sanitize(name),
-                    list
+                    "        RdVal {} = {list}.as.list->data[{i}];",
+                    sanitize(name)
                 );
                 if let Some(filter) = filter {
                     let c = self.emit_expr(filter);

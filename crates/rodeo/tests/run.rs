@@ -398,6 +398,30 @@ fn ride_interpolation_quoted_arg() {
 }
 
 #[test]
+fn ride_for_in_method_call_evaluates_iterable_once() {
+    let path = write_src(
+        "forlines.rodeo",
+        "fn main() -> !void {\n    var raw: str = \"\"\n    for i: i64 in 0..20000 {\n        raw = raw + \"word \"\n    }\n    var n: i64 = 0\n    for part: str in raw.split(\" \") {\n        if part.len() > 0 {\n            n = n + 1\n        }\n    }\n    print(str(n))\n}\n",
+    );
+    let start = std::time::Instant::now();
+    let output = rodeo()
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "20000\n");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(8),
+        "for-in split took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
 fn ride_chained_string_append_1e5() {
     let path = write_src(
         "chainappend.rodeo",
