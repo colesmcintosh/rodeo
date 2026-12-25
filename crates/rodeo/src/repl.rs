@@ -587,6 +587,280 @@ REPL commands:
   :quit           exit
 ";
 
+/// Agent mode: one input per line, one JSON result per line.
+pub fn run_json() -> i32 {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    let mut session = Session::new();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let input = match parse_json_line(&line) {
+            Ok(s) => s,
+            Err(msg) => {
+                let _ = writeln!(
+                    stdout,
+                    "{{\"ok\":false,\"value\":null,\"type\":null,\"stdout\":\"\",\"diagnostics\":[{{\"code\":\"E0504\",\"severity\":\"error\",\"message\":{},\"fix\":\"send one Rodeo input per line, or a JSON object with an input field\"}}]}}",
+                    json_string(&msg)
+                );
+                let _ = stdout.flush();
+                continue;
+            }
+        };
+        if input.trim() == ":quit" {
+            break;
+        }
+        let result = eval_or_command(&mut session, &input);
+        let _ = writeln!(stdout, "{}", result_json(&result));
+        let _ = stdout.flush();
+        if result.quit {
+            break;
+        }
+    }
+    0
+}
+
+struct JsonEval {
+    ok: bool,
+    value: Option<String>,
+    ty: Option<String>,
+    stdout: String,
+    diagnostics: Vec<Diagnostic>,
+    quit: bool,
+}
+
+fn eval_or_command(session: &mut Session, input: &str) -> JsonEval {
+    let trimmed = input.trim();
+    if let Some(cmd) = trimmed.strip_prefix(':') {
+        return command_json(session, cmd);
+    }
+    let result = session.eval_input(input);
+    JsonEval {
+        ok: result.ok,
+        value: result.value,
+        ty: result.ty,
+        stdout: result.stdout,
+        diagnostics: result.diagnostics,
+        quit: false,
+    }
+}
+
+fn command_json(session: &mut Session, cmd: &str) -> JsonEval {
+    let mut parts = cmd.splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or("");
+    let arg = parts.next().unwrap_or("").trim();
+    match name {
+        "quit" | "exit" => JsonEval {
+            ok: true,
+            value: None,
+            ty: None,
+            stdout: String::new(),
+            diagnostics: Vec::new(),
+            quit: true,
+        },
+        "help" => JsonEval {
+            ok: true,
+            value: Some(HELP.trim().to_string()),
+            ty: Some("str".into()),
+            stdout: String::new(),
+            diagnostics: Vec::new(),
+            quit: false,
+        },
+        "reset" => {
+            session.reset();
+            JsonEval {
+                ok: true,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                diagnostics: Vec::new(),
+                quit: false,
+            }
+        }
+        "defs" => {
+            let mut lines = Vec::new();
+            for src in session.item_sources() {
+                lines.push(src.lines().next().unwrap_or(src).to_string());
+            }
+            for (n, ty, mutable) in session.binding_names() {
+                let kw = if mutable { "var" } else { "let" };
+                lines.push(format!("{kw} {n}: {ty}"));
+            }
+            JsonEval {
+                ok: true,
+                value: Some(lines.join("\n")),
+                ty: Some("str".into()),
+                stdout: String::new(),
+                diagnostics: Vec::new(),
+                quit: false,
+            }
+        }
+        "type" => {
+            let typed = session.check_input(arg);
+            JsonEval {
+                ok: typed.diagnostics.is_empty() && typed.expr_ty.is_some(),
+                value: typed.expr_ty.as_ref().map(type_label),
+                ty: typed.expr_ty.as_ref().map(|_| "str".into()),
+                stdout: String::new(),
+                diagnostics: typed.diagnostics,
+                quit: false,
+            }
+        }
+        "save" => match std::fs::write(arg, session.save_source()) {
+            Ok(()) => JsonEval {
+                ok: true,
+                value: Some(arg.to_string()),
+                ty: Some("str".into()),
+                stdout: String::new(),
+                diagnostics: Vec::new(),
+                quit: false,
+            },
+            Err(err) => JsonEval {
+                ok: false,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                diagnostics: vec![Diagnostic::error(
+                    "E0505",
+                    REPL_FILE,
+                    Span::dummy(),
+                    format!("cannot write `{arg}`: {err}"),
+                    "pass a writable path",
+                )],
+                quit: false,
+            },
+        },
+        "load" => match session.load_file(arg) {
+            Ok(result) => JsonEval {
+                ok: result.ok,
+                value: result.value,
+                ty: result.ty,
+                stdout: result.stdout,
+                diagnostics: result.diagnostics,
+                quit: false,
+            },
+            Err(diagnostics) => JsonEval {
+                ok: false,
+                value: None,
+                ty: None,
+                stdout: String::new(),
+                diagnostics,
+                quit: false,
+            },
+        },
+        other => JsonEval {
+            ok: false,
+            value: None,
+            ty: None,
+            stdout: String::new(),
+            diagnostics: vec![Diagnostic::error(
+                "E0506",
+                REPL_FILE,
+                Span::dummy(),
+                format!("unknown command `:{other}`"),
+                "type `:help`",
+            )],
+            quit: false,
+        },
+    }
+}
+
+fn result_json(result: &JsonEval) -> String {
+    let mut out = String::from("{\"ok\":");
+    out.push_str(if result.ok { "true" } else { "false" });
+    out.push_str(",\"value\":");
+    match &result.value {
+        Some(v) => out.push_str(&json_string(v)),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"type\":");
+    match &result.ty {
+        Some(v) => out.push_str(&json_string(v)),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"stdout\":");
+    out.push_str(&json_string(&result.stdout));
+    out.push_str(",\"diagnostics\":[");
+    for (i, d) in crate::diag::dedupe(&result.diagnostics).iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"code\":");
+        out.push_str(&json_string(d.code));
+        out.push_str(",\"severity\":");
+        out.push_str(&json_string(d.severity.as_str()));
+        out.push_str(",\"message\":");
+        out.push_str(&json_string(&d.message));
+        out.push_str(",\"fix\":");
+        out.push_str(&json_string(&d.fix));
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+fn parse_json_line(line: &str) -> Result<String, String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return Ok(line.to_string());
+    }
+    extract_json_input(trimmed).ok_or_else(|| "JSON input needs an `input` string field".into())
+}
+
+fn extract_json_input(s: &str) -> Option<String> {
+    let key = "\"input\"";
+    let idx = s.find(key)?;
+    let rest = s[idx + key.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    parse_json_string(rest)
+}
+
+fn parse_json_string(s: &str) -> Option<String> {
+    let mut chars = s.chars();
+    if chars.next()? != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn json_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Run the REPL on stdin/stdout. Used by `rodeo saddle`.
 pub fn run_stdio() -> i32 {
     use std::io::{BufRead, Write};

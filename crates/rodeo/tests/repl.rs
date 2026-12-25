@@ -98,6 +98,46 @@ fn type_defs_reset_and_help() {
 }
 
 #[test]
+fn json_schema_one_object_per_line() {
+    let mut child = rodeo()
+        .args(["saddle", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"let n: i64 = 42\nn\n{\"input\":\"n + 1\"}\nlet n: i64 = true\n:quit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.len(), 4, "stdout: {stdout}");
+    for line in &lines {
+        assert!(line.starts_with('{') && line.ends_with('}'), "{line}");
+        assert!(line.contains("\"ok\":"), "{line}");
+        assert!(line.contains("\"value\":"), "{line}");
+        assert!(line.contains("\"type\":"), "{line}");
+        assert!(line.contains("\"stdout\":"), "{line}");
+        assert!(line.contains("\"diagnostics\":"), "{line}");
+    }
+    assert!(lines[1].contains("\"ok\":true"), "{}", lines[1]);
+    assert!(lines[1].contains("\"value\":\"42\""), "{}", lines[1]);
+    assert!(lines[1].contains("\"type\":\"i64\""), "{}", lines[1]);
+    assert!(lines[2].contains("\"value\":\"43\""), "{}", lines[2]);
+    assert!(lines[3].contains("\"ok\":false"), "{}", lines[3]);
+    assert!(lines[3].contains("\"fix\":"), "{}", lines[3]);
+}
+
+#[test]
 fn repl_alias_works() {
     let mut child = rodeo()
         .arg("repl")
