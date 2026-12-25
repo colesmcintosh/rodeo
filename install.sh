@@ -10,8 +10,23 @@ need() {
     fi
 }
 
-need cargo "Rust from https://rustup.rs"
+need cargo "Rust 1.85 or later from https://rustup.rs"
+need rustc "Rust 1.85 or later from https://rustup.rs"
 need cc "a C compiler such as clang or gcc"
+
+# Require rustc 1.85 or later. Distro packages are often older than rustup stable.
+rustc_ver=$(rustc --version | awk '{print $2}')
+rustc_ver=${rustc_ver%%-*}
+IFS=.
+set -- $rustc_ver
+IFS=
+major=${1:-0}
+minor=${2:-0}
+if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 85 ]; }; then
+    echo "error: rustc $rustc_ver is too old" >&2
+    echo "fix: install Rust 1.85 or later from https://rustup.rs" >&2
+    exit 1
+fi
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cargo install --path "$ROOT/crates/rodeo" --locked --force
