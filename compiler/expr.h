@@ -39,7 +39,8 @@ struct RdcArg {
 typedef enum {
     RDC_EXPR_ATOM, RDC_EXPR_GROUP, RDC_EXPR_UNARY, RDC_EXPR_BINARY,
     RDC_EXPR_FIELD, RDC_EXPR_INDEX, RDC_EXPR_TRY, RDC_EXPR_CALL,
-    RDC_EXPR_LIST, RDC_EXPR_MAP, RDC_EXPR_STRUCT
+    RDC_EXPR_LIST, RDC_EXPR_MAP, RDC_EXPR_STRUCT,
+    RDC_EXPR_RECOVERED /* placeholder for a rejected match in expression position */
 } RdcExprKind;
 
 struct RdcExpr {
@@ -62,7 +63,7 @@ struct RdcExpr {
 
 typedef struct {
     RdcSpan span;
-    RdcText code, message, fix; /* borrowed static text */
+    RdcText code, message, fix; /* borrowed for the lifetime of the parse result */
 } RdcExprError;
 
 typedef struct {
