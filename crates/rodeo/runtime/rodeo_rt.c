@@ -210,14 +210,8 @@ RdVal rd_str_lit(const char *s, int64_t len) {
 
 RdVal rd_ok(RdVal inner) {
     RdVal v; v.tag = RD_OK;
-    RdStruct *st = (RdStruct *)rd_alloc(sizeof(RdStruct));
-    st->type_name = "Ok";
-    st->len = 1;
-    st->names = (const char **)rd_alloc(sizeof(char *));
-    st->fields = (RdVal *)rd_alloc(sizeof(RdVal));
-    st->names[0] = "value";
-    st->fields[0] = inner;
-    v.as.st = st;
+    v.as.ok = (RdVal *)rd_alloc(sizeof(RdVal));
+    *v.as.ok = inner;
     return v;
 }
 
@@ -853,7 +847,11 @@ void rd_struct_set(RdVal st, int64_t i, const char *name, RdVal v) {
 }
 
 RdVal rd_struct_get(RdVal st, const char *name) {
-    if (st.tag == RD_OK || st.tag == RD_STRUCT || st.tag == RD_ERR) {
+    if (st.tag == RD_OK) {
+        if (strcmp(name, "value") == 0) return rd_ok_value(st);
+        rd_abort("missing struct field");
+    }
+    if (st.tag == RD_STRUCT || st.tag == RD_ERR) {
         RdStruct *s = st.as.st;
         if (!s) rd_abort("missing struct");
         for (int64_t i = 0; i < s->len; i++) {
@@ -2283,7 +2281,7 @@ static void snap_val(FILE *f, RdVal v) {
             snap_structish(f, v);
             break;
         case RD_OK:
-            snap_val(f, v.as.st && v.as.st->len > 0 ? v.as.st->fields[0] : rd_void());
+            snap_val(f, rd_ok_value(v));
             break;
         case RD_ERR: {
             RdVal err = v;
@@ -2395,7 +2393,7 @@ static void disp_val(FILE *f, RdVal v) {
         }
         case RD_OK:
             fputs("Ok(value: ", f);
-            disp_val(f, v.as.st && v.as.st->len > 0 ? v.as.st->fields[0] : rd_void());
+            disp_val(f, rd_ok_value(v));
             fputc(')', f);
             break;
         case RD_ERR: {
