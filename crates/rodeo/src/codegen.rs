@@ -24,6 +24,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         natives: HashMap::new(),
         fns: HashMap::new(),
         current_native_abi: false,
+        cached_sort_shadowed: false,
         locals: HashMap::new(),
         unbox: epilogue.is_none(),
         stream_lets: HashMap::new(),
@@ -78,6 +79,8 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
     g.out
 }
 
+const CACHED_SORT: &str = "rd_list_sort_by_cached";
+
 struct Gen {
     out: String,
     tmp: u32,
@@ -93,6 +96,9 @@ struct Gen {
     natives: HashMap<String, Native>,
     fns: HashMap<String, FnSig>,
     current_native_abi: bool,
+    // Conservative for the rest of the function. The locals map omits match
+    // bindings and can lose outer names when a loop variable goes out of scope.
+    cached_sort_shadowed: bool,
     locals: HashMap<String, Type>,
     /// REPL snapshots read locals by their Rodeo names as `RdVal`. Keep boxed
     /// locals when an epilogue is present so those names stay valid.
@@ -306,6 +312,7 @@ impl Gen {
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
+        self.cached_sort_shadowed = f.params.iter().any(|p| p.name == CACHED_SORT);
         let sig = self.fns.get(&f.name).cloned();
         if sig.as_ref().is_some_and(|s| s.native_abi) {
             self.emit_native_fn(f, sig.as_ref().unwrap());
@@ -469,6 +476,7 @@ impl Gen {
             Stmt::Let {
                 name, ty, value, ..
             } => {
+                self.cached_sort_shadowed |= name == CACHED_SORT;
                 if self.unbox {
                     if let Some(native) = native_of(ty) {
                         let dst = native_name(name);
@@ -699,6 +707,7 @@ impl Gen {
         filter: Option<&Expr>,
         body: &Block,
     ) {
+        self.cached_sort_shadowed |= name == CACHED_SORT;
         match iter {
             ForIter::Range { start, end, .. } => {
                 let a = if self.unbox {
@@ -827,6 +836,7 @@ impl Gen {
                     );
                 }
                 Pattern::Variant { name, binding, .. } => {
+                    self.cached_sort_shadowed |= binding.iter().any(|(b, _)| b == CACHED_SORT);
                     if name == "Ok" {
                         self.out
                             .push_str(&format!("    {prefix} (_m.tag == RD_OK) {{\n"));
@@ -1240,9 +1250,10 @@ impl Gen {
             if name == "sort_by" {
                 let f = match args.first().map(|a| &a.value.kind) {
                     Some(ExprKind::Ident(n))
-                        if self.fns.get(n).is_some_and(|s| s.cache_sort_key) =>
+                        if !self.cached_sort_shadowed
+                            && self.fns.get(n).is_some_and(|s| s.cache_sort_key) =>
                     {
-                        return format!("rd_list_sort_by_cached({recv}, rd_fn_{})", sanitize(n));
+                        return format!("{CACHED_SORT}({recv}, rd_fn_{})", sanitize(n));
                     }
                     Some(ExprKind::Ident(n)) => format!("rd_fn_{}", sanitize(n)),
                     _ => "NULL".into(),

@@ -154,3 +154,42 @@ fn main() -> void {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"5\n");
 }
+
+#[test]
+fn sort_by_falls_back_when_bindings_shadow_cached_helper() {
+    let src = r#"
+fn key(x: i64) -> i64 { return x }
+fn probe(rd_list_sort_by_cached: str) -> void {
+    let xs: [i64] = [2, 1]
+    xs.sort_by(key)
+    print("{rd_list_sort_by_cached} {xs[0]}")
+}
+fn nested() -> void {
+    let xs: [i64] = [4, 3]
+    match i64.parse("1") {
+        Ok(rd_list_sort_by_cached: i64) => xs.sort_by(key),
+        Err(e: Error) => print(e.msg),
+    }
+    print(str(xs[0]))
+}
+fn loop_binding() -> void {
+    let xs: [i64] = [5, 4]
+    for rd_list_sort_by_cached: str in ["loop"] {
+        xs.sort_by(key)
+        print("{rd_list_sort_by_cached} {xs[0]}")
+    }
+}
+fn main() -> void {
+    loop_binding()
+    let rd_list_sort_by_cached: str = "local"
+    let xs: [i64] = [3, 2]
+    xs.sort_by(key)
+    print("{rd_list_sort_by_cached} {xs[0]}")
+    probe("param")
+    nested()
+}
+"#;
+    let output = ride("shadowed.rodeo", src);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"loop 4\nlocal 2\nparam 1\n3\n");
+}
