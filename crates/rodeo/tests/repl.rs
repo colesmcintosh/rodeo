@@ -6,8 +6,12 @@ fn rodeo() -> Command {
 }
 
 fn saddle(script: &str) -> (i32, String, String) {
+    run_repl(&["saddle"], script)
+}
+
+fn run_repl(args: &[&str], script: &str) -> (i32, String, String) {
     let mut child = rodeo()
-        .arg("saddle")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -170,5 +174,19 @@ fn result_payload_display_and_snapshot_round_trip() {
         stdout.matches("Ok(value: 42)").count(),
         2,
         "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn json_repl_restores_integer_list_between_inputs() {
+    let script = "let xs: [i64] = [1, 2]\nxs[0] + xs[1]\n:quit\n";
+    let (code, stdout, stderr) = run_repl(&["repl", "--json"], script);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert_eq!(
+        stdout,
+        concat!(
+            "{\"ok\":true,\"value\":null,\"type\":null,\"stdout\":\"\",\"diagnostics\":[]}\n",
+            "{\"ok\":true,\"value\":\"3\",\"type\":\"i64\",\"stdout\":\"\",\"diagnostics\":[]}\n"
+        )
     );
 }
