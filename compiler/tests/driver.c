@@ -1,5 +1,8 @@
 /* Run from the repository root or compiler/. Set RDC_TEST_HTTP=1 to also
  * link with the host's libcurl development files. No network is needed. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1 /* Expose mkdtemp alongside the POSIX declarations. */
+#endif
 #define _XOPEN_SOURCE 700
 #include "../driver.h"
 
