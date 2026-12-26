@@ -19,7 +19,8 @@ target/c11/lex < examples/hello.rodeo
 `make -C compiler all` builds without running. Each `NAME.c`, `NAME.h` and
 `tests/NAME.c` trio adds a `test-NAME` target (such as `test-lexer`).
 Incomplete trios fail the build. Test stdout goes to `target/c11/test-NAME.out`.
-The separate `lex` target builds the lexer probe from `tests/dump.c`.
+The `lex` target builds the lexer probe from `tests/dump.c`. Register extra
+link dependencies and probes explicitly in the Makefile.
 
 The probe reads stdin, then prints tokens through EOF followed by diagnostics.
 Each record starts with start/end scalar offsets, start line/column and end
