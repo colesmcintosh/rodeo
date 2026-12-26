@@ -2258,7 +2258,6 @@ fn native_of(ty: &Type) -> Option<Native> {
         TypeKind::Named { name, .. } if name == "i64" => Some(Native::I64),
         TypeKind::Named { name, .. } if name == "f64" => Some(Native::F64),
         TypeKind::Named { name, .. } if name == "bool" => Some(Native::Bool),
-        TypeKind::Result(inner) => native_of(inner),
         _ => None,
     }
 }
