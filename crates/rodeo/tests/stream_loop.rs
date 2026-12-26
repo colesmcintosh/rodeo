@@ -134,3 +134,35 @@ fn main() -> !void {
     );
     assert_eq!(stdout_ok(&output), "a\nb\n0\n2\n3\nw1\nw3\nw4\n");
 }
+
+#[test]
+fn stream_views_initialize_capacity_and_do_not_mutate_input() {
+    let src = r#"
+fn main() -> !void {
+    let text: str = "a,b\nc,d\n"
+    for line: str in text.lines() {
+        for part: str in line.split(",") {
+            var extended: str = part
+            extended = extended + "!"
+            print(extended)
+            print(part)
+        }
+    }
+    print(text)
+}
+"#;
+    let (diagnostics, program) = rodeo::check::compile_check("stream-view.rodeo", src);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let generated = rodeo::codegen::emit_c(&program);
+    // Both streamed line and split-part values are borrowed string views.
+    assert_eq!(
+        generated.matches(".as.s.cap = 0;").count(),
+        2,
+        "{generated}"
+    );
+    let output = ride("stream-view.rodeo", src);
+    assert_eq!(
+        stdout_ok(&output),
+        "a!\na\nb!\nb\nc!\nc\nd!\nd\na,b\nc,d\n\n"
+    );
+}
