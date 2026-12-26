@@ -6,7 +6,7 @@ on:
       - .github/workflows/release.yml
       - .github/release-version
       - scripts/**
-      - download.sh
+      - docs/install.sh
   push:
     branches: [main]
     paths: [.github/release-version]
@@ -53,6 +53,12 @@ jobs:
           rustup toolchain install 1.85.1 --profile minimal --target "$TARGET" --no-self-update
           python3 scripts/package.py "$TARGET"
           bash scripts/test-archive.sh "dist/rodeo-$TARGET.tar.gz" "$VERSION"
+      - name: Check the public installer without Cargo
+        if: github.event_name == 'pull_request' && hashFiles('docs/install.sh') != ''
+        run: |
+          home=$(mktemp -d)
+          env -i HOME="$home" PATH=/usr/bin:/bin sh docs/install.sh
+          env -i HOME="$home" PATH=/usr/bin:/bin "$home/.local/bin/rodeo" ride examples/hello.rodeo | grep -Fx hello
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rodeo-${{ matrix.target }}

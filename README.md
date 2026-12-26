@@ -80,19 +80,23 @@ Rodeo's performance target is to beat Rust on speed and memory for automation wo
 
 ## Quickstart
 
-Install from source. You'll need Git, Rust 1.85 or later (`cargo` and `rustc`), and a C compiler (`cc`, such as Clang or GCC).
+Download [Linux x86-64](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-x86_64-unknown-linux-musl.tar.gz) or [macOS for Apple silicon](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-aarch64-apple-darwin.tar.gz). Both archives include the compiler and `hello.rodeo`. No Rust or Cargo required.
+
+The [installer](docs/install.sh) verifies the download and puts `rodeo` in `~/.local/bin`.
 
 ```sh
-git clone https://github.com/colesmcintosh/rodeo.git
-cd rodeo
-./install.sh
-export PATH="$HOME/.cargo/bin:$PATH"
-
-rodeo ride examples/hello.rodeo
-# hello
+curl -fsSL https://colesmcintosh.github.io/rodeo/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+rodeo --version
 ```
 
-HTTP programs additionally require libcurl development headers (`libcurl4-openssl-dev` on Debian/Ubuntu; the macOS SDK provides them). Only programs using HTTP link against libcurl.
+Rodeo compiles through C. New builds need a C toolchain with `cc` and a linker. HTTP programs also need libcurl development files. See [platform setup, checksums, and source installation](INSTALL.md).
+
+```sh
+printf 'fn main() -> !void {\n    print("hello")\n}\n' > hello.rodeo
+rodeo ride hello.rodeo
+# hello
+```
 
 ### The CLI
 
@@ -104,6 +108,8 @@ HTTP programs additionally require libcurl development headers (`libcurl4-openss
 | `wrangle` | `fmt` | Format source |
 | `saddle` | `repl` | Start an interactive session |
 | `corral` | `pkg` | Package manager (stub in v0) |
+
+From a source checkout, try these commands with the bundled examples.
 
 ```sh
 rodeo rope --json examples/hello.rodeo
