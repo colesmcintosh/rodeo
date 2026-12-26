@@ -1,0 +1,142 @@
+CC ?= cc
+CFLAGS ?= -O2
+strict = -std=c11 -Wall -Wextra -Wpedantic -Werror -UNDEBUG
+compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(strict)
+out = ../target/c11
+runtime = ../crates/rodeo/runtime
+
+# Register each suite here. Helpers have their own build and run rules below.
+components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
+              methods optimizer_stream program scopes snap types
+helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
+components += json_codegen
+helpers += json_codegen_probe.c
+sources := $(addsuffix .c,$(components))
+registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
+              $(addprefix tests/,$(sources) $(helpers))
+unregistered := $(filter-out $(registered),$(wildcard *.c *.h tests/*.c))
+ifneq ($(unregistered),)
+$(error Register these files in compiler/Makefile: $(unregistered))
+endif
+tests := $(addprefix test-,$(components) dispatch)
+binaries := $(addprefix $(out)/,$(tests))
+probes := $(addprefix $(out)/,lex expr-dump block-dump program-dump codegen-dump snap-dump)
+tools := $(out)/check-oom $(out)/stream-oom $(out)/scopes-oom $(out)/snap-writer $(out)/snap-oom $(out)/snapshot-lists $(out)/runtime.o
+
+.PHONY: all test lex test-embed test-snapshot-lists $(tests) $(binaries) $(probes) $(tools)
+all: $(binaries) $(probes) $(tools)
+lex: $(out)/lex
+
+test: $(tests) $(probes) $(tools) test-embed test-snapshot-lists
+	$(out)/lex < ../examples/hello.rodeo > /dev/null
+	$(out)/expr-dump 'a + b * c' > /dev/null
+	$(out)/block-dump '{ return a + b }' > /dev/null
+	$(out)/program-dump < ../examples/json_repo.rodeo > $(out)/program.out
+	test -s $(out)/program.out
+	$(out)/codegen-dump 'x + y * 3' 'false && x / z == y' > $(out)/generated.c
+	$(compile) -I$(runtime) $(out)/generated.c $(out)/runtime.o -pthread -lm $(LDFLAGS) $(LDLIBS) -o $(out)/generated
+	$(out)/generated > $(out)/generated.out
+	printf '13\nfalse\n' | cmp - $(out)/generated.out
+	$(out)/test-optimizer_stream 'fn main() -> !void { for x: str in "a,b".split(",") { print(x) } }' > $(out)/stream.out
+	printf 'split iterate\n' | cmp - $(out)/stream.out
+	$(out)/check-oom
+	$(out)/stream-oom
+	$(out)/scopes-oom
+	$(out)/snap-oom
+	$(out)/snap-writer $(out)/snap.bin
+	$(out)/snap-dump < $(out)/snap.bin > $(out)/snap.out
+	printf '%s  %s\n' $(snapshot_sha256) $(out)/snap.out | $(sha256) -c -
+
+test-embed:
+	cd .. && sh compiler/embed/test.sh
+
+test-snapshot-lists: $(out)/snapshot-lists
+	file=$$(mktemp $(out)/lists.XXXXXXXX) || exit 1; \
+	trap 'rm -f "$$file"' EXIT; \
+	$< "$$file"
+
+$(out)/lex: lexer.c lexer.h tests/dump.c
+$(out)/expr-dump: expr.c expr.h tests/expr_dump.c
+$(out)/block-dump: block.c block.h tests/block_dump.c
+$(out)/program-dump: program.c program.h tests/program_dump.c
+$(out)/codegen-dump: codegen.c codegen.h tests/codegen_dump.c
+$(out)/snap-dump: snap.c snap.h tests/snap_dump.c
+$(out)/expr-dump $(out)/block-dump $(out)/program-dump: tests/ast_dump.h
+$(out)/block-dump $(out)/program-dump: tests/block_dump.h
+$(out)/test-builtins $(out)/test-methods: types.c types.h
+$(out)/test-scopes $(out)/scopes-oom: types.h lexer.h
+$(out)/test-dispatch: cli.c cli.h experimental/dispatch.c experimental/dispatch.h experimental/test.c
+
+# The codegen unit test includes codegen.c with an allocation failure hook.
+$(out)/test-codegen: tests/codegen.c codegen.h
+$(out)/test-program $(out)/program-dump: block.c block.h
+block_targets := test-block block-dump test-program program-dump
+$(addprefix $(out)/,$(block_targets)): block_internal.h program.h
+expr_users := $(block_targets) test-codegen codegen-dump
+$(addprefix $(out)/,$(expr_users)): expr.c expr.h
+$(addprefix $(out)/,$(expr_users) test-expr expr-dump): lexer.c lexer.h parser_internal.h
+
+block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
+checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
+stream_deps := $(block_parser) program.c
+$(out)/test-check: $(checker_deps)
+$(out)/test-optimizer_stream: $(stream_deps)
+
+ordinary := $(filter-out $(out)/test-codegen $(out)/test-dispatch,$(binaries))
+$(ordinary): $(out)/test-%: %.c %.h tests/%.c
+$(binaries) $(probes): | $(out)
+	$(compile) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
+
+# Keep the shared runtime on its own build flags, separate from compiler tests.
+$(out)/runtime.o: $(runtime)/rodeo_rt.c $(runtime)/rodeo_rt.h | $(out)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -pthread -c $< -o $@
+$(out)/snap-writer: tests/snap_writer.c
+$(out)/snapshot-lists: ../crates/rodeo/tests/snapshot_lists.c
+$(out)/snap-writer $(out)/snapshot-lists: $(out)/runtime.o
+	$(compile) $^ -pthread -lm $(LDFLAGS) $(LDLIBS) -o $@
+
+# Redirect allocations only in the component under test.
+$(out)/check-oom: check.c check.h tests/check.c $(checker_deps) | $(out)
+	$(compile) -Dmalloc=test_malloc -Drealloc=test_realloc -c check.c -o $@.o
+	$(compile) -DRDC_TEST_ALLOC $(filter %.c,$(checker_deps)) tests/check.c $@.o $(LDFLAGS) $(LDLIBS) -o $@
+$(out)/stream-oom: optimizer_stream.c optimizer_stream.h tests/optimizer_stream.c $(stream_deps) | $(out)
+	$(compile) -Drealloc=rdc_test_realloc -c optimizer_stream.c -o $@.o
+	$(compile) -DRDC_STREAM_ALLOC_TEST $(filter %.c,$(stream_deps)) tests/optimizer_stream.c $@.o $(LDFLAGS) $(LDLIBS) -o $@
+$(out)/scopes-oom: scopes.c scopes.h tests/scopes.c | $(out)
+	$(compile) -Drealloc=test_realloc -c scopes.c -o $(out)/scopes-oom.o
+	$(compile) -DRDC_TEST_ALLOC tests/scopes.c $(out)/scopes-oom.o $(LDFLAGS) $(LDLIBS) -o $@
+$(out)/snap-oom: snap.c snap.h tests/snap.c | $(out)
+	$(compile) -Dmalloc=fail_alloc -c snap.c -o $(out)/snap-oom.o
+	$(compile) -DFAIL_ALLOC tests/snap.c $(out)/snap-oom.o $(LDFLAGS) $(LDLIBS) -o $@
+
+# Binary stdout from tests/diagnostic.rs and the decoded snap_writer.c fixture.
+diagnostic_sha256 := 44eea9517085d16021ab45b4ebc82d3bc9e00181d7b76d0a8ecd573b45d72edd
+snapshot_sha256 := 2596b1c80c01cdf4e76e30273bdb71a9e6a0b47d4e8a2eab6b39c6ac87c067de
+sha256 = $(shell command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
+verify-diagnostic = printf '%s  %s\n' $(diagnostic_sha256) $<.out | $(sha256) -c -
+verify-builtins = cmp tests/builtins.expected $<.out
+
+# Keep binary data out of CI logs. Verify fixture output after a successful run.
+$(tests): test-%: $(out)/test-%
+	$< > $<.out
+	$(verify-$*)
+
+$(out):
+	mkdir -p $@
+
+$(out)/test-json_codegen: $(block_parser) program.c
+
+.PHONY: test-json_codegen-extras
+test: test-json_codegen-extras
+test-json_codegen-extras: $(out)/runtime.o $(block_parser) program.c json_codegen.c json_codegen.h tests/json_codegen.c tests/json_codegen_probe.c | $(out)
+	$(compile) $(filter %.c,$(block_parser)) program.c json_codegen.c tests/json_codegen_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/json_codegen_probe
+	$(out)/json_codegen_probe 'fn main() -> !void { if true { let x: i64 = json.parse<i64>("1")? } }' > $(out)/json-helpers.out
+	grep -qx rd_jp_0 $(out)/json-helpers.out
+	$(compile) -Dmalloc=test_malloc -Drealloc=test_realloc -c json_codegen.c -o $(out)/json-alloc.o
+	$(compile) -DRDC_JSON_ALLOC_TEST $(filter %.c,$(block_parser)) program.c tests/json_codegen.c $(out)/json-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/json-alloc
+	$(out)/json-alloc
+	printf '%s\n' '#include "rodeo_rt.h"' > $(out)/json-run.c
+	sed '1,2d' $(out)/json-helpers.out >> $(out)/json-run.c
+	printf '%s\n' 'int main(int argc, char **argv) {' '    rd_init(argc, argv);' '    return rd_as_i64(rd_ok_value(rd_jp_0(rd_str_static("42", 2)))) != 42;' '}' >> $(out)/json-run.c
+	$(compile) -I$(runtime) $(out)/json-run.c $(out)/runtime.o -pthread -lm $(LDFLAGS) $(LDLIBS) -o $(out)/json-run
+	$(out)/json-run
