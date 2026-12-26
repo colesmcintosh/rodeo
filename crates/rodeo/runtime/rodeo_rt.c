@@ -2349,7 +2349,7 @@ static void snap_val(FILE *f, RdVal v) {
             break;
         case RD_LIST:
             snap_u32(f, (uint32_t)v.as.list->len);
-            for (int64_t i = 0; i < v.as.list->len; i++) snap_val(f, v.as.list->data[i]);
+            for (int64_t i = 0; i < v.as.list->len; i++) snap_val(f, rd_list_get(v, rd_i64(i)));
             break;
         case RD_MAP:
             snap_u32(f, (uint32_t)v.as.map->len);

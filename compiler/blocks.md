@@ -48,6 +48,5 @@ node spanning that statement. The test printer maps this marker to the
 reference parser's integer placeholder. Recovered trees must never enter
 code generation.
 
-Top-level declarations, whole-file and REPL parsing, checking, formatting
-and CLI integration remain separate milestones. The production compiler
-is unchanged.
+The [whole-file parser](programs.md) uses this parser for function bodies.
+REPL parsing, checking, formatting and CLI integration remain separate work.
