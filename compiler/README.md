@@ -1,9 +1,10 @@
 # C11 compiler migration
 
 The standalone lexer is the first component. It accepts a byte buffer and
-returns tokens and recoverable errors. The production `rodeo` command still
-uses the Rust compiler. This directory does not yet parse, type-check or
-generate programs. Keep the existing C emitter's output and runtime ABI as the
+returns tokens and recoverable errors. The [whole-file parser](programs.md)
+builds a syntax tree from those tokens. The production `rodeo` command still
+uses the Rust compiler for parsing, type checking and code generation.
+Keep the existing C emitter's output and runtime ABI as the
 target. A different frontend language alone won't speed up native programs.
 
 ## Run the lexer
