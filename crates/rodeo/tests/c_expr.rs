@@ -1,4 +1,4 @@
-//! Test-only oracle for the standalone C expression and block parsers.
+//! Test-only oracle for the standalone C parsers.
 use rodeo::ast::{Expr, ExprKind, Type, TypeKind};
 use rodeo::span::Span;
 use std::fmt::Write;
@@ -8,6 +8,24 @@ use std::process::Command;
 
 #[path = "c_expr/block.rs"]
 mod block;
+#[path = "c_expr/program.rs"]
+mod program;
+
+const FILES: [&str; 13] = [
+    "benchmarks/rodeo/hello.rodeo",
+    "benchmarks/rodeo/http.rodeo",
+    "benchmarks/rodeo/workloads.rodeo",
+    "cookbook/01-github-repos/main.rodeo",
+    "cookbook/02-csv-report/main.rodeo",
+    "cookbook/03-log-scan/main.rodeo",
+    "cookbook/04-uptime-check/main.rodeo",
+    "cookbook/05-dupe-finder/main.rodeo",
+    "cookbook/06-git-stats/main.rodeo",
+    "examples/git_head.rodeo",
+    "examples/hello.rodeo",
+    "examples/json_repo.rodeo",
+    "examples/wordcount.rodeo",
+];
 
 fn record(out: &mut String, s: Span, tag: &str) {
     writeln!(

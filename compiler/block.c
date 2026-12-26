@@ -1,29 +1,14 @@
-#include "block.h"
-#include "parser_internal.h"
+#include "block_internal.h"
 
 #include <stdlib.h>
 
-typedef union {
-    RdcStmt stmt;
-    RdcBlock block;
-    RdcMatchArm arm;
-    RdcPayload payload;
-} BlockCell;
-
-typedef struct Page {
-    struct Page *prev;
+typedef struct RdcSyntaxPage {
+    struct RdcSyntaxPage *prev;
     size_t used;
-    BlockCell cells[32];
+    RdcSyntaxCell cells[32];
 } Page;
 
-struct RdcBlockStorage {
-    Parser parser; /* first member, also passed to the expression parser */
-    RdcParsedExpr expressions;
-    Page *pages;
-    RdcBlockError **tail;
-};
-
-static BlockCell *allocate(Parser *p) {
+RdcSyntaxCell *rdc_syntax_alloc(Parser *p) {
     struct RdcBlockStorage *s = (struct RdcBlockStorage *)p;
     Page *b = s->pages;
     if (p->oom) return NULL;
@@ -99,11 +84,10 @@ static void missing_type(Parser *p, const RdcToken *keyword, RdcText name) {
     };
 }
 
-static RdcBlock *block(Parser *p, unsigned depth);
 static RdcStmt *statement(Parser *p, unsigned depth);
 
 static RdcStmt *start_stmt(Parser *p, RdcStmtKind kind) {
-    BlockCell *cell = allocate(p);
+    RdcSyntaxCell *cell = rdc_syntax_alloc(p);
     if (!cell) return NULL;
     cell->stmt = (RdcStmt){.kind = kind, .range.first = p->at};
     return &cell->stmt;
@@ -157,7 +141,7 @@ static bool for_loop(Parser *p, RdcStmt *s, unsigned depth) {
         s->as.loop.filter = rdc_condition(p, depth);
         if (!s->as.loop.filter) return false;
     }
-    s->as.loop.body = block(p, depth);
+    s->as.loop.body = rdc_consume_block(p, depth);
     return s->as.loop.body != NULL;
 }
 
@@ -167,13 +151,13 @@ static bool control(Parser *p, RdcStmt *head, unsigned depth) {
     for (;;) {
         s->as.control.condition = rdc_condition(p, depth);
         if (!s->as.control.condition) return false;
-        s->as.control.body = block(p, depth);
+        s->as.control.body = rdc_consume_block(p, depth);
         if (!s->as.control.body) return false;
         s->as.control.else_if = NULL;
         s->as.control.otherwise = NULL;
         if (s->kind == RDC_STMT_WHILE || !take(p, RDC_ELSE)) break;
         if (p->at->kind != RDC_IF) {
-            s->as.control.otherwise = block(p, depth);
+            s->as.control.otherwise = rdc_consume_block(p, depth);
             if (!s->as.control.otherwise) return false;
             break;
         }
@@ -206,7 +190,7 @@ static bool pattern(Parser *p, RdcMatchArm *arm, unsigned depth) {
                 if (!expect(p, RDC_IDENT, "E0146", "expected a payload binding name")) return false;
                 RdcType *type = annotation(p, depth, first);
                 if (!type) return false;
-                BlockCell *cell = allocate(p);
+                RdcSyntaxCell *cell = rdc_syntax_alloc(p);
                 if (!cell) return false;
                 cell->payload = (RdcPayload){.name = name, .type = type};
                 *tail = &cell->payload;
@@ -228,7 +212,7 @@ static bool match_body(Parser *p, RdcStmt *s, unsigned depth) {
     RdcMatchArm **tail = &s->as.match.arms;
     newlines(p);
     while (p->at->kind != RDC_RBRACE && p->at->kind != RDC_EOF) {
-        BlockCell *cell = allocate(p);
+        RdcSyntaxCell *cell = rdc_syntax_alloc(p);
         if (!cell) return false;
         RdcMatchArm *arm = &cell->arm;
         *arm = (RdcMatchArm){.range.first = p->at};
@@ -236,7 +220,7 @@ static bool match_body(Parser *p, RdcStmt *s, unsigned depth) {
         if (!pattern(p, arm, depth) || !expect(p, RDC_EQ, "E0144", msg) ||
             !expect(p, RDC_GT, "E0144", msg)) return false;
         if (p->at->kind == RDC_LBRACE) {
-            arm->block = block(p, depth);
+            arm->block = rdc_consume_block(p, depth);
             if (!arm->block) return false;
         } else {
             RdcTokenKind k = p->at->kind;
@@ -312,7 +296,7 @@ static bool recover_match(Parser *p, unsigned depth) {
     return statement(p, depth) != NULL;
 }
 
-static RdcBlock *block(Parser *p, unsigned depth) {
+RdcBlock *rdc_consume_block(Parser *p, unsigned depth) {
     const RdcToken *first = p->at;
     if (!enter(p, depth) || !expect(p, RDC_LBRACE, "E0130", "expected `{` to start a block"))
         return NULL;
@@ -333,14 +317,13 @@ static RdcBlock *block(Parser *p, unsigned depth) {
         newlines(p);
     }
     if (!expect(p, RDC_RBRACE, "E0132", "expected `}` to close block")) return NULL;
-    BlockCell *cell = allocate(p);
+    RdcSyntaxCell *cell = rdc_syntax_alloc(p);
     if (!cell) return NULL;
     cell->block = (RdcBlock){.range = {first, p->at - 1}, .statements = head};
     return &cell->block;
 }
 
-RdcParseStatus rdc_parse_block(const RdcLexed *lexed, RdcParsedBlock *out) {
-    *out = (RdcParsedBlock){0};
+RdcParseStatus rdc_parser_start(const RdcLexed *lexed, struct RdcBlockStorage **storage) {
     if (!lexed->token_count || !lexed->tokens ||
         lexed->tokens[lexed->token_count - 1].kind != RDC_EOF) return RDC_PARSE_INVALID_TOKENS;
     struct RdcBlockStorage *s = malloc(sizeof *s);
@@ -348,33 +331,44 @@ RdcParseStatus rdc_parse_block(const RdcLexed *lexed, RdcParsedBlock *out) {
     *s = (struct RdcBlockStorage){
         .parser = {.at = lexed->tokens, .out = &s->expressions,
                    .diagnostic = diagnostic, .recover_match = recover_match},
-        .tail = &out->errors
+        .tail = &s->errors
     };
-    out->storage = s;
-    out->root = block(&s->parser, 0);
-    if (s->parser.oom) {
+    *storage = s;
+    return RDC_PARSE_OK;
+}
+
+void rdc_parser_free(struct RdcBlockStorage *s) {
+    if (!s) return;
+    while (s->errors) {
+        RdcBlockError *next = s->errors->next;
+        free(s->errors);
+        s->errors = next;
+    }
+    while (s->pages) {
+        Page *prev = s->pages->prev;
+        free(s->pages);
+        s->pages = prev;
+    }
+    rdc_expr_free(&s->expressions);
+    free(s);
+}
+
+RdcParseStatus rdc_parse_block(const RdcLexed *lexed, RdcParsedBlock *out) {
+    *out = (RdcParsedBlock){0};
+    RdcParseStatus status = rdc_parser_start(lexed, &out->storage);
+    if (status != RDC_PARSE_OK) return status;
+    Parser *p = &out->storage->parser;
+    out->root = rdc_consume_block(p, 0);
+    if (p->oom) {
         rdc_block_free(out);
         return RDC_PARSE_NO_MEMORY;
     }
-    out->next = s->parser.at;
+    out->next = p->at;
+    out->errors = out->storage->errors;
     return RDC_PARSE_OK;
 }
 
 void rdc_block_free(RdcParsedBlock *out) {
-    while (out->errors) {
-        RdcBlockError *next = out->errors->next;
-        free(out->errors);
-        out->errors = next;
-    }
-    struct RdcBlockStorage *s = out->storage;
-    if (s) {
-        while (s->pages) {
-            Page *prev = s->pages->prev;
-            free(s->pages);
-            s->pages = prev;
-        }
-        rdc_expr_free(&s->expressions);
-        free(s);
-    }
+    rdc_parser_free(out->storage);
     *out = (RdcParsedBlock){0};
 }

@@ -124,7 +124,7 @@ fn statement(out: &mut String, s: &Stmt) {
     }
 }
 
-fn block(out: &mut String, b: &Block) {
+pub(super) fn block(out: &mut String, b: &Block) {
     record(out, b.span, "Block");
     for s in &b.stmts {
         statement(out, s);
@@ -152,21 +152,7 @@ fn compare(probe: &Path, src: &str) {
 }
 
 fn compare_bodies(root: &Path, probe: &Path) {
-    for file in [
-        "benchmarks/rodeo/hello.rodeo",
-        "benchmarks/rodeo/http.rodeo",
-        "benchmarks/rodeo/workloads.rodeo",
-        "cookbook/01-github-repos/main.rodeo",
-        "cookbook/02-csv-report/main.rodeo",
-        "cookbook/03-log-scan/main.rodeo",
-        "cookbook/04-uptime-check/main.rodeo",
-        "cookbook/05-dupe-finder/main.rodeo",
-        "cookbook/06-git-stats/main.rodeo",
-        "examples/git_head.rodeo",
-        "examples/hello.rodeo",
-        "examples/json_repo.rodeo",
-        "examples/wordcount.rodeo",
-    ] {
+    for file in super::FILES {
         let src = fs::read_to_string(root.join(file)).unwrap();
         let lexed = rodeo::lexer::lex(file, &src);
         assert!(lexed.diagnostics.is_empty(), "{file}");
