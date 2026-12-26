@@ -154,6 +154,7 @@ RdVal rd_list_contains(RdVal list, RdVal item);
 
 RdVal rd_map_new(void);
 RdVal rd_map_set(RdVal map, RdVal key, RdVal value);
+RdVal rd_map_update(RdVal map, RdVal key, RdVal def, RdVal rhs, RdVal (*op)(RdVal, RdVal));
 RdVal rd_map_get(RdVal map, RdVal key);
 RdVal rd_map_get_or(RdVal map, RdVal key, RdVal def);
 RdVal rd_map_has(RdVal map, RdVal key);

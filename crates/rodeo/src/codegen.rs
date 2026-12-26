@@ -939,20 +939,7 @@ impl Gen {
                 }
                 let a = self.emit_expr(left);
                 let b = self.emit_expr(right);
-                let f = match op {
-                    BinaryOp::Add => "rd_add",
-                    BinaryOp::Sub => "rd_sub",
-                    BinaryOp::Mul => "rd_mul",
-                    BinaryOp::Div => "rd_div",
-                    BinaryOp::Rem => "rd_rem",
-                    BinaryOp::Eq => "rd_eq",
-                    BinaryOp::Ne => "rd_ne",
-                    BinaryOp::Lt => "rd_lt",
-                    BinaryOp::Le => "rd_le",
-                    BinaryOp::Gt => "rd_gt",
-                    BinaryOp::Ge => "rd_ge",
-                    BinaryOp::And | BinaryOp::Or => unreachable!(),
-                };
+                let f = binary_c(*op);
                 format!("{f}({a}, {b})")
             }
             ExprKind::Field { base, name } => {
@@ -1011,7 +998,60 @@ impl Gen {
         }
     }
 
+    // Fuse m.set(k, m.get_or(k, default) op rhs) without evaluating a receiver
+    // or key twice. Only plain bindings can identify the same map and key.
+    fn emit_map_update(&mut self, callee: &Expr, args: &[Arg]) -> Option<String> {
+        let ExprKind::Field { base, name } = &callee.kind else {
+            return None;
+        };
+        let [key, value] = args else { return None };
+        // A local binding can shadow the runtime helper in generated C.
+        if name != "set" || self.locals.contains_key("rd_map_update") {
+            return None;
+        }
+        let ExprKind::Binary { op, left, right } = &value.value.kind else {
+            return None;
+        };
+        // The RHS must not mutate the map between lookup and writeback.
+        if matches!(op, BinaryOp::Or | BinaryOp::And)
+            || !matches!(
+                right.kind,
+                ExprKind::Ident(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+            )
+        {
+            return None;
+        }
+        let ExprKind::Call { callee, args, .. } = &left.kind else {
+            return None;
+        };
+        let ExprKind::Field { base: source, name } = &callee.kind else {
+            return None;
+        };
+        let [lookup, default] = args.as_slice() else {
+            return None;
+        };
+        // Qualified builtins such as env.get_or take precedence over methods.
+        if name != "get_or"
+            || is_builtin_fn(&call_name(callee)?)
+            || ident_name(base)? != ident_name(source)?
+            || ident_name(&key.value)? != ident_name(&lookup.value)?
+        {
+            return None;
+        }
+        let map = self.emit_expr(base);
+        let key = self.emit_expr(&key.value);
+        let default = self.emit_expr(&default.value);
+        let rhs = self.emit_expr(right);
+        let f = binary_c(*op);
+        Some(format!(
+            "rd_map_update({map}, {key}, {default}, {rhs}, {f})"
+        ))
+    }
+
     fn emit_call_typed(&mut self, callee: &Expr, type_args: &[Type], args: &[Arg]) -> String {
+        if let Some(update) = self.emit_map_update(callee, args) {
+            return update;
+        }
         let mut argv = Vec::new();
         for a in args {
             argv.push(self.emit_expr(&a.value));
@@ -2301,6 +2341,23 @@ fn builtin_c(name: &str) -> Option<&'static str> {
         "json.stringify" => "rd_json_stringify",
         _ => return None,
     })
+}
+
+fn binary_c(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::Add => "rd_add",
+        BinaryOp::Sub => "rd_sub",
+        BinaryOp::Mul => "rd_mul",
+        BinaryOp::Div => "rd_div",
+        BinaryOp::Rem => "rd_rem",
+        BinaryOp::Eq => "rd_eq",
+        BinaryOp::Ne => "rd_ne",
+        BinaryOp::Lt => "rd_lt",
+        BinaryOp::Le => "rd_le",
+        BinaryOp::Gt => "rd_gt",
+        BinaryOp::Ge => "rd_ge",
+        BinaryOp::And | BinaryOp::Or => unreachable!(),
+    }
 }
 
 fn method_c(name: &str) -> Option<&'static str> {

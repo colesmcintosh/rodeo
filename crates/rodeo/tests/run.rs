@@ -14,6 +14,84 @@ fn write_src(name: &str, src: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn ride_map_updates_preserve_order_aliases_and_eager_defaults() {
+    // The first four strings collide in the initial eight buckets. Insert
+    // through growth, then update with equal keys from different slices.
+    let src = r#"
+fn seed(m: {str: i64}, k: str) -> i64 {
+    m.set(k, 40)
+    return 0
+}
+
+fn main() -> void {
+    let m: {str: i64} = {}
+    let alias: {str: i64} = m
+    let delta: i64 = 2
+    for k: str in "a i q y b c d a i".split(" ") {
+        m.set(k, m.get_or(k, 1) + delta)
+    }
+    for k: str in alias.keys() {
+        print("{k} {alias[k]}")
+    }
+    let k: str = "a"
+    let other: str = "z"
+    m.set(k, m.get_or(k, seed(alias, k)) + 2)
+    m.set(other, m.get_or(k, 0) - 3)
+    let ints: {i64: i64} = {}
+    for i: i64 in 0..50 {
+        ints.set(i, ints.get_or(i, 5) * delta)
+        ints.set(i, ints.get_or(i, 0) - i)
+    }
+    print("{m[k]} {m[other]} {ints[49]} {ints.len()}")
+}
+"#;
+    let path = write_src("map_update.rodeo", src);
+    let output = rodeo().arg("ride").arg(path).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        output.stdout,
+        b"a 5\ni 5\nq 3\ny 3\nb 3\nc 3\nd 3\n42 39 -39 50\n"
+    );
+}
+
+#[test]
+fn map_update_requires_matching_bindings_and_a_simple_operand() {
+    let src = r#"
+fn next() -> i64 { return 1 }
+
+fn main() -> void {
+    let m: {i64: i64} = {}
+    let n: {i64: i64} = {}
+    let k: i64 = 1
+    let j: i64 = 2
+    m.set(k, m.get_or(k, 0) + 1)
+    m.set(j, m.get_or(k, 0) + 1)
+    m.set(k, n.get_or(k, 0) + 1)
+    m.set(next(), m.get_or(next(), 0) + 1)
+    m.set(k, m.get_or(k, 0) + next())
+    let flags: {i64: bool} = {}
+    flags.set(k, flags.get_or(k, false) || true)
+    let env: {str: str} = {}
+    let key: str = "key"
+    let suffix: str = "!"
+    env.set(key, env.get_or(key, "default") + suffix)
+    let rd_map_update: {i64: i64} = {}
+    rd_map_update.set(k, rd_map_update.get_or(k, 0) + 1)
+}
+"#;
+    let (errors, program) = rodeo::check::compile_check("map_update.rodeo", src);
+    assert!(errors.is_empty(), "{errors:?}");
+    let c = rodeo::codegen::emit_c(&program);
+    assert_eq!(c.matches("rd_map_update(").count(), 1);
+    assert_eq!(c.matches("rd_map_get_or(").count(), 6);
+    assert_eq!(c.matches("rd_env_get_or(").count(), 1);
+}
+
+#[test]
 fn ride_hello() {
     let path = write_src(
         "hello.rodeo",
