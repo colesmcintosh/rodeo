@@ -408,6 +408,7 @@ The compiler reports every diagnostic it can in one pass and never panics on bad
 | `rodeo corral` | `pkg` | package manager (stub in v0) |
 
 `ride` caches native binaries by content hash so a second run of an unchanged file starts immediately.
+All arguments after the source file are passed to `env.args()` in order. An optional initial `--` separator is consumed; any later `--` is a literal argument. `rodeo ride --help` shows tool help, while `rodeo ride file.rodeo --help` passes the flag to the program.
 
 ## 18. REPL
 
