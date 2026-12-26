@@ -34,7 +34,7 @@ the decoded values borrowed by atom nodes.
 
 Keep the input and `RdcLexed` alive throughout the AST's lifetime. The parser
 owns its blocks, including partial results. Call `rdc_expr_free` before
-`rdc_lex_free`. Check both the lexer errors and `parsed.error.code` before
+`rdc_lex_free`. Check both the lexer errors and `parsed.error.code.data` before
 using a result. A trailing token can produce a diagnostic alongside a tree.
 A newline after a complete expression ends this entry point.
 

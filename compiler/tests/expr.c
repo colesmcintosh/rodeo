@@ -14,9 +14,10 @@ static RdcExpr *parse(const char *source, const char *error) {
     assert(!lexed.error_count);
     assert(rdc_parse_expression(&lexed, &parsed) == RDC_PARSE_OK);
     if (error) {
-        assert(parsed.error.code && !strcmp(error, parsed.error.code));
+        assert(parsed.error.code.len == strlen(error));
+        assert(!memcmp(error, parsed.error.code.data, parsed.error.code.len));
     } else {
-        assert(parsed.root && !parsed.error.code);
+        assert(parsed.root && !parsed.error.code.data);
     }
     return parsed.root;
 }

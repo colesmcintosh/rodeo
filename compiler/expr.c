@@ -47,7 +47,10 @@ static RdcExpr *node(Parser *p, RdcExprKind kind, const RdcToken *first) {
 }
 
 static void report(Parser *p, RdcSpan span, const char *code, const char *msg, const char *fix) {
-    p->out->error = (RdcExprError){span, code, {msg, strlen(msg)}, {fix, strlen(fix)}};
+    p->out->error = (RdcExprError){
+        .span = span, .code = {code, strlen(code)},
+        .message = {msg, strlen(msg)}, .fix = {fix, strlen(fix)}
+    };
 }
 
 static bool enter(Parser *p, unsigned depth) {

@@ -62,13 +62,12 @@ struct RdcExpr {
 
 typedef struct {
     RdcSpan span;
-    const char *code;
-    RdcText message, fix;
+    RdcText code, message, fix; /* borrowed static text */
 } RdcExprError;
 
 typedef struct {
     RdcExpr *root;
-    RdcExprError error; /* code is NULL on successful syntax */
+    RdcExprError error; /* code.data is NULL on successful syntax */
     struct RdcExprBlock *blocks;
 } RdcParsedExpr;
 
@@ -78,7 +77,7 @@ typedef enum {
 
 /* Parse one standalone expression as in parser::parse_expression. Keep the
  * lexed tokens and source alive until rdc_expr_free. OK includes syntax
- * diagnostics. Check error.code even if a trailing-token error left a root.
+ * diagnostics. Check error.code.data even if a trailing-token error left a root.
  * Lexer errors remain in the caller's RdcLexed. */
 RdcParseStatus rdc_parse_expression(const RdcLexed *lexed, RdcParsedExpr *out);
 void rdc_expr_free(RdcParsedExpr *out);

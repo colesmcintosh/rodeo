@@ -103,8 +103,8 @@ int main(int argc, char **argv) {
     int status = 2;
     if (!lexed.error_count && rdc_parse_expression(&lexed, &parsed) == RDC_PARSE_OK) {
         status = parsed.root ? dump(parsed.root, 0) : 0;
-        if (!status && parsed.error.code) {
-            record(parsed.error.span, parsed.error.code);
+        if (!status && parsed.error.code.data) {
+            record(parsed.error.span, parsed.error.code.data);
             putchar('\t');
             text(parsed.error.message);
             putchar('\t');
