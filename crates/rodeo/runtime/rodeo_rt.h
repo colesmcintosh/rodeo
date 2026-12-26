@@ -144,6 +144,7 @@ RdVal rd_list_push(RdVal list, RdVal item);
 RdVal rd_list_sort(RdVal list);
 typedef RdVal (*RdFn1)(RdVal);
 RdVal rd_list_sort_by(RdVal list, RdFn1 key);
+RdVal rd_list_sort_by_cached(RdVal list, RdFn1 key);
 RdVal rd_str_join(RdVal list, RdVal sep);
 RdVal rd_num_fmt(RdVal n, RdVal decimals);
 RdVal rd_list_len(RdVal list);

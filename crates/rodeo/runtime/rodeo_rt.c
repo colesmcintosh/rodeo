@@ -619,6 +619,52 @@ RdVal rd_list_sort_by(RdVal list, RdFn1 key) {
     return rd_void();
 }
 
+typedef struct {
+    RdVal key;
+    int64_t index;
+} RdSortKey;
+
+static int sort_key_cmp(const void *a, const void *b) {
+    const RdSortKey *x = a, *y = b;
+    int cmp = rd_val_cmp(x->key, y->key);
+    /* Original position makes ties stable even with an unstable qsort. */
+    return cmp ? cmp : (x->index > y->index) - (x->index < y->index);
+}
+
+/* Only for compiler-proven read-only keys with a total ordering. */
+RdVal rd_list_sort_by_cached(RdVal list, RdFn1 key) {
+    if (list.tag != RD_LIST || !key || list.as.list->len < 2)
+        return rd_list_sort_by(list, key);
+    RdList *l = list.as.list;
+    list_ensure_boxed(l);
+    int64_t n = l->len;
+    /* Preserve insertion sort's first visits (1, 0, 2, ...) for diagnostics.
+       Already ordered lists need no scratch space. */
+    int64_t at = 1;
+    RdVal right = key(l->data[1]);
+    RdVal left = key(l->data[0]);
+    while (rd_val_cmp(left, right) <= 0) {
+        if (++at == n) return rd_void();
+        left = right;
+        right = key(l->data[at]);
+    }
+
+    if ((uint64_t)n > SIZE_MAX / sizeof(RdSortKey)) return rd_list_sort_by(list, key);
+    RdSortKey *keys = malloc((size_t)n * sizeof(*keys));
+    if (!keys) return rd_list_sort_by(list, key);
+    for (int64_t i = 0; i < n; i++) {
+        RdVal k = i == at ? right : i == at - 1 ? left : key(l->data[i]);
+        keys[i] = (RdSortKey){k, i};
+    }
+    qsort(keys, (size_t)n, sizeof(*keys), sort_key_cmp);
+    /* Reuse the key slots for the permutation. Keys may borrow input
+       strings, so only the scratch array itself is ours to release. */
+    for (int64_t i = 0; i < n; i++) keys[i].key = l->data[keys[i].index];
+    for (int64_t i = 0; i < n; i++) l->data[i] = keys[i].key;
+    free(keys);
+    return rd_void();
+}
+
 RdVal rd_str_join(RdVal list, RdVal sep) {
     if (list.tag != RD_LIST) rd_abort("join needs a list");
     list_ensure_boxed(list.as.list);
