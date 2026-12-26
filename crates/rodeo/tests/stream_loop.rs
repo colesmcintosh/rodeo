@@ -166,3 +166,37 @@ fn main() -> !void {
         "a!\na\nb!\nb\nc!\nc\nd!\nd\na,b\nc,d\n\n"
     );
 }
+
+#[test]
+fn generated_static_literals_are_immutable_and_usable_in_c_calls() {
+    let src = r#"
+fn main() -> !void {
+    var a: str = "abc"
+    var b: str = "abc"
+    a = a + "!"
+    b = b + "?"
+    print(a)
+    print(b)
+    print("abc")
+    print("hi {a} bye")
+    for part: str in "x,,y".split(",") {
+        print("[{part}]")
+    }
+    let out: proc.Output = proc.run(["/bin/echo", "literal"])?
+    print(out.stdout.trim())
+}
+"#;
+    let (diagnostics, program) = rodeo::check::compile_check("static-literal.rodeo", src);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let generated = rodeo::codegen::emit_c(&program);
+    assert!(
+        generated.contains("rd_str_static(\"abc\", 3)"),
+        "{generated}"
+    );
+    assert!(!generated.contains("rd_str_lit(\"abc\", 3)"), "{generated}");
+    let output = ride("static-literal.rodeo", src);
+    assert_eq!(
+        stdout_ok(&output),
+        "abc!\nabc?\nabc\nhi abc! bye\n[x]\n[]\n[y]\nliteral\n"
+    );
+}
