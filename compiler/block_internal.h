@@ -26,5 +26,8 @@ RdcParseStatus rdc_parser_start(const RdcLexed *lexed, struct RdcBlockStorage **
 void rdc_parser_free(struct RdcBlockStorage *storage);
 RdcSyntaxCell *rdc_syntax_alloc(Parser *p);
 RdcBlock *rdc_consume_block(Parser *p, unsigned depth);
+RdcStmt *rdc_consume_stmt(Parser *p, unsigned depth);
+bool rdc_item_start(RdcTokenKind kind);
+RdcItem *rdc_consume_item(Parser *p);
 
 #endif
