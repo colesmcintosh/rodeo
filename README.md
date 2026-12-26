@@ -61,6 +61,8 @@ Agents should load [`llms.txt`](llms.txt). The full language is in [`SPEC.md`](S
 
 Commands: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo saddle` (`repl`), `rodeo corral` (`pkg`).
 
+Rodeo caches compiled scripts in a private per-user directory (`$XDG_CACHE_HOME/rodeo`, or `$HOME/.cache/rodeo`). Cache keys include generated C and runtime content, so compiler changes invalidate old binaries. Set `RODEO_CACHE` only to a trusted directory: cached binaries are executed directly.
+
 ## A taste of Rodeo
 
 ```rust
