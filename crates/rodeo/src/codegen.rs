@@ -1660,6 +1660,8 @@ impl Gen {
             "        {}.as.s.len = {i} - {start};",
             sanitize(name)
         );
+        // Streamed substrings borrow the source buffer; they own no capacity.
+        let _ = writeln!(self.out, "        {}.as.s.cap = 0;", sanitize(name));
         self.locals.insert(name.to_string(), ty.clone());
         if let Some(filter) = filter {
             let c = self.emit_expr(filter);
