@@ -1,10 +1,13 @@
-//! Test-only oracle for the standalone C expression parser.
+//! Test-only oracle for the standalone C expression and block parsers.
 use rodeo::ast::{Expr, ExprKind, Type, TypeKind};
 use rodeo::span::Span;
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+
+#[path = "c_expr/block.rs"]
+mod block;
 
 fn record(out: &mut String, s: Span, tag: &str) {
     writeln!(
@@ -130,18 +133,24 @@ fn compare(probe: &Path, src: &str) {
         let tag = format!("{}\t{}\t{}", d.code, d.message, d.fix);
         record(&mut expected, d.span, &tag);
     }
+    check_probe(probe, src, &expected, status);
+}
+
+fn check_probe(probe: &Path, src: &str, expected: &str, status: i32) {
     let output = Command::new(probe).arg(src).output().unwrap();
     assert_eq!(output.status.code(), Some(status), "{src:?} {output:?}");
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual, expected, "{src:?}");
 }
 
-fn build(root: &Path, test: &str, binary: &Path) {
+fn build(root: &Path, sources: &[&str], binary: &Path) {
     let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
     let status = Command::new(cc)
         .current_dir(root.join("compiler"))
         .args(["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"])
-        .args(["lexer.c", "expr.c", test, "-o"])
+        .args(["lexer.c", "expr.c"])
+        .args(sources)
+        .arg("-o")
         .arg(binary)
         .status()
         .unwrap();
@@ -158,10 +167,10 @@ fn c_expression_matches_reference() {
     let work = std::env::temp_dir().join(format!("rodeo-expr-{}-{now}", std::process::id()));
     fs::create_dir(&work).unwrap();
     let tests = work.join("tests");
-    build(&root, "tests/expr.c", &tests);
+    build(&root, &["tests/expr.c"], &tests);
     assert!(Command::new(tests).status().unwrap().success());
     let probe = work.join("probe");
-    build(&root, "tests/expr_dump.c", &probe);
+    build(&root, &["tests/expr_dump.c"], &probe);
 
     let ops = "+ - * / % < <= > >= == != && ||";
     for a in ops.split_whitespace() {
