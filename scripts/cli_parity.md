@@ -7,14 +7,16 @@ The reference needs a working `cc` for `ride` and `brand`.
 
 ## Verify the harness
 
-On a clean checkout of the reference source with the locked Cargo dependencies cached,
-run the following. Keep the build revision with the binary if testing another checkout.
+Build the frozen Rust reference in a separate worktree. This assumes the locked
+Cargo dependencies are cached. Create the worktree once, then keep it clean.
 
 ```sh
-rev=$(git rev-parse HEAD)
-cargo build --locked --offline --bin rodeo
-ref=$PWD/target/debug/rodeo
-python3 scripts/test_cli_parity.py -v
+rev=e7d86308cdbdfdaebd032302244830ae95ac5271
+git worktree add --detach ../reference-integration "$rev"
+(cd ../reference-integration && cargo build --locked --offline --bin rodeo)
+ref=$PWD/../reference-integration/target/debug/rodeo
+mkdir -p target
+RODEO_REFERENCE="$ref" python3 scripts/test_cli_parity.py -v
 python3 scripts/cli_parity.py --reference "$ref" --reference-rev "$rev" \
   --candidate "$ref" --candidate-rev "$rev" --tier all > target/self-check.json
 ```
@@ -31,7 +33,9 @@ python3 scripts/cli_parity.py --reference "$ref" --reference-rev "$rev" \
 
 ## Compare a staged build
 
-Set `candidate` and `candidate_rev` to the executable path and its build revision.
+The standalone C11 lexer uses its own token probe. These cases require a build
+that accepts Rodeo CLI arguments for the selected features. Set `candidate`
+and `candidate_rev` to the executable path and its build revision.
 Select independent tiers explicitly, for example
 
 ```sh
