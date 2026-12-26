@@ -1,8 +1,6 @@
-#include "expr.h"
+#include "parser_internal.h"
 
-#include <stdbool.h>
 #include <stdlib.h>
-#include <string.h>
 
 /* Fixed pages keep child pointers stable. Discarding a partial parse or a
  * long left-associated chain takes no recursive tree walk. */
@@ -17,12 +15,6 @@ struct RdcExprBlock {
     size_t used;
     Cell cells[64];
 };
-
-typedef struct {
-    const RdcToken *at; /* final EOF is a sentinel and is never consumed */
-    RdcParsedExpr *out;
-    bool oom;
-} Parser;
 
 static Cell *allocate(Parser *p) {
     struct RdcExprBlock *b = p->out->blocks;
@@ -46,60 +38,11 @@ static RdcExpr *node(Parser *p, RdcExprKind kind, const RdcToken *first) {
     return &cell->expr;
 }
 
-static void report(Parser *p, RdcSpan span, const char *code, const char *msg, const char *fix) {
-    p->out->error = (RdcExprError){
-        .span = span, .code = {code, strlen(code)},
-        .message = {msg, strlen(msg)}, .fix = {fix, strlen(fix)}
-    };
-}
-
-static bool enter(Parser *p, unsigned depth) {
-    if (depth < 256) return true;
-    report(p, p->at->span, "E0166", "expression nesting is too deep",
-           "reduce nested parentheses, lists, or blocks");
-    return false;
-}
-
-static bool take(Parser *p, RdcTokenKind kind) {
-    if (p->at->kind != kind) return false;
-    p->at++;
-    return true;
-}
-
-static bool expect(Parser *p, RdcTokenKind kind, const char *code, const char *msg) {
-    if (take(p, kind)) return true;
-    const char *fix = "write an identifier here";
-    switch (kind) {
-        case RDC_GT: fix = "insert `>`"; break;
-        case RDC_COLON: fix = "insert `:`"; break;
-        case RDC_RPAREN: fix = "insert `)`"; break;
-        case RDC_RBRACKET: fix = "insert `]`"; break;
-        case RDC_RBRACE: fix = "insert `}`"; break;
-        default: break;
-    }
-    report(p, p->at->span, code, msg, fix);
-    return false;
-}
-
-static void newlines(Parser *p) {
-    while (take(p, RDC_NEWLINE)) {}
-}
-
-static bool comma(Parser *p) {
-    newlines(p);
-    if (!take(p, RDC_COMMA)) return false;
-    newlines(p);
-    return true;
-}
-
-static RdcType *parse_type(Parser *p, unsigned depth);
-static RdcExpr *expression(Parser *p, unsigned depth);
-
 /* The caller consumed '<'. Empty and trailing-comma argument lists are valid. */
 static bool type_args(Parser *p, unsigned depth, RdcType **tail, bool call) {
     newlines(p);
     while (p->at->kind != RDC_GT && p->at->kind != RDC_EOF) {
-        *tail = parse_type(p, depth);
+        *tail = rdc_consume_type(p, depth);
         if (!*tail) return false;
         tail = &(*tail)->next;
         if (!comma(p)) break;
@@ -108,7 +51,7 @@ static bool type_args(Parser *p, unsigned depth, RdcType **tail, bool call) {
     return expect(p, RDC_GT, "E0128", "expected `>` to close type arguments");
 }
 
-static RdcType *parse_type(Parser *p, unsigned depth) {
+RdcType *rdc_consume_type(Parser *p, unsigned depth) {
     if (!enter(p, depth)) return NULL;
     newlines(p);
     Cell *cell = allocate(p);
@@ -117,19 +60,19 @@ static RdcType *parse_type(Parser *p, unsigned depth) {
     *ty = (RdcType){.range.first = p->at};
     if (take(p, RDC_BANG)) {
         ty->kind = RDC_TYPE_RESULT;
-        ty->children = parse_type(p, depth + 1);
+        ty->children = rdc_consume_type(p, depth + 1);
         if (!ty->children) return NULL;
     } else if (take(p, RDC_LBRACKET)) {
         ty->kind = RDC_TYPE_LIST;
-        ty->children = parse_type(p, depth + 1);
+        ty->children = rdc_consume_type(p, depth + 1);
         if (!ty->children || !expect(p, RDC_RBRACKET, "E0123", "expected `]` to close list type"))
             return NULL;
     } else if (take(p, RDC_LBRACE)) {
         ty->kind = RDC_TYPE_MAP;
-        ty->children = parse_type(p, depth + 1);
+        ty->children = rdc_consume_type(p, depth + 1);
         if (!ty->children || !expect(p, RDC_COLON, "E0124", "expected `:` in map type `{K: V}`"))
             return NULL;
-        ty->children->next = parse_type(p, depth + 1);
+        ty->children->next = rdc_consume_type(p, depth + 1);
         if (!ty->children->next || !expect(p, RDC_RBRACE, "E0125", "expected `}` to close map type"))
             return NULL;
     } else {
@@ -204,10 +147,10 @@ static RdcExpr *sequence(Parser *p, unsigned depth, RdcExprKind kind,
             arg->name = p->at;
             p->at += 2;
         } else if (kind == RDC_EXPR_MAP) {
-            arg->key = expression(p, depth);
+            arg->key = rdc_consume_expr(p, depth);
             if (!arg->key || !expect(p, RDC_COLON, "E0161", "expected `:` in map literal")) return NULL;
         }
-        arg->value = expression(p, depth);
+        arg->value = rdc_consume_expr(p, depth);
         if (!arg->value) return NULL;
         *tail = arg;
         tail = &arg->next;
@@ -247,17 +190,18 @@ static RdcExpr *primary(Parser *p, unsigned depth) {
             return node(p, RDC_EXPR_ATOM, first);
         case RDC_LPAREN: {
             p->at++;
-            RdcExpr *inner = expression(p, depth);
+            RdcExpr *inner = rdc_consume_expr(p, depth);
             if (!inner || !expect(p, RDC_RPAREN, "E0159", "expected `)`")) return NULL;
             return wrapped(p, RDC_EXPR_GROUP, first, inner);
         }
         case RDC_LBRACKET: return sequence(p, depth, RDC_EXPR_LIST, NULL, NULL);
         case RDC_LBRACE: return sequence(p, depth, RDC_EXPR_MAP, NULL, NULL);
         case RDC_MATCH:
-            /* Full recovery needs the statement parser. */
             report(p, first->span, "E0163", "`match` is a statement, not an expression",
                    "declare a typed mutable binding (e.g. `var n: i64 = 0`) before a standalone "
                    "match, then assign to it in each arm");
+            if (p->recover_match && p->recover_match(p, depth))
+                return node(p, RDC_EXPR_RECOVERED, first);
             return NULL;
         default:
             report(p, first->span, "E0163", "expected an expression",
@@ -287,12 +231,12 @@ static RdcExpr *postfix(Parser *p, unsigned depth) {
                 return NULL;
             base = wrapped(p, RDC_EXPR_FIELD, base->range.first, base);
         } else if (take(p, RDC_LBRACKET)) {
-            RdcExpr *index = expression(p, depth);
+            RdcExpr *index = rdc_consume_expr(p, depth);
             if (!index || !expect(p, RDC_RBRACKET, "E0152", "expected `]` after index")) return NULL;
             base = pair(p, RDC_EXPR_INDEX, base, op, index);
         } else if (take(p, RDC_QUESTION)) {
             base = wrapped(p, RDC_EXPR_TRY, base->range.first, base);
-        } else if (op->kind == RDC_LBRACE && struct_ahead(base, op)) {
+        } else if (!p->no_struct && op->kind == RDC_LBRACE && struct_ahead(base, op)) {
             if (base->kind == RDC_EXPR_FIELD &&
                 (base->as.inner->kind != RDC_EXPR_ATOM ||
                  base->as.inner->range.first->kind != RDC_IDENT)) {
@@ -346,8 +290,17 @@ static RdcExpr *binary(Parser *p, unsigned depth, int min) {
     return lhs;
 }
 
-static RdcExpr *expression(Parser *p, unsigned depth) {
+RdcExpr *rdc_consume_expr(Parser *p, unsigned depth) {
     return enter(p, depth) ? binary(p, depth + 1, 1) : NULL;
+}
+
+RdcExpr *rdc_condition(Parser *p, unsigned depth) {
+    bool previous = p->no_struct;
+    p->no_struct = true;
+    /* parse_expr_no_struct enters directly at the binary precedence ladder. */
+    RdcExpr *expr = binary(p, depth, 1);
+    p->no_struct = previous;
+    return expr;
 }
 
 RdcParseStatus rdc_parse_expression(const RdcLexed *lexed, RdcParsedExpr *out) {
@@ -355,7 +308,7 @@ RdcParseStatus rdc_parse_expression(const RdcLexed *lexed, RdcParsedExpr *out) {
     if (!lexed->token_count || !lexed->tokens ||
         lexed->tokens[lexed->token_count - 1].kind != RDC_EOF) return RDC_PARSE_INVALID_TOKENS;
     Parser p = {.at = lexed->tokens, .out = out};
-    out->root = expression(&p, 0);
+    out->root = rdc_consume_expr(&p, 0);
     if (p.oom) {
         rdc_expr_free(out);
         return RDC_PARSE_NO_MEMORY;
