@@ -827,10 +827,7 @@ impl Gen {
                 let i = self.emit_expr(index);
                 let _ = writeln!(
                     self.out,
-                    "    if ({b}.tag == RD_LIST) {{ {b}.as.list->data[{i}.as.i] = {value}; }} else {{ rd_map_set({b}, {i}, {value}); }}",
-                    b = b,
-                    i = i,
-                    value = value
+                    "    if ({b}.tag == RD_LIST) {{ rd_list_set({b}, {i}, {value}); }} else {{ rd_map_set({b}, {i}, {value}); }}"
                 );
             }
             _ => {

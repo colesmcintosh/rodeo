@@ -316,4 +316,44 @@ fn main() -> !void {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let generated = rodeo::codegen::emit_c(&program);
     assert!(generated.contains("rd_str_split("), "{generated}");
+    assert_eq!(stdout_ok(&ride("split-write.rodeo", src)), "changed\n");
+}
+
+#[test]
+fn indexed_writes_update_shared_list_storage() {
+    let src = r#"
+fn main() -> !void {
+    let words: [str] = "abc:def".split(":")
+    let alias: [str] = words
+    alias[0] = "hello"
+    print(words.join(":"))
+    let numbers: [i64] = [1, 2]
+    numbers[1] = numbers[0] + 41
+    print(str(numbers[1]))
+    let flags: [bool] = [false]
+    flags[0] = true
+    print(str(flags.get(0)?))
+}
+"#;
+    assert_eq!(
+        stdout_ok(&ride("list-write.rodeo", src)),
+        "hello:def\n42\ntrue\n"
+    );
+}
+
+#[test]
+fn indexed_writes_check_list_bounds() {
+    for index in [-1, 2] {
+        let src = format!(
+            r#"
+fn main() -> !void {{
+    let items: [i64] = [1, 2]
+    items[{index}] = 3
+}}
+"#
+        );
+        let output = ride("list-write-bounds.rodeo", &src);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("list index out of bounds"));
+    }
 }
