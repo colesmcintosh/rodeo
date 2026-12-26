@@ -114,3 +114,30 @@ fn unknown_method_says_no_method() {
     assert!(err.contains("has no method `append`"), "{err}");
     assert!(!err.contains("has no field `append`"), "{err}");
 }
+
+#[test]
+fn match_expression_names_the_statement_fix() {
+    let err = rope("match-expr.rodeo", "fn main() -> void {\n    let n: i64 = match true { true => 1, false => 0 }\n    print(str(n))\n}\n");
+    assert!(
+        err.contains("`match` is a statement, not an expression"),
+        "{err}"
+    );
+    assert!(err.contains("declare a typed mutable binding"), "{err}");
+    assert!(!err.contains("at the top level"), "{err}");
+}
+
+#[test]
+fn unbraced_loop_control_names_the_match_arm_fix() {
+    for keyword in ["continue", "break"] {
+        let err = rope(&format!("match-{keyword}.rodeo"), &format!("fn main() -> void {{\n    for i: i64 in 0..4 {{\n        match i == 1 {{\n            true => {keyword},\n            false => print(str(i)),\n        }}\n    }}\n}}\n"));
+        assert!(
+            err.contains(&format!("`{keyword}` needs a block in a match arm")),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!("write `=> {{ {keyword} }}`")),
+            "{err}"
+        );
+        assert_eq!(err.matches("error[E0163]").count(), 1, "{err}");
+    }
+}

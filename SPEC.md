@@ -140,6 +140,7 @@ match status {
 - `where cond` keeps items for which `cond` is `true`. `cond` may use the loop variable.
 - `break` and `continue` work in `for` and `while`.
 - `match` is exhaustive. Every variant of an enum, both `Ok` and `Err` of a `!T`, or both `true` and `false` must appear. `_` is a wildcard arm and must be last if present.
+- `match` is a statement, not an expression. To compute a value, declare a typed `var` before the match and assign to it in each arm. Wrap loop control in a block: `=> { continue }` or `=> { break }`.
 - Match payload bindings are typed: `Failed(msg: str)`, `Rect(width: f64, height: f64)`, `Ok(value: T)`, `Err(error: Error)`.
 
 ## 8. Strings

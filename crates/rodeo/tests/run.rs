@@ -587,3 +587,15 @@ fn ride_reports_type_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("fix:"));
 }
+
+#[test]
+fn match_statement_assigns_and_controls_loop_from_blocks() {
+    let path = write_src("match-statement.rodeo", "fn main() -> void {\n    var result: i64 = 0\n    match true { true => result = 1, false => result = 2 }\n    print(str(result))\n    for i: i64 in 0..5 {\n        match i == 1 { true => { continue }, false => {} }\n        match i == 3 { true => { break }, false => print(str(i)) }\n    }\n}\n");
+    let output = rodeo().arg("ride").arg(&path).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n0\n2\n");
+}
