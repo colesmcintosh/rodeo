@@ -14,9 +14,10 @@ compiler. No Rust or Cargo is required. Set `CC` to override `cc` or `CFLAGS`
 to replace `-O2`. Use `make -C compiler all` to build without running.
 
 The suite runs the component tests, experimental dispatch callbacks and
-embedded runtime checks. It exercises the lexer and parser probes, compiles
-and runs emitted C, and checks the runtime snapshot writer against the
-decoder. Binary output stays under `target/c11`. Diagnostics and decoded
+embedded runtime checks. It parses a complete example, compiles and runs
+emitted C, and checks snapshots against the decoder. `test-snapshot-lists`
+compares the bytes written for boxed and specialized lists using a temporary
+file. Build outputs stay under `target/c11`. Diagnostics and decoded
 snapshots use `sha256sum` or `shasum`. Builtin and generated program output
 use `cmp`. The Rust differential tests remain separate.
 

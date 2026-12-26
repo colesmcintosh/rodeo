@@ -6,24 +6,26 @@ out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
 # Any part of a component requires the full source, header and test trio.
-required := block builtins cli codegen diagnostic driver expr lexer methods snap types
-sources := $(filter-out parser_internal.h,$(wildcard *.c *.h))
-helpers := dump.c expr_dump.c block_dump.c codegen_dump.c snap_dump.c snap_writer.c
+required := block builtins cli codegen diagnostic driver expr lexer methods program snap types
+sources := $(filter-out parser_internal.h block_internal.h,$(wildcard *.c *.h))
+helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
 checks := $(filter-out $(helpers),$(notdir $(wildcard tests/*.c)))
 components := $(sort $(required) $(basename $(sources) $(checks)))
 tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
-probes := $(addprefix $(out)/,lex expr-dump block-dump codegen-dump snap-dump)
-tools := $(out)/snap-writer $(out)/snap-oom $(out)/runtime.o
+probes := $(addprefix $(out)/,lex expr-dump block-dump program-dump codegen-dump snap-dump)
+tools := $(out)/snap-writer $(out)/snap-oom $(out)/snapshot-lists $(out)/runtime.o
 
-.PHONY: all test lex test-embed $(tests) $(binaries) $(probes) $(tools)
+.PHONY: all test lex test-embed test-snapshot-lists $(tests) $(binaries) $(probes) $(tools)
 all: $(binaries) $(probes) $(tools)
 lex: $(out)/lex
 
-test: $(tests) $(probes) $(tools) test-embed
+test: $(tests) $(probes) $(tools) test-embed test-snapshot-lists
 	$(out)/lex < ../examples/hello.rodeo > /dev/null
 	$(out)/expr-dump 'a + b * c' > /dev/null
 	$(out)/block-dump '{ return a + b }' > /dev/null
+	$(out)/program-dump < ../examples/json_repo.rodeo > $(out)/program.out
+	test -s $(out)/program.out
 	$(out)/codegen-dump 'x + y * 3' 'false && x / z == y' > $(out)/generated.c
 	$(compile) -I$(runtime) $(out)/generated.c $(out)/runtime.o -pthread -lm $(LDFLAGS) $(LDLIBS) -o $(out)/generated
 	$(out)/generated > $(out)/generated.out
@@ -36,20 +38,30 @@ test: $(tests) $(probes) $(tools) test-embed
 test-embed:
 	cd .. && sh compiler/embed/test.sh
 
+test-snapshot-lists: $(out)/snapshot-lists
+	file=$$(mktemp $(out)/lists.XXXXXXXX) || exit 1; \
+	trap 'rm -f "$$file"' EXIT; \
+	$< "$$file"
+
 $(out)/lex: lexer.c lexer.h tests/dump.c
 $(out)/expr-dump: expr.c expr.h tests/expr_dump.c
 $(out)/block-dump: block.c block.h tests/block_dump.c
+$(out)/program-dump: program.c program.h tests/program_dump.c
 $(out)/codegen-dump: codegen.c codegen.h tests/codegen_dump.c
 $(out)/snap-dump: snap.c snap.h tests/snap_dump.c
-$(out)/expr-dump $(out)/block-dump: tests/ast_dump.h
+$(out)/expr-dump $(out)/block-dump $(out)/program-dump: tests/ast_dump.h
+$(out)/block-dump $(out)/program-dump: tests/block_dump.h
 $(out)/test-builtins $(out)/test-methods: types.c types.h
 $(out)/test-dispatch: cli.c cli.h experimental/dispatch.c experimental/dispatch.h experimental/test.c
 
 # The codegen unit test includes codegen.c with an allocation failure hook.
 $(out)/test-codegen: tests/codegen.c codegen.h
-$(out)/test-block $(out)/block-dump $(out)/test-codegen $(out)/codegen-dump: expr.c expr.h
-parser_targets := test-expr expr-dump test-block block-dump test-codegen codegen-dump
-$(addprefix $(out)/,$(parser_targets)): lexer.c lexer.h parser_internal.h
+$(out)/test-program $(out)/program-dump: block.c block.h
+block_targets := test-block block-dump test-program program-dump
+$(addprefix $(out)/,$(block_targets)): block_internal.h program.h
+expr_users := $(block_targets) test-codegen codegen-dump
+$(addprefix $(out)/,$(expr_users)): expr.c expr.h
+$(addprefix $(out)/,$(expr_users) test-expr expr-dump): lexer.c lexer.h parser_internal.h
 
 ordinary := $(filter-out $(out)/test-codegen $(out)/test-dispatch,$(binaries))
 $(ordinary): $(out)/test-%: %.c %.h tests/%.c
@@ -59,7 +71,9 @@ $(binaries) $(probes): | $(out)
 # Keep the shared runtime on its own build flags, separate from compiler tests.
 $(out)/runtime.o: $(runtime)/rodeo_rt.c $(runtime)/rodeo_rt.h | $(out)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -pthread -c $< -o $@
-$(out)/snap-writer: tests/snap_writer.c $(out)/runtime.o
+$(out)/snap-writer: tests/snap_writer.c
+$(out)/snapshot-lists: ../crates/rodeo/tests/snapshot_lists.c
+$(out)/snap-writer $(out)/snapshot-lists: $(out)/runtime.o
 	$(compile) $^ -pthread -lm $(LDFLAGS) $(LDLIBS) -o $@
 $(out)/snap-oom: snap.c snap.h tests/snap.c | $(out)
 	$(compile) -Dmalloc=fail_alloc -c snap.c -o $(out)/snap-oom.o
