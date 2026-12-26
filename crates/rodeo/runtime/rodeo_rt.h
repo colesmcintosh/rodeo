@@ -43,6 +43,7 @@ typedef struct RdVal {
         RdList *list;
         RdMap *map;
         RdStruct *st;
+        struct RdVal *ok; /* RD_OK owns one arena-allocated payload. */
     } as;
 } RdVal;
 
@@ -105,6 +106,10 @@ static inline RdVal rd_str_static(const char *s, int64_t len) {
     return v;
 }
 RdVal rd_ok(RdVal v);
+static inline RdVal rd_ok_value(RdVal v) {
+    if (v.tag != RD_OK || !v.as.ok) rd_abort("expected Ok");
+    return *v.as.ok;
+}
 RdVal rd_err(RdVal err);
 RdVal rd_error(RdVal msg);
 

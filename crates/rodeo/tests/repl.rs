@@ -161,3 +161,14 @@ fn repl_alias_works() {
     );
     assert!(stdout.contains("=> 42 : i64"), "stdout: {stdout}");
 }
+
+#[test]
+fn result_payload_display_and_snapshot_round_trip() {
+    let (code, stdout, stderr) = saddle("let x: !i64 = i64.parse(\"42\")\nx\nx\n:quit\n");
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert_eq!(
+        stdout.matches("Ok(value: 42)").count(),
+        2,
+        "stdout: {stdout}"
+    );
+}

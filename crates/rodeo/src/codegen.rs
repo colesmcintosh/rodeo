@@ -754,7 +754,7 @@ impl Gen {
                         if let Some((b, _)) = binding.first() {
                             let _ = writeln!(
                                 self.out,
-                                "        RdVal {} = _m.as.st->fields[0];",
+                                "        RdVal {} = rd_ok_value(_m);",
                                 sanitize(b)
                             );
                         }
@@ -999,7 +999,7 @@ impl Gen {
                 let _ = writeln!(self.out, "    RdVal {t} = {v};");
                 let _ = writeln!(self.out, "    if ({t}.tag == RD_ERR) return {t};");
                 let u = self.fresh("ok");
-                let _ = writeln!(self.out, "    RdVal {u} = {t}.as.st->fields[0];");
+                let _ = writeln!(self.out, "    RdVal {u} = rd_ok_value({t});");
                 u
             }
             ExprKind::Call {

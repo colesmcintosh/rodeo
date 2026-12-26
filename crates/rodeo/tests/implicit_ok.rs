@@ -54,3 +54,39 @@ fn main() -> !void {
     );
     assert_eq!(out, "hi\n150.25\n7\n3\nm\n9\nhi\nok\ndone\n");
 }
+
+#[test]
+fn compact_ok_payloads_preserve_match_and_error_propagation() {
+    let out = ride(
+        "compact_results.rodeo",
+        r#"
+struct Entry { label: str, n: i64 }
+fn value(s: str) -> !i64 {
+    return i64.parse(s)?
+}
+fn entry() -> !Entry {
+    return Entry { label: "item", n: 42 }
+}
+fn main() -> !void {
+    match value("7") {
+        Ok(value: i64) => print(str(value)),
+        Err(error: Error) => print(error.msg),
+    }
+    match value("-9") {
+        Ok(value: i64) => print(str(value)),
+        Err(error: Error) => print(error.msg),
+    }
+    match value("bad") {
+        Ok(value: i64) => print(str(value)),
+        Err(error: Error) => print(error.msg),
+    }
+    let item: Entry = entry()?
+    print("{item.label}:{item.n}")
+    let strings: ![str] = Ok(value: ["first", "last"])
+    let unwrapped: [str] = strings?
+    print(unwrapped[1])
+}
+"#,
+    );
+    assert_eq!(out, "7\n-9\ninvalid i64\nitem:42\nlast\n");
+}
