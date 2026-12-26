@@ -21,9 +21,10 @@ file. Build outputs stay under `target/c11`. Diagnostics and decoded
 snapshots use `sha256sum` or `shasum`. Builtin and generated program output
 use `cmp`. The Rust differential tests remain separate.
 
-Each `NAME.c`, `NAME.h` and `tests/NAME.c` trio adds a `test-NAME` target.
-Missing files fail the build. Add new components to `required` and register
-extra dependencies, helper programs and fixture checks in the same change.
+Register new suites in the Makefile’s `components` list. Each `test-NAME`
+requires `NAME.c`, `NAME.h` and `tests/NAME.c`. Add extra link dependencies
+to `$(out)/test-NAME`. Register standalone probes in `helpers` and add their
+build and run rules in the same change. The build flags unregistered component and test files.
 
 ## Run the lexer
 

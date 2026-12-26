@@ -5,16 +5,21 @@ compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(strict)
 out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
-# Any part of a component requires the full source, header and test trio.
-required := block builtins cache_key cli codegen diagnostic driver expr lexer methods program scopes snap types
-sources := $(filter-out parser_internal.h block_internal.h,$(wildcard *.c *.h))
+# Register each suite here. Helpers have their own build and run rules below.
+components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
+              methods optimizer_stream program scopes snap types
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
-checks := $(filter-out $(helpers),$(notdir $(wildcard tests/*.c)))
-components := $(sort $(required) $(basename $(sources) $(checks)))
+sources := $(addsuffix .c,$(components))
+registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
+              $(addprefix tests/,$(sources) $(helpers))
+unregistered := $(filter-out $(registered),$(wildcard *.c *.h tests/*.c))
+ifneq ($(unregistered),)
+$(error Register these files in compiler/Makefile: $(unregistered))
+endif
 tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
 probes := $(addprefix $(out)/,lex expr-dump block-dump program-dump codegen-dump snap-dump)
-tools := $(out)/scopes-oom $(out)/snap-writer $(out)/snap-oom $(out)/snapshot-lists $(out)/runtime.o
+tools := $(out)/check-oom $(out)/stream-oom $(out)/scopes-oom $(out)/snap-writer $(out)/snap-oom $(out)/snapshot-lists $(out)/runtime.o
 
 .PHONY: all test lex test-embed test-snapshot-lists $(tests) $(binaries) $(probes) $(tools)
 all: $(binaries) $(probes) $(tools)
@@ -30,6 +35,10 @@ test: $(tests) $(probes) $(tools) test-embed test-snapshot-lists
 	$(compile) -I$(runtime) $(out)/generated.c $(out)/runtime.o -pthread -lm $(LDFLAGS) $(LDLIBS) -o $(out)/generated
 	$(out)/generated > $(out)/generated.out
 	printf '13\nfalse\n' | cmp - $(out)/generated.out
+	$(out)/test-optimizer_stream 'fn main() -> !void { for x: str in "a,b".split(",") { print(x) } }' > $(out)/stream.out
+	printf 'split iterate\n' | cmp - $(out)/stream.out
+	$(out)/check-oom
+	$(out)/stream-oom
 	$(out)/scopes-oom
 	$(out)/snap-oom
 	$(out)/snap-writer $(out)/snap.bin
@@ -65,6 +74,12 @@ expr_users := $(block_targets) test-codegen codegen-dump
 $(addprefix $(out)/,$(expr_users)): expr.c expr.h
 $(addprefix $(out)/,$(expr_users) test-expr expr-dump): lexer.c lexer.h parser_internal.h
 
+block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
+checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
+stream_deps := $(block_parser) program.c
+$(out)/test-check: $(checker_deps)
+$(out)/test-optimizer_stream: $(stream_deps)
+
 ordinary := $(filter-out $(out)/test-codegen $(out)/test-dispatch,$(binaries))
 $(ordinary): $(out)/test-%: %.c %.h tests/%.c
 $(binaries) $(probes): | $(out)
@@ -77,6 +92,14 @@ $(out)/snap-writer: tests/snap_writer.c
 $(out)/snapshot-lists: ../crates/rodeo/tests/snapshot_lists.c
 $(out)/snap-writer $(out)/snapshot-lists: $(out)/runtime.o
 	$(compile) $^ -pthread -lm $(LDFLAGS) $(LDLIBS) -o $@
+
+# Redirect allocations only in the component under test.
+$(out)/check-oom: check.c check.h tests/check.c $(checker_deps) | $(out)
+	$(compile) -Dmalloc=test_malloc -Drealloc=test_realloc -c check.c -o $@.o
+	$(compile) -DRDC_TEST_ALLOC $(filter %.c,$(checker_deps)) tests/check.c $@.o $(LDFLAGS) $(LDLIBS) -o $@
+$(out)/stream-oom: optimizer_stream.c optimizer_stream.h tests/optimizer_stream.c $(stream_deps) | $(out)
+	$(compile) -Drealloc=rdc_test_realloc -c optimizer_stream.c -o $@.o
+	$(compile) -DRDC_STREAM_ALLOC_TEST $(filter %.c,$(stream_deps)) tests/optimizer_stream.c $@.o $(LDFLAGS) $(LDLIBS) -o $@
 $(out)/scopes-oom: scopes.c scopes.h tests/scopes.c | $(out)
 	$(compile) -Drealloc=test_realloc -c scopes.c -o $(out)/scopes-oom.o
 	$(compile) -DRDC_TEST_ALLOC tests/scopes.c $(out)/scopes-oom.o $(LDFLAGS) $(LDLIBS) -o $@
