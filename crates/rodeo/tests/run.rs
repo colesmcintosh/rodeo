@@ -32,6 +32,35 @@ fn ride_hello() {
 }
 
 #[test]
+fn ride_preserves_script_arguments() {
+    let path = write_src(
+        "args.rodeo",
+        "fn main() -> !void {\n    for arg: str in env.args() { print(arg) }\n}\n",
+    );
+    for cmd in ["ride", "run"] {
+        let output = rodeo()
+            .arg(cmd)
+            .arg(&path)
+            .args(["--", "--help", "--", "-h", "", "two words"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "--help\n--\n-h\n\ntwo words\n"
+        );
+        let output = rodeo()
+            .arg(cmd)
+            .arg(&path)
+            .args(["--help", "--"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "--help\n--\n");
+    }
+}
+
+#[test]
 fn ride_arithmetic_and_loop() {
     let path = write_src(
         "sum.rodeo",

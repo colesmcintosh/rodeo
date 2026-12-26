@@ -3,7 +3,9 @@
 Rodeo is a statically typed, ahead-of-time compiled language for AI agents.
 Files end in `.rodeo`. Curly braces. No semicolons. EVERY binding, parameter, return type, loop variable, and match payload is explicitly typed.
 
-CLI: `rodeo ride file.rodeo` (alias `run`), `rodeo rope file.rodeo` (alias `check`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo saddle` (alias `repl`).
+CLI: `rodeo ride file.rodeo [-- args...]` (alias `run`), `rodeo rope file.rodeo` (alias `check`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo saddle` (alias `repl`).
+
+Arguments after the source file are passed unchanged (apart from one optional initial `--`) to `env.args()`, including `--help`.
 
 Interactive: `rodeo saddle` keeps a session. Definitions and bindings accumulate. Expressions print `=> value : type`. Earlier statements are not re-run; bindings are restored from a snapshot. Commands: `:help` `:type <expr>` `:defs` `:reset` `:load <file>` `:save <file>` `:quit`. Multi-line input continues while braces are open.
 

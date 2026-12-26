@@ -204,7 +204,7 @@ fn cmd_corral(args: &[String]) -> ExitCode {
 }
 
 fn cmd_ride(args: &[String]) -> ExitCode {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
         println!("rodeo ride (run) — compile and run a .rodeo file");
         println!("usage: rodeo ride file.rodeo [-- args...]");
         return ExitCode::SUCCESS;
@@ -282,23 +282,17 @@ fn cmd_brand(args: &[String]) -> ExitCode {
 }
 
 fn split_file_args(args: &[String]) -> Option<(String, Vec<String>)> {
-    let mut path = None;
-    let mut rest = Vec::new();
-    let mut after = false;
-    for a in args {
-        if a == "--" {
-            after = true;
-            continue;
-        }
-        if after {
-            rest.push(a.clone());
-        } else if path.is_none() && !a.starts_with('-') {
-            path = Some(a.clone());
-        } else {
-            rest.push(a.clone());
-        }
+    let (path, rest) = args.split_first()?;
+    if path.starts_with('-') {
+        return None;
     }
-    path.map(|p| (p, rest))
+    // Everything after the source file belongs to the program. Consume only
+    // the optional initial separator, not literal `--` arguments after it.
+    let rest = match rest.first().map(String::as_str) {
+        Some("--") => &rest[1..],
+        _ => rest,
+    };
+    Some((path.clone(), rest.to_vec()))
 }
 
 fn cmd_rope(args: &[String]) -> ExitCode {
