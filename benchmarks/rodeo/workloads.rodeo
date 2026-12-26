@@ -1,0 +1,113 @@
+struct Record { id: i64, amount: i64, category: str }
+
+struct Count { word: str, count: i64 }
+
+fn order_count(c: Count) -> str {
+    return "{1000000000 - c.count}|{c.word}"
+}
+
+fn primes(n: i64) -> i64 {
+    var count: i64 = 0
+    for k: i64 in 2..n {
+        var d: i64 = 2
+        var prime: bool = true
+        while d * d <= k {
+            if k % d == 0 {
+                prime = false
+                break
+            }
+            d = d + 1
+        }
+        if prime {
+            count = count + 1
+        }
+    }
+    return count
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    let mode: str = args[0]
+    if mode == "json_small" || mode == "json_large" {
+        let data: str = fs.read(args[1])?
+        let records: [Record] = json.parse<[Record]>(data)?
+        var sum: i64 = 0
+        for row: Record in records {
+            sum = sum + row.id + row.amount + row.category.len()
+        }
+        print("{records.len()} {sum}")
+    } else if mode == "csv" {
+        let data: str = fs.read(args[1])?
+        var sum: i64 = 0
+        var count: i64 = 0
+        for line: str in data.lines() where line != "" {
+            let fields: [str] = line.split(",")
+            let id: i64 = i64.parse(fields[0])?
+            let amount: i64 = i64.parse(fields[1])?
+            sum = sum + id + amount + fields[2].len()
+            count = count + 1
+        }
+        print("{count} {sum}")
+    } else if mode == "wordfreq" {
+        let data: str = fs.read(args[1])?
+        let counts: {str: i64} = {}
+        for line: str in data.lines() {
+            for word: str in line.split(" ") where word != "" {
+                counts.set(word, counts.get_or(word, 0) + 1)
+            }
+        }
+        let ordered: [Count] = []
+        for word: str in counts.keys() {
+            ordered.push(Count { word: word, count: counts[word] })
+        }
+        ordered.sort_by(order_count)
+        for i: i64 in 0..20 {
+            print("{ordered[i].word} {ordered[i].count}")
+        }
+    } else if mode == "dirwalk" {
+        let entries: [fs.Entry] = fs.walk(args[1])?
+        var count: i64 = 0
+        var bytes: i64 = 0
+        for e: fs.Entry in entries where e.is_file {
+            count = count + 1
+            bytes = bytes + e.size
+        }
+        print("{count} {bytes}")
+    } else if mode == "strbuild" {
+        var s: str = ""
+        for i: i64 in 0..500000 {
+            s = s + "line-{i}-abcdefghijklmnopqrstuvwxyz0123456789\n"
+        }
+        print("{s.len()} {s.slice(0, 6)} {s.slice(s.len()-5, s.len()-1)}")
+    } else if mode == "mapheavy" {
+        let values: {str: i64} = {}
+        for i: i64 in 0..1000000 {
+            values.set("key-{i}", i * 3 + 1)
+        }
+        var sum: i64 = 0
+        for i: i64 in 0..1000000 {
+            sum = sum + values["key-{i}"]
+        }
+        print("{values.len()} {sum}")
+    } else if mode == "subproc" {
+        var sum: i64 = 0
+        for i: i64 in 0..200 {
+            let result: proc.Output = proc.run(["/bin/echo", str(i)])?
+            sum = sum + i64.parse(result.stdout.trim())?
+        }
+        print(str(sum))
+    } else if mode == "cpu_conc" {
+        let limits: [i64] = []
+        for i: i64 in 0..8 {
+            limits.push(150000 + i * 1000)
+        }
+        let results: [i64] = task.map(limits, primes, 8)
+        var sum: i64 = 0
+        for value: i64 in results {
+            sum = sum + value
+        }
+        print(str(sum))
+    } else {
+        return Err(error: Error("unknown workload"))
+    }
+}

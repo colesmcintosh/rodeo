@@ -1,0 +1,21 @@
+fn get_value(url: str) -> !i64 {
+    let response: http.Response = http.get(url)?
+    if !response.ok {
+        return Err(error: Error("bad HTTP status"))
+    }
+    return i64.parse(response.body)?
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    let urls: [str] = []
+    for i: i64 in 0..500 {
+        urls.push("{args[1]}/{i}")
+    }
+    let outputs: [!i64] = task.map(urls, get_value, 8)
+    var sum: i64 = 0
+    for result: !i64 in outputs {
+        sum = sum + result?
+    }
+    print(str(sum))
+}
