@@ -31,9 +31,8 @@ pub fn compile_source(
         return Err(diagnostics);
     }
     let c_src = emit_c(&program);
-    let cache = cache_dir();
-    fs::create_dir_all(&cache).map_err(|err| io_diag(path, err))?;
-    let hash = hash_source(&cache_key(source, &c_src));
+    let cache = cache_dir().map_err(|err| io_diag(path, err))?;
+    let hash = cache_key(source, &c_src, "");
     let work = cache.join(&hash);
     let cached = work.join("a.out");
     if out.is_none() && cached.is_file() {
@@ -43,7 +42,7 @@ pub fn compile_source(
     Ok(CompileOk { binary })
 }
 
-/// Compile already-checked source and generated C, hashing `source` plus `extra`.
+/// Compile already-checked source and generated C, including `extra` in the cache key.
 pub fn compile_c(
     path: &Path,
     source: &str,
@@ -51,9 +50,8 @@ pub fn compile_c(
     extra: &str,
 ) -> Result<CompileOk, Vec<Diagnostic>> {
     let file = path.display().to_string();
-    let cache = cache_dir();
-    fs::create_dir_all(&cache).map_err(|err| io_diag(path, err))?;
-    let hash = hash_source(&cache_key(&format!("{source}\n{extra}"), c_src));
+    let cache = cache_dir().map_err(|err| io_diag(path, err))?;
+    let hash = cache_key(source, c_src, extra);
     let work = cache.join(&hash);
     let cached = work.join("a.out");
     if cached.is_file() {
@@ -103,17 +101,13 @@ fn compile_cached(
     let uses_http = c_src.contains("rd_http_");
     let rt_obj = ensure_runtime_object(path, file, cache, &cc, uses_http)?;
     let mut link = Command::new(&cc);
-    link.args([
-        "-O3",
-        "-std=c11",
-        "-o",
-        dest.to_str().unwrap_or("a.out"),
-        c_path.to_str().unwrap(),
-        rt_obj.to_str().unwrap(),
-        "-I",
-        tmp.to_str().unwrap(),
-        "-pthread",
-    ]);
+    link.args(["-O3", "-std=c11", "-o"])
+        .arg(&dest)
+        .arg(&c_path)
+        .arg(&rt_obj)
+        .arg("-I")
+        .arg(&tmp)
+        .arg("-pthread");
     if uses_http {
         link.arg("-lcurl");
     }
@@ -324,19 +318,25 @@ fn libcurl_headers_available(cc: &str) -> bool {
     {
         return false;
     }
-    let status = Command::new(cc)
-        .args(["-fsyntax-only", probe.to_str().unwrap_or("probe.c")])
-        .status();
+    let status = Command::new(cc).arg("-fsyntax-only").arg(&probe).status();
     let _ = fs::remove_file(&probe);
     matches!(status, Ok(s) if s.success())
 }
 
-fn cache_key(source: &str, c_src: &str) -> String {
-    if c_src.contains("rd_http_") {
-        format!("{source}\nlink:http")
-    } else {
-        format!("{source}\nlink:base")
-    }
+fn cache_key(source: &str, c_src: &str, extra: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    // A compiler upgrade can change emitted C without changing Rodeo source
+    // or the package version (particularly during development).
+    c_src.hash(&mut hasher);
+    extra.hash(&mut hasher);
+    std::env::var("CC")
+        .unwrap_or_else(|_| "cc".into())
+        .hash(&mut hasher);
+    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    include_str!("../runtime/rodeo_rt.c").hash(&mut hasher);
+    include_str!("../runtime/rodeo_rt.h").hash(&mut hasher);
+    format!("{:x}", hasher.finish())
 }
 
 fn runtime_object_key(cc: &str, uses_http: bool) -> String {
@@ -404,17 +404,14 @@ fn ensure_runtime_object(
     }
 
     let mut compile = Command::new(cc);
-    compile.args([
-        "-O3",
-        "-std=c11",
-        "-c",
-        rt_c.to_str().unwrap(),
-        "-o",
-        tmp_obj.to_str().unwrap(),
-        "-I",
-        tmp.to_str().unwrap(),
-        "-pthread",
-    ]);
+    compile
+        .args(["-O3", "-std=c11", "-c"])
+        .arg(&rt_c)
+        .arg("-o")
+        .arg(&tmp_obj)
+        .arg("-I")
+        .arg(&tmp)
+        .arg("-pthread");
     if uses_http {
         compile.arg("-DRD_WITH_CURL");
         compile.arg(format!("-DRODEO_VERSION=\"{}\"", env!("CARGO_PKG_VERSION")));
@@ -457,20 +454,53 @@ fn ensure_runtime_object(
     Ok(obj)
 }
 
-fn cache_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("RODEO_CACHE") {
-        return PathBuf::from(dir);
+fn cache_dir() -> std::io::Result<PathBuf> {
+    // Explicit overrides are for controlled builds and benchmarks. The caller
+    // must choose a trusted directory because cached entries are executable.
+    if let Some(dir) = std::env::var_os("RODEO_CACHE") {
+        let dir = PathBuf::from(dir);
+        fs::create_dir_all(&dir)?;
+        return Ok(dir);
     }
-    std::env::temp_dir().join("rodeo-cache")
-}
 
-fn hash_source(source: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    source.hash(&mut hasher);
-    env!("CARGO_PKG_VERSION").hash(&mut hasher);
-    include_str!("../runtime/rodeo_rt.c").hash(&mut hasher);
-    include_str!("../runtime/rodeo_rt.h").hash(&mut hasher);
-    format!("{:x}", hasher.finish())
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no user cache directory; set HOME or RODEO_CACHE to a private writable path",
+            )
+        })?;
+    let dir = base.join("rodeo");
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    let meta = fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Rodeo cache must be a real directory, not a symlink",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Rodeo cache is not private; choose a private RODEO_CACHE directory",
+            ));
+        }
+    }
+    Ok(dir)
 }
 
 fn io_diag(path: &Path, err: std::io::Error) -> Vec<Diagnostic> {
@@ -481,4 +511,26 @@ fn io_diag(path: &Path, err: std::io::Error) -> Vec<Diagnostic> {
         format!("{err}"),
         "check filesystem permissions",
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_key_includes_generated_c_and_extra() {
+        let original = cache_key("same source", "int main(void) {return 0;}", "");
+        assert_eq!(
+            original,
+            cache_key("same source", "int main(void) {return 0;}", "")
+        );
+        assert_ne!(
+            original,
+            cache_key("same source", "int main(void) {return 1;}", "")
+        );
+        assert_ne!(
+            original,
+            cache_key("same source", "int main(void) {return 0;}", "snapshot")
+        );
+    }
 }
