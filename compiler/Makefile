@@ -6,7 +6,7 @@ out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
 # Register each suite here. Helpers have their own build and run rules below.
-components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
+components := block builtins cache cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
 sources := $(addsuffix .c,$(components))
@@ -61,6 +61,13 @@ $(out)/codegen-dump: codegen.c codegen.h tests/codegen_dump.c
 $(out)/snap-dump: snap.c snap.h tests/snap_dump.c
 $(out)/expr-dump $(out)/block-dump $(out)/program-dump: tests/ast_dump.h
 $(out)/block-dump $(out)/program-dump: tests/block_dump.h
+$(out)/test-cache: cache_key.h internal/sha256.h
+$(out)/test-cache_key: internal/sha256.h
+# Darwin hides mkdtemp under the cache test's strict POSIX feature set.
+ifeq ($(shell uname -s),Darwin)
+$(out)/test-cache: CPPFLAGS += -D_DARWIN_C_SOURCE
+endif
+
 $(out)/test-builtins $(out)/test-methods: types.c types.h
 $(out)/test-scopes $(out)/scopes-oom: types.h lexer.h
 $(out)/test-dispatch: cli.c cli.h experimental/dispatch.c experimental/dispatch.h experimental/test.c
