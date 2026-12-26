@@ -9,6 +9,8 @@ runtime = ../crates/rodeo/runtime
 components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
+components += optimizer_native
+helpers += native_probe.c
 sources := $(addsuffix .c,$(components))
 registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
               $(addprefix tests/,$(sources) $(helpers))
@@ -121,3 +123,15 @@ $(tests): test-%: $(out)/test-%
 
 $(out):
 	mkdir -p $@
+
+$(out)/test-optimizer_native: $(block_parser) program.c
+
+.PHONY: test-optimizer_native-extras
+test: test-optimizer_native-extras
+test-optimizer_native-extras: $(block_parser) program.c optimizer_native.c optimizer_native.h tests/optimizer_native.c tests/native_probe.c | $(out)
+	$(compile) $(filter %.c,$(block_parser)) program.c optimizer_native.c tests/native_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/native_probe
+	$(out)/native_probe 'fn key(x: i64) -> i64 { return x }' > $(out)/native.out
+	printf 'fn key int64_t 0 0 x int64_t as.i\n' | cmp - $(out)/native.out
+	$(compile) -Dmalloc=native_test_malloc -c optimizer_native.c -o $(out)/native-alloc.o
+	$(compile) -DRDC_NATIVE_ALLOC_TEST $(filter %.c,$(block_parser)) program.c tests/optimizer_native.c $(out)/native-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/native-alloc
+	$(out)/native-alloc
