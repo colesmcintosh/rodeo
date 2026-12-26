@@ -562,18 +562,22 @@ RdVal rd_list_push(RdVal list, RdVal item) {
     return rd_void();
 }
 
+/* A split list stores RdStr directly. Compare its borrowed byte ranges
+ * with the same ordering as boxed strings, including embedded NULs. */
+static int str_cmp(const void *a, const void *b) {
+    const RdStr *x = a, *y = b;
+    int64_t n = x->len < y->len ? x->len : y->len;
+    int c = n ? memcmp(x->ptr, y->ptr, (size_t)n) : 0;
+    if (c) return c;
+    return x->len < y->len ? -1 : x->len > y->len;
+}
+
 static int rd_val_cmp(RdVal a, RdVal b) {
     if (a.tag == RD_I64 && b.tag == RD_I64) return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
     if (a.tag == RD_F64 && b.tag == RD_F64) return a.as.f < b.as.f ? -1 : a.as.f > b.as.f;
     if (a.tag == RD_BOOL && b.tag == RD_BOOL) return a.as.b < b.as.b ? -1 : a.as.b > b.as.b;
     if (a.tag == RD_DUR && b.tag == RD_DUR) return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
-    if (a.tag == RD_STR && b.tag == RD_STR) {
-        RdStr x = a.as.s, y = b.as.s;
-        int64_t n = x.len < y.len ? x.len : y.len;
-        int c = n ? memcmp(x.ptr, y.ptr, (size_t)n) : 0;
-        if (c) return c;
-        return x.len < y.len ? -1 : x.len > y.len;
-    }
+    if (a.tag == RD_STR && b.tag == RD_STR) return str_cmp(&a.as.s, &b.as.s);
     rd_abort("sort needs orderable values");
     return 0;
 }
@@ -589,15 +593,11 @@ static int i64_cmp(const void *a, const void *b) {
 
 RdVal rd_list_sort(RdVal list) {
     if (list.tag != RD_LIST) rd_abort("sort needs a list");
-    if (list.as.list->elem == 1) {
-        if (list.as.list->len > 1) {
-            qsort(list.as.list->idata, (size_t)list.as.list->len, sizeof(int64_t), i64_cmp);
-        }
-        return rd_void();
-    }
-    if (list.as.list->len > 1) {
-        qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), rd_qsort_cmp);
-    }
+    RdList *l = list.as.list;
+    if (l->len < 2) return rd_void();
+    if (l->elem == 1) qsort(l->idata, (size_t)l->len, sizeof *l->idata, i64_cmp);
+    else if (l->elem == 2) qsort(l->sdata, (size_t)l->len, sizeof *l->sdata, str_cmp);
+    else qsort(l->data, (size_t)l->len, sizeof *l->data, rd_qsort_cmp);
     return rd_void();
 }
 
