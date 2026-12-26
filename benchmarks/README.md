@@ -2,7 +2,21 @@
 
 This is a Linux benchmark suite for automation tasks, not a language ranking. Each implementation performs the same defined workload and emits the same byte-for-byte verified observable result. The benchmark input files are generated locally, not committed or downloaded. Every measurement includes process launch and execution, but excludes build time unless explicitly labeled build/`ride`. Results are specific to the commit, machine, flags and runtime versions recorded in the JSON.
 
-## Reproduce
+## Measure a prebuilt Rodeo compiler
+
+From the repository root, use Python 3.9+ and an existing Rodeo executable. Fresh v0.1.0 builds still need a C toolchain (`CC` or `cc`, headers, assembler and linker). This mode skips Cargo, Rust, Go and Git.
+
+```sh
+python3 benchmarks/compile.py --rodeo-bin /path/to/rodeo --rodeo-source v0.1.0 \
+  --workdir /tmp/rodeo-cache-bench --output /tmp/rodeo-cache.json \
+  --trials 7 --ride-trials 30
+```
+
+Each `--trials` round times two `ride hello` runs in shuffled order, one with an empty cache and one seeded with only the matching `rt-*/rodeo_rt.o`. An untimed primer supplies the object and the populated executable cache for `--ride-trials` warm runs. Object copying is outside the timer. The script overrides `RODEO_CACHE` in a fresh temporary directory, checks exit status and exact `hello\n` stdout on every run, and removes the temporary caches afterward.
+
+The JSON contains raw milliseconds, cache sizes, tool versions and separate SHA-256 hashes for the executable and hello fixture. `--rodeo-source` is an optional user-supplied origin label (null if omitted). The checkout revision is never attributed to a supplied compiler.
+
+## Reproduce the comparative benchmarks
 
 Install `rustc`/`cargo` (tested 1.101.0), Go (tested 1.27.3), Python 3 (standard library only; tested 3.12.16), Node.js (tested 24.24.0), a C compiler, `strip` (binutils), and libcurl development headers. Linux x86-64 is the measured platform; other Linux architectures may work. No benchmark setup changes the user's package manager or global environment. The Rust comparison uses `serde_json` with its independent lockfile; the Go, Python and Node references use standard libraries. Build and fixture generation may require several GB of scratch disk and several minutes. Use a quiet machine and a dedicated temporary directory, never point this at a directory with existing user data.
 
