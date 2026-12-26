@@ -1,9 +1,8 @@
 # C11 compiler migration
 
-The standalone lexer is the first component. It accepts a byte buffer and
-returns tokens and recoverable errors. The production `rodeo` command still
-uses the Rust compiler. This directory does not yet parse, type-check or
-generate programs. Keep the existing C emitter's output and runtime ABI as the
+The production `rodeo` command still uses the Rust compiler. The C components
+can parse expressions and blocks, but cannot yet compile a complete program.
+Keep the existing C emitter's output and runtime ABI as the
 target. A different frontend language alone won't speed up native programs.
 
 ## Native C checks
@@ -23,8 +22,11 @@ For suites with reference output, add a `verify-NAME` command to the Makefile.
 Diagnostics check the Rust reference digest with `sha256sum` or `shasum`.
 Builtins require a byte-for-byte match with `tests/builtins.expected` via `cmp`.
 
-The `lex` target builds the lexer probe from `tests/dump.c`. Register extra
-link dependencies and probes explicitly in the Makefile.
+The test target also exercises the lexer, expression and block probes and
+runs `embed/test.sh` when the `embed` directory exists. Register extra link
+dependencies and probes explicitly in the Makefile.
+
+## Lexer probe
 
 The probe reads stdin, then prints tokens through EOF followed by diagnostics.
 Each record starts with start/end scalar offsets, start line/column and end
