@@ -879,10 +879,9 @@ RdVal rd_enum_fields(const char *name, int n, const char **fields, RdVal *vals) 
 
 RdVal rd_str_len(RdVal s) { return rd_i64(rd_as_str(s).len); }
 
-RdVal rd_str_split(RdVal s, RdVal sep) {
+static RdVal split_into(RdVal s, RdVal sep, RdVal out) {
     RdStr a = rd_as_str(s);
     RdStr b = rd_as_str(sep);
-    RdVal out = rd_list_new_str();
     if (b.len == 0) {
         rd_list_push_str(out, a);
         return out;
@@ -899,6 +898,20 @@ RdVal rd_str_split(RdVal s, RdVal sep) {
     RdStr tail = { a.ptr + start, a.len - start };
     rd_list_push_str(out, tail);
     return out;
+}
+
+RdVal rd_str_split(RdVal s, RdVal sep) {
+    return split_into(s, sep, rd_list_new_str());
+}
+
+RdVal rd_str_split_local(RdVal s, RdVal sep, RdLocalSplit *storage) {
+    /* rd_list_push_str spills larger lists into the arena as usual. */
+    storage->list = (RdList){
+        .sdata = storage->fields,
+        .cap = sizeof storage->fields / sizeof storage->fields[0],
+        .elem = 2
+    };
+    return split_into(s, sep, (RdVal){.tag = RD_LIST, .as.list = &storage->list});
 }
 
 RdVal rd_str_lines(RdVal s) {

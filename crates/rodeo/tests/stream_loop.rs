@@ -200,3 +200,120 @@ fn main() -> !void {
         "abc!\nabc?\nabc\nhi abc! bye\n[x]\n[]\n[y]\nliteral\n"
     );
 }
+
+#[test]
+fn indexed_splits_use_local_storage_and_preserve_string_views() {
+    let src = r#"
+fn field(text: str, sep: str, index: i64) -> str {
+    let parts: [str] = text.split(sep)
+    return parts[index]
+}
+fn main() -> !void {
+    let saved: [str] = []
+    for line: str in "a,b\nc,d\n".lines() {
+        let fields: [str] = line.split(",")
+        saved.push(fields[1])
+        var extended: str = fields[0]
+        extended = extended + "!"
+        print(extended)
+        print(fields[0])
+    }
+    print(saved.join("|"))
+    print(field("abc", "", 0))
+    print(field("", ",", 0))
+    print(field("aaa", "aa", 1))
+    print(field("::left::::", "::", 0))
+    print(field("::left::::", "::", 2))
+    print(field("::left::::", "::", 3))
+    print(field("a→café→b", "→", 1))
+    print(field("a,b,c,d,e,f,g,h,i,", ",", 8))
+    print(field("a,b,c,d,e,f,g,h,i,", ",", 9))
+}
+"#;
+    let (diagnostics, program) = rodeo::check::compile_check("indexed.rodeo", src);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let generated = rodeo::codegen::emit_c(&program);
+    assert_eq!(
+        generated.matches("rd_str_split_local(").count(),
+        2,
+        "{generated}"
+    );
+    assert_eq!(
+        stdout_ok(&ride("indexed.rodeo", src)),
+        "a!\na\nc!\nc\nb|d\nabc\n\na\n\n\n\ncafé\ni\n\n"
+    );
+}
+
+#[test]
+fn indexed_splits_keep_bounds_checks_at_the_read() {
+    for index in [-1, 2] {
+        let src = format!(
+            r#"
+fn main() -> !void {{
+    let parts: [str] = "a,".split(",")
+    print(parts[0])
+    print(parts[{index}])
+}}
+"#
+        );
+        let output = ride("split_bounds.rodeo", &src);
+        assert!(!output.status.success());
+        assert_eq!(output.stdout, b"a\n");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("list index out of bounds"));
+    }
+}
+
+#[test]
+fn escaping_and_mutated_splits_keep_arena_storage() {
+    let src = r#"
+fn get_parts(text: str) -> [str] {
+    let parts: [str] = text.split(",")
+    print(parts[0])
+    return parts
+}
+fn extend(items: [str]) -> str {
+    items.push("added")
+    return items[1]
+}
+fn main() -> !void {
+    let saved: [[str]] = []
+    for line: str in "a,b\nc,d\n".lines() {
+        saved.push(get_parts(line))
+    }
+    print(saved[0][1])
+    let alias_source: [str] = "x,y".split(",")
+    let alias: [str] = alias_source
+    alias.push("z")
+    print(alias_source[2])
+    let mutable: [str] = "first".split(",")
+    mutable.push("second")
+    print(mutable[1])
+    let hidden: [str] = "item".split(",")
+    print("{extend(hidden)}")
+    print(hidden[1])
+}
+"#;
+    let (diagnostics, program) = rodeo::check::compile_check("escaping.rodeo", src);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let generated = rodeo::codegen::emit_c(&program);
+    assert_eq!(generated.matches("rd_str_split(").count(), 4, "{generated}");
+    assert_eq!(
+        stdout_ok(&ride("escaping.rodeo", src)),
+        "a\nc\nb\nz\nsecond\nadded\nadded\n"
+    );
+}
+
+#[test]
+fn indexed_writes_do_not_qualify_for_local_split_storage() {
+    let src = r#"
+fn main() -> !void {
+    let fields: [str] = "x,y".split(",")
+    fields[0] = "changed"
+    print(fields[0])
+}
+"#;
+    let (diagnostics, program) = rodeo::check::compile_check("split-write.rodeo", src);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let generated = rodeo::codegen::emit_c(&program);
+    assert!(generated.contains("rd_str_split("), "{generated}");
+}
