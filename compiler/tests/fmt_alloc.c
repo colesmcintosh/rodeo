@@ -31,6 +31,10 @@ int main(void) {
     check("");
     check("enum E { Ok(value: T) } fn f() -> T {return g(x: 1.5)?}");
     static char src[32768];
+    strcpy(src, "fn f() -> f64 {return ");
+    memset(src + strlen(src), '9', 512);
+    strcat(src, ".0}");
+    check(src);
     strcpy(src, "fn f() -> void { match x { Pair(v: i64) => f(v");
     for (int i = 0; i < 2048; i++) strcat(src, ".key?");
     strcat(src, "), _ => {print(\"");

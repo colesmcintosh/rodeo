@@ -38,7 +38,10 @@ typedef struct {
     union {
         RdcText text; /* identifier or decoded string, may contain NUL */
         int64_t integer;
-        double floating;
+        struct {
+            double floating;
+            const char *spelling; /* NUL-terminated decimal in lexer storage */
+        };
         struct {
             int64_t amount;
             RdcDurationUnit unit;

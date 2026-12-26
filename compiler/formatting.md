@@ -40,9 +40,13 @@ The formatter preserves the reference's indentation reset for `else if`,
 two spaces inside empty struct literals, escaped braces and final newline
 even on empty input. It writes decimal floats without exponents. As in the
 lexer, use a binary64 host, the C numeric locale and default rounding mode.
-The reference accepts a decimal that overflows to infinity and prints
-`inf.0`. This output fails to parse again with `E0151`. The comparison
-test checks that behavior explicitly.
+The lexer accepts decimal floats that overflow binary64. For those tokens
+the C formatter preserves the exact decimal spelling from the lexer's
+existing scratch buffer, including any leading or trailing zeros. The
+reference formatter writes `inf.0`, which fails to parse again with
+`E0151`. Keeping the decimal preserves the checked source and its value.
+The reference emitter separately fails to compile such a literal because
+it emits an undeclared C identifier `inf`. Formatting does not fix emission.
 
 ## Allocation failure checks
 
