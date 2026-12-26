@@ -1,0 +1,42 @@
+print fn(str) -> void
+Error fn(str) -> Error
+str fn(unknown) -> str
+i64.parse fn(str) -> !i64
+f64.parse fn(str) -> !f64
+i64.from_f64 fn(f64) -> i64
+f64.from_i64 fn(i64) -> f64
+fs.read fn(str) -> !str
+fs.write fn(str, str) -> !void
+fs.append fn(str, str) -> !void
+fs.exists fn(str) -> bool
+fs.remove fn(str) -> !void
+fs.mkdir fn(str) -> !void
+fs.walk fn(str) -> ![fs.Entry]
+env.args fn() -> [str]
+env.get fn(str) -> !str
+env.get_or fn(str, str) -> str
+env.cwd fn() -> !str
+proc.run fn([str]) -> !proc.Output
+time.sleep fn(Duration) -> void
+time.now_ms fn() -> i64
+time.duration_ms fn(Duration) -> i64
+http.get fn(str) -> !http.Response
+http.get_timeout fn(str, Duration) -> !http.Response
+http.post fn(str, str) -> !http.Response
+http.post_timeout fn(str, str, Duration) -> !http.Response
+struct Error
+  msg str
+  code str
+struct fs.Entry
+  path str
+  is_file bool
+  is_dir bool
+  size i64
+struct proc.Output
+  stdout str
+  stderr str
+  status i64
+struct http.Response
+  status i64
+  body str
+  ok bool
