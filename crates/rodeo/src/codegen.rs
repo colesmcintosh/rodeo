@@ -1,6 +1,6 @@
 use crate::ast::*;
 use crate::lexer::DurationUnit;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 pub fn emit_c(program: &Program) -> String {
@@ -27,7 +27,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         locals: HashMap::new(),
         unbox: epilogue.is_none(),
         stream_lets: HashMap::new(),
-        stream_only: HashMap::new(),
+        stream_uses: HashMap::new(),
         interp_lets: HashMap::new(),
         interp_only: HashMap::new(),
         loops: Vec::new(),
@@ -97,7 +97,7 @@ struct Gen {
     /// locals when an epilogue is present so those names stay valid.
     unbox: bool,
     stream_lets: HashMap<String, StreamSrc>,
-    stream_only: HashMap<String, bool>,
+    stream_uses: HashMap<String, StreamUse>,
     interp_lets: HashMap<String, String>,
     interp_only: HashMap<String, bool>,
     loops: Vec<LoopKind>,
@@ -245,7 +245,7 @@ impl Gen {
         self.natives.clear();
         self.locals.clear();
         self.stream_lets.clear();
-        self.stream_only = stream_only_lets(&f.body);
+        self.stream_uses = stream_uses(&f.body);
         self.interp_lets.clear();
         self.interp_only = interp_only_lets(&f.body);
         for p in &f.params {
@@ -309,7 +309,7 @@ impl Gen {
         self.natives.clear();
         self.locals.clear();
         self.stream_lets.clear();
-        self.stream_only = stream_only_lets(&f.body);
+        self.stream_uses = stream_uses(&f.body);
         self.interp_lets.clear();
         self.interp_only = interp_only_lets(&f.body);
         for p in &f.params {
@@ -422,11 +422,28 @@ impl Gen {
                         return;
                     }
                 }
-                if self.stream_only.get(name).copied().unwrap_or(false) {
+                if let Some(usage) = self.stream_uses.get(name) {
                     if let Some(src) = stream_src(value) {
-                        self.stream_lets.insert(name.clone(), src);
-                        self.locals.insert(name.clone(), ty.clone());
-                        return;
+                        match (usage, &src.sep) {
+                            (StreamUse::Iterate, _) => {
+                                self.stream_lets.insert(name.clone(), src);
+                                self.locals.insert(name.clone(), ty.clone());
+                                return;
+                            }
+                            (StreamUse::Indexed, Some(sep)) if self.unbox => {
+                                let sep = self.emit_expr(sep);
+                                let text = self.emit_expr(&src.text);
+                                // A C11 compound literal lives until the enclosing block ends.
+                                let _ = writeln!(
+                                    self.out,
+                                    "    RdVal {} = rd_str_split_local({text}, {sep}, &(RdLocalSplit){{0}});",
+                                    sanitize(name)
+                                );
+                                self.locals.insert(name.clone(), ty.clone());
+                                return;
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 if self.interp_only.get(name).copied().unwrap_or(false) {
@@ -1928,21 +1945,17 @@ fn stream_src(expr: &Expr) -> Option<StreamSrc> {
 
 fn interp_only_lets(block: &Block) -> HashMap<String, bool> {
     let mut lets = HashMap::new();
-    let mut other_uses = HashMap::new();
+    let mut other_uses = ValueUses::default();
     collect_interp_lets(block, &mut lets, &mut other_uses);
     lets.into_keys()
         .map(|name| {
-            let used = other_uses.get(&name).copied().unwrap_or(0);
-            (name, used == 0)
+            let used = other_uses.other.contains(&name) || other_uses.indexed.contains(&name);
+            (name, !used)
         })
         .collect()
 }
 
-fn collect_interp_lets(
-    block: &Block,
-    lets: &mut HashMap<String, ()>,
-    other_uses: &mut HashMap<String, u32>,
-) {
+fn collect_interp_lets(block: &Block, lets: &mut HashMap<String, ()>, other_uses: &mut ValueUses) {
     for stmt in &block.stmts {
         match stmt {
             Stmt::Let { name, value, .. } => {
@@ -2055,23 +2068,41 @@ fn stmt_span(stmt: &Stmt) -> crate::span::Span {
     }
 }
 
-fn stream_only_lets(block: &Block) -> HashMap<String, bool> {
+enum StreamUse {
+    Iterate,
+    Indexed,
+}
+
+#[derive(Default)]
+struct ValueUses {
+    indexed: HashSet<String>,
+    other: HashSet<String>,
+    interpolated: HashSet<String>,
+}
+
+fn stream_uses(block: &Block) -> HashMap<String, StreamUse> {
     let mut lets = HashMap::new();
-    let mut value_uses = HashMap::new();
-    collect_stream_lets(block, &mut lets, &mut value_uses);
+    let mut uses = ValueUses::default();
+    collect_stream_lets(block, &mut lets, &mut uses);
     lets.into_keys()
-        .map(|name| {
-            let used = value_uses.get(&name).copied().unwrap_or(0);
-            (name, used == 0)
+        .filter_map(|name| {
+            if uses.other.contains(&name) {
+                return None;
+            }
+            if !uses.indexed.contains(&name) {
+                return Some((name, StreamUse::Iterate));
+            }
+            // Interpolations are parsed separately. A hidden call could
+            // retain the list, so conservatively keep those in the arena.
+            if uses.interpolated.contains(&name) {
+                return None;
+            }
+            Some((name, StreamUse::Indexed))
         })
         .collect()
 }
 
-fn collect_stream_lets(
-    block: &Block,
-    lets: &mut HashMap<String, ()>,
-    value_uses: &mut HashMap<String, u32>,
-) {
+fn collect_stream_lets(block: &Block, lets: &mut HashMap<String, ()>, value_uses: &mut ValueUses) {
     for stmt in &block.stmts {
         match stmt {
             Stmt::Let { name, value, .. } => {
@@ -2081,7 +2112,13 @@ fn collect_stream_lets(
                 count_value_uses(value, value_uses);
             }
             Stmt::Assign { target, value, .. } => {
-                count_value_uses(target, value_uses);
+                if let ExprKind::Index { base, index } = &target.kind {
+                    // An indexed write is not a read-only use.
+                    count_value_uses(base, value_uses);
+                    count_value_uses(index, value_uses);
+                } else {
+                    count_value_uses(target, value_uses);
+                }
                 count_value_uses(value, value_uses);
             }
             Stmt::Return { value, .. } => {
@@ -2160,10 +2197,22 @@ fn collect_stream_lets(
     }
 }
 
-fn count_value_uses(expr: &Expr, uses: &mut HashMap<String, u32>) {
+fn count_value_uses(expr: &Expr, uses: &mut ValueUses) {
     match &expr.kind {
         ExprKind::Ident(name) => {
-            *uses.entry(name.clone()).or_insert(0) += 1;
+            uses.other.insert(name.clone());
+        }
+        ExprKind::Str(text) => {
+            // As in emit_string, an interpolation extends to the first '}'.
+            for part in text.split('}') {
+                if let Some((_, expr)) = part.split_once('{') {
+                    uses.interpolated.extend(
+                        expr.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                    );
+                }
+            }
         }
         ExprKind::List(items) => {
             for item in items {
@@ -2196,10 +2245,14 @@ fn count_value_uses(expr: &Expr, uses: &mut HashMap<String, u32>) {
         }
         ExprKind::Field { base, .. } => count_value_uses(base, uses),
         ExprKind::Index { base, index } => {
-            count_value_uses(base, uses);
+            if let ExprKind::Ident(name) = &base.kind {
+                uses.indexed.insert(name.clone());
+            } else {
+                count_value_uses(base, uses);
+            }
             count_value_uses(index, uses);
         }
-        _ => {}
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Duration { .. } => {}
     }
 }
 

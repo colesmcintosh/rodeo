@@ -170,6 +170,12 @@ RdVal rd_enum_fields(const char *name, int n, const char **fields, RdVal *vals);
 RdVal rd_str_len(RdVal s);
 RdVal rd_str_lines(RdVal s);
 RdVal rd_str_split(RdVal s, RdVal sep);
+/* For indexed, non-escaping splits. The caller owns the initial list storage. */
+typedef struct {
+    RdList list;
+    RdStr fields[4];
+} RdLocalSplit;
+RdVal rd_str_split_local(RdVal s, RdVal sep, RdLocalSplit *storage);
 RdVal rd_str_trim(RdVal s);
 RdVal rd_str_contains(RdVal s, RdVal part);
 RdVal rd_str_starts_with(RdVal s, RdVal part);
