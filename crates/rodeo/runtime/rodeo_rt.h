@@ -144,6 +144,7 @@ RdVal rd_list_push(RdVal list, RdVal item);
 RdVal rd_list_sort(RdVal list);
 typedef RdVal (*RdFn1)(RdVal);
 RdVal rd_list_sort_by(RdVal list, RdFn1 key);
+RdVal rd_list_sort_by_cached(RdVal list, RdFn1 key);
 RdVal rd_str_join(RdVal list, RdVal sep);
 RdVal rd_num_fmt(RdVal n, RdVal decimals);
 RdVal rd_list_len(RdVal list);
@@ -155,6 +156,7 @@ RdVal rd_list_contains(RdVal list, RdVal item);
 
 RdVal rd_map_new(void);
 RdVal rd_map_set(RdVal map, RdVal key, RdVal value);
+RdVal rd_map_update(RdVal map, RdVal key, RdVal def, RdVal rhs, RdVal (*op)(RdVal, RdVal));
 RdVal rd_map_get(RdVal map, RdVal key);
 RdVal rd_map_get_or(RdVal map, RdVal key, RdVal def);
 RdVal rd_map_has(RdVal map, RdVal key);

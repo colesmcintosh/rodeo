@@ -24,6 +24,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
         natives: HashMap::new(),
         fns: HashMap::new(),
         current_native_abi: false,
+        cached_sort_shadowed: false,
         locals: HashMap::new(),
         unbox: epilogue.is_none(),
         stream_lets: HashMap::new(),
@@ -41,6 +42,7 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
                 ret_native: None,
                 ret_void: true,
                 native_abi: false,
+                cache_sort_key: false,
             });
             if sig.native_abi {
                 let _ = writeln!(
@@ -77,6 +79,8 @@ pub fn emit_c_with_epilogue(program: &Program, epilogue: Option<&str>) -> String
     g.out
 }
 
+const CACHED_SORT: &str = "rd_list_sort_by_cached";
+
 struct Gen {
     out: String,
     tmp: u32,
@@ -92,6 +96,9 @@ struct Gen {
     natives: HashMap<String, Native>,
     fns: HashMap<String, FnSig>,
     current_native_abi: bool,
+    // Conservative for the rest of the function. The locals map omits match
+    // bindings and can lose outer names when a loop variable goes out of scope.
+    cached_sort_shadowed: bool,
     locals: HashMap<String, Type>,
     /// REPL snapshots read locals by their Rodeo names as `RdVal`. Keep boxed
     /// locals when an epilogue is present so those names stay valid.
@@ -127,6 +134,77 @@ struct FnSig {
     ret_native: Option<Native>,
     ret_void: bool,
     native_abi: bool,
+    cache_sort_key: bool,
+}
+
+// Only a single, read-only return expression. In particular, a call can
+// mutate the input or print, even when hidden inside string interpolation.
+fn cacheable_sort_key(f: &FnDecl) -> bool {
+    let [param] = f.params.as_slice() else {
+        return false;
+    };
+    let [Stmt::Return {
+        value: Some(expr), ..
+    }] = f.body.stmts.as_slice()
+    else {
+        return false;
+    };
+    // NaN does not give rd_val_cmp a total ordering.
+    if !matches!(&f.ret.kind, TypeKind::Named { name, .. }
+        if matches!(name.as_str(), "i64" | "bool" | "Duration" | "str"))
+    {
+        return false;
+    }
+    fn read_only(expr: &Expr, param: &str) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(name) => name == param,
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Duration { .. } => true,
+            ExprKind::Field { base, .. }
+            | ExprKind::Group(base)
+            | ExprKind::Unary { expr: base, .. } => read_only(base, param),
+            ExprKind::Binary { left, right, .. } => {
+                read_only(left, param) && read_only(right, param)
+            }
+            _ => false,
+        }
+    }
+    let ExprKind::Str(text) = &expr.kind else {
+        return read_only(expr, &param.name);
+    };
+    let mut rest = text.as_str();
+    while let Some((literal, tail)) = rest.split_once('{') {
+        let Some((src, next)) = tail.split_once('}') else {
+            return false;
+        };
+        let lexed = crate::lexer::lex("interp", src);
+        let parsed = crate::parser::parse_expression("interp", lexed.tokens);
+        let Some(part) = parsed.expr else {
+            return false;
+        };
+        if !lexed.diagnostics.is_empty()
+            || !parsed.diagnostics.is_empty()
+            || !read_only(&part, &param.name)
+        {
+            return false;
+        }
+        // emit_string appends to the first piece. A parameter or field may
+        // supply borrowed string storage, including through parentheses.
+        if rest == text
+            && literal.is_empty()
+            && !next.is_empty()
+            && matches!(
+                part.kind,
+                ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Group(_)
+            )
+        {
+            return false;
+        }
+        rest = next;
+    }
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,6 +303,7 @@ impl Gen {
                             ret_native,
                             ret_void,
                             native_abi,
+                            cache_sort_key: cacheable_sort_key(f),
                         },
                     );
                 }
@@ -233,6 +312,7 @@ impl Gen {
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
+        self.cached_sort_shadowed = f.params.iter().any(|p| p.name == CACHED_SORT);
         let sig = self.fns.get(&f.name).cloned();
         if sig.as_ref().is_some_and(|s| s.native_abi) {
             self.emit_native_fn(f, sig.as_ref().unwrap());
@@ -396,6 +476,7 @@ impl Gen {
             Stmt::Let {
                 name, ty, value, ..
             } => {
+                self.cached_sort_shadowed |= name == CACHED_SORT;
                 if self.unbox {
                     if let Some(native) = native_of(ty) {
                         let dst = native_name(name);
@@ -626,6 +707,7 @@ impl Gen {
         filter: Option<&Expr>,
         body: &Block,
     ) {
+        self.cached_sort_shadowed |= name == CACHED_SORT;
         match iter {
             ForIter::Range { start, end, .. } => {
                 let a = if self.unbox {
@@ -754,6 +836,7 @@ impl Gen {
                     );
                 }
                 Pattern::Variant { name, binding, .. } => {
+                    self.cached_sort_shadowed |= binding.iter().any(|(b, _)| b == CACHED_SORT);
                     if name == "Ok" {
                         self.out
                             .push_str(&format!("    {prefix} (_m.tag == RD_OK) {{\n"));
@@ -953,20 +1036,7 @@ impl Gen {
                 }
                 let a = self.emit_expr(left);
                 let b = self.emit_expr(right);
-                let f = match op {
-                    BinaryOp::Add => "rd_add",
-                    BinaryOp::Sub => "rd_sub",
-                    BinaryOp::Mul => "rd_mul",
-                    BinaryOp::Div => "rd_div",
-                    BinaryOp::Rem => "rd_rem",
-                    BinaryOp::Eq => "rd_eq",
-                    BinaryOp::Ne => "rd_ne",
-                    BinaryOp::Lt => "rd_lt",
-                    BinaryOp::Le => "rd_le",
-                    BinaryOp::Gt => "rd_gt",
-                    BinaryOp::Ge => "rd_ge",
-                    BinaryOp::And | BinaryOp::Or => unreachable!(),
-                };
+                let f = binary_c(*op);
                 format!("{f}({a}, {b})")
             }
             ExprKind::Field { base, name } => {
@@ -1025,7 +1095,60 @@ impl Gen {
         }
     }
 
+    // Fuse m.set(k, m.get_or(k, default) op rhs) without evaluating a receiver
+    // or key twice. Only plain bindings can identify the same map and key.
+    fn emit_map_update(&mut self, callee: &Expr, args: &[Arg]) -> Option<String> {
+        let ExprKind::Field { base, name } = &callee.kind else {
+            return None;
+        };
+        let [key, value] = args else { return None };
+        // A local binding can shadow the runtime helper in generated C.
+        if name != "set" || self.locals.contains_key("rd_map_update") {
+            return None;
+        }
+        let ExprKind::Binary { op, left, right } = &value.value.kind else {
+            return None;
+        };
+        // The RHS must not mutate the map between lookup and writeback.
+        if matches!(op, BinaryOp::Or | BinaryOp::And)
+            || !matches!(
+                right.kind,
+                ExprKind::Ident(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+            )
+        {
+            return None;
+        }
+        let ExprKind::Call { callee, args, .. } = &left.kind else {
+            return None;
+        };
+        let ExprKind::Field { base: source, name } = &callee.kind else {
+            return None;
+        };
+        let [lookup, default] = args.as_slice() else {
+            return None;
+        };
+        // Qualified builtins such as env.get_or take precedence over methods.
+        if name != "get_or"
+            || is_builtin_fn(&call_name(callee)?)
+            || ident_name(base)? != ident_name(source)?
+            || ident_name(&key.value)? != ident_name(&lookup.value)?
+        {
+            return None;
+        }
+        let map = self.emit_expr(base);
+        let key = self.emit_expr(&key.value);
+        let default = self.emit_expr(&default.value);
+        let rhs = self.emit_expr(right);
+        let f = binary_c(*op);
+        Some(format!(
+            "rd_map_update({map}, {key}, {default}, {rhs}, {f})"
+        ))
+    }
+
     fn emit_call_typed(&mut self, callee: &Expr, type_args: &[Type], args: &[Arg]) -> String {
+        if let Some(update) = self.emit_map_update(callee, args) {
+            return update;
+        }
         let mut argv = Vec::new();
         for a in args {
             argv.push(self.emit_expr(&a.value));
@@ -1163,6 +1286,12 @@ impl Gen {
             let recv = self.emit_expr(base);
             if name == "sort_by" {
                 let f = match args.first().map(|a| &a.value.kind) {
+                    Some(ExprKind::Ident(n))
+                        if !self.cached_sort_shadowed
+                            && self.fns.get(n).is_some_and(|s| s.cache_sort_key) =>
+                    {
+                        return format!("{CACHED_SORT}({recv}, rd_fn_{})", sanitize(n));
+                    }
                     Some(ExprKind::Ident(n)) => format!("rd_fn_{}", sanitize(n)),
                     _ => "NULL".into(),
                 };
@@ -2350,6 +2479,23 @@ fn builtin_c(name: &str) -> Option<&'static str> {
         "json.stringify" => "rd_json_stringify",
         _ => return None,
     })
+}
+
+fn binary_c(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::Add => "rd_add",
+        BinaryOp::Sub => "rd_sub",
+        BinaryOp::Mul => "rd_mul",
+        BinaryOp::Div => "rd_div",
+        BinaryOp::Rem => "rd_rem",
+        BinaryOp::Eq => "rd_eq",
+        BinaryOp::Ne => "rd_ne",
+        BinaryOp::Lt => "rd_lt",
+        BinaryOp::Le => "rd_le",
+        BinaryOp::Gt => "rd_gt",
+        BinaryOp::Ge => "rd_ge",
+        BinaryOp::And | BinaryOp::Or => unreachable!(),
+    }
 }
 
 fn method_c(name: &str) -> Option<&'static str> {
