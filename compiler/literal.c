@@ -1,9 +1,13 @@
 #include "literal.h"
 #include "internal/fmt.h"
 
-#include <math.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+_Static_assert(sizeof(double) == sizeof(uint64_t), "snapshot f64 requires binary64");
 
 typedef struct Temp {
     struct Temp *next;
@@ -43,6 +47,46 @@ static bool reject(Literal *l, const char *message) {
     l->status = RDC_LITERAL_REJECTED;
     put(l, message);
     return false;
+}
+
+/* The REPL executes locally. Probe the same strtod conversion and error
+ * conditions as parse_f64_str in rodeo_rt.c before emitting a restore call. */
+static bool parses_exactly(const char *s, const double *expected) {
+    int saved = errno;
+    errno = 0;
+    char *end;
+    double actual = strtod(s, &end);
+    bool match = !errno && end != s && !*end && !memcmp(&actual, expected, sizeof actual);
+    errno = saved;
+    return match;
+}
+
+static bool floating(Literal *l, const double *value) {
+    /* Inspect the wire bits before doing any arithmetic on a signaling NaN. */
+    uint64_t bits;
+    memcpy(&bits, value, sizeof bits);
+    if (((bits >> 52) & 0x7ff) != 0x7ff) return rdc_fmt_floating(&l->fmt, *value);
+
+    bool negative = (bits >> 63) != 0;
+    uint64_t fraction = bits & UINT64_C(0xfffffffffffff);
+    if (fraction && !(fraction & (UINT64_C(1) << 51)))
+        return reject(l, "cannot restore a signaling NaN from an f64 snapshot");
+    const char *s = fraction ? (negative ? "-nan" : "nan") : (negative ? "-inf" : "inf");
+    char tagged[sizeof "-nan(0xfffffffffffff)"];
+    bool exact = parses_exactly(s, value);
+    /* Payload interpretation is libc-specific. Only use a tagged spelling
+     * when this host reproduces the required bits from that spelling. */
+    if (!exact && fraction) {
+        int n = snprintf(tagged, sizeof tagged, "%s(0x%" PRIx64 ")", s, fraction);
+        if (n < 0 || (size_t)n >= sizeof tagged) {
+            l->status = RDC_LITERAL_NUMBER_ERROR;
+            return false;
+        }
+        s = tagged;
+        exact = parses_exactly(s, value);
+    }
+    if (!exact) return reject(l, "cannot restore this nonfinite f64 exactly on this host");
+    return put(l, "f64.parse(\"") && put(l, s) && put(l, "\")?");
 }
 
 static bool mismatch(Literal *l, const RdcTy *ty) {
@@ -288,13 +332,7 @@ static bool literal(Literal *l, const RdcSnapVal *v, const RdcTy *ty, unsigned d
             if (v->kind == RDC_SNAP_I64) return integer(l, v->as.integer);
             break;
         case RDC_TY_F64:
-            if (v->kind == RDC_SNAP_F64) {
-                if (isnan(v->as.floating)) return put(l, "NaN.0");
-                /* Snapshot values have no source token. Keep the reference spelling. */
-                if (isinf(v->as.floating))
-                    return put(l, signbit(v->as.floating) ? "-inf.0" : "inf.0");
-                return rdc_fmt_floating(&l->fmt, v->as.floating);
-            }
+            if (v->kind == RDC_SNAP_F64) return floating(l, &v->as.floating);
             break;
         case RDC_TY_BOOL:
             if (v->kind == RDC_SNAP_BOOL) return put(l, v->as.boolean ? "true" : "false");

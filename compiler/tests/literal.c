@@ -64,10 +64,6 @@ static void scalars(void) {
     OK(v, flt, "-0.0");
     v.as.floating = -1000000000000000.25;
     OK(v, flt, "-1000000000000000.3");
-    v.as.floating = NAN;
-    OK(v, flt, "NaN.0");
-    v.as.floating = -INFINITY;
-    OK(v, flt, "-inf.0");
     v.kind = RDC_SNAP_STR;
     v.as.str = TEXT("\\\"\n\r\t{}🐴\0\1\2");
     OK(v, str, "\"\\\\\\\"\\n\\r\\t\\{\\}🐴\0\1\2\"");
@@ -81,6 +77,40 @@ static void scalars(void) {
     ERR(v, other, "cannot restore snapshot value as {str: task.Handle<i64>}");
     v.as.str = (RdcText){NULL, 1};
     check(&v, &str, RDC_LITERAL_INVALID, (RdcText){0});
+}
+
+static void nonfinite(void) {
+    RdcTy flt = {.kind = RDC_TY_F64};
+    RdcSnapVal v = {.kind = RDC_SNAP_F64, .as.floating = INFINITY};
+    OK(v, flt, "f64.parse(\"inf\")?");
+    v.as.floating = -INFINITY;
+    OK(v, flt, "f64.parse(\"-inf\")?");
+    v.as.floating = strtod("nan", NULL);
+    OK(v, flt, "f64.parse(\"nan\")?");
+    RdcTy result = {.kind = RDC_TY_RESULT, .as.inner = &flt};
+    RdcSnapVal wrapped = {.kind = RDC_SNAP_OK, .as.inner = &v};
+    OK(wrapped, result, "Ok(value: f64.parse(\"nan\")?)");
+
+    RdcSnapVal values[] = {{.kind = RDC_SNAP_F64, .as.floating = INFINITY}, v};
+    RdcSnapVal list = {.kind = RDC_SNAP_LIST, .as.list = {values, 2}};
+    RdcTy array = {.kind = RDC_TY_LIST, .as.inner = &flt};
+    OK(list, array, "[f64.parse(\"inf\")?, f64.parse(\"nan\")?]");
+
+    uint64_t payload = UINT64_C(0x7ff8000000000042);
+    memcpy(&values[1].as.floating, &payload, sizeof payload);
+    double probe = strtod("nan(0x8000000000042)", NULL);
+    if (!memcmp(&probe, &payload, sizeof probe)) {
+        OK(list, array, "[f64.parse(\"inf\")?, f64.parse(\"nan(0x8000000000042)\")?]");
+    } else {
+        ERR(list, array, "cannot restore this nonfinite f64 exactly on this host");
+    }
+    /* Reject without returning a partial list or changing the wire bits. */
+    uint64_t signaling = UINT64_C(0x7ff0000000000001);
+    memcpy(&values[1].as.floating, &signaling, sizeof signaling);
+    ERR(list, array, "cannot restore a signaling NaN from an f64 snapshot");
+    assert(!memcmp(&values[1].as.floating, &signaling, sizeof signaling));
+    values[1].as.floating = 42.0;
+    OK(list, array, "[f64.parse(\"inf\")?, 42.0]");
 }
 
 static void records(void) {
@@ -257,6 +287,7 @@ int main(void) {
     assert(rdc_lex(source, sizeof source - 1, &lexed) == RDC_LEX_OK && !lexed.error_count);
     assert(rdc_parse_program(&lexed, &program) == RDC_PARSE_OK && !program.errors);
     scalars();
+    nonfinite();
     records();
     containers();
     recursive_fields();
