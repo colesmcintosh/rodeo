@@ -148,6 +148,7 @@ RdVal rd_str_join(RdVal list, RdVal sep);
 RdVal rd_num_fmt(RdVal n, RdVal decimals);
 RdVal rd_list_len(RdVal list);
 RdVal rd_list_get(RdVal list, RdVal index);
+void rd_list_set(RdVal list, RdVal index, RdVal item);
 RdVal rd_list_get_ok(RdVal list, RdVal index);
 RdVal rd_list_slice(RdVal list, RdVal start, RdVal end);
 RdVal rd_list_contains(RdVal list, RdVal item);

@@ -661,6 +661,19 @@ RdVal rd_list_get(RdVal list, RdVal index) {
     return list.as.list->data[i];
 }
 
+void rd_list_set(RdVal list, RdVal index, RdVal item) {
+    if (list.tag != RD_LIST) rd_abort("index needs a list");
+    RdList *l = list.as.list;
+    int64_t i = rd_as_i64(index);
+    if (i < 0 || i >= l->len) rd_abort("list index out of bounds");
+    if (l->elem == 1 && item.tag == RD_I64) l->idata[i] = item.as.i;
+    else if (l->elem == 2 && item.tag == RD_STR) l->sdata[i] = item.as.s;
+    else {
+        list_ensure_boxed(l);
+        l->data[i] = item;
+    }
+}
+
 RdVal rd_list_get_ok(RdVal list, RdVal index) {
     if (list.tag != RD_LIST) rd_abort("get needs a list");
     int64_t i = rd_as_i64(index);
