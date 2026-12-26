@@ -2,6 +2,7 @@
 #define RODEO_COMPILER_CODEGEN_H
 
 #include "expr.h"
+#include <stdbool.h>
 
 typedef enum {
     RDC_EMIT_OK, RDC_EMIT_UNSUPPORTED, RDC_EMIT_INVALID_ARGUMENT, RDC_EMIT_NO_MEMORY
@@ -17,6 +18,10 @@ typedef struct {
 typedef struct {
     RdcCode statements;
     uint32_t tmp;
+    /* Optional. Confirm an ordinary function's boxed ABI and arity after
+     * name resolution. Leave NULL to decline all user-defined calls. */
+    bool (*is_boxed_fn)(const void *context, RdcText name, size_t arity);
+    const void *context;
 } RdcEmitter;
 
 /* Append borrowed, non-aliasing bytes. On error the previous contents and
@@ -29,8 +34,8 @@ void rdc_code_free(RdcCode *out);
 
 /* Append the RdVal expression to value and its prerequisite statements to
  * emitter->statements, preserving both and tmp on failure. Use distinct
- * buffers. Pass a diagnostic-free tree, with identifiers known to refer to
- * boxed locals. As for the lexer, keep the C numeric locale. */
+ * buffers. Pass a checked tree with boxed local values and resolved call
+ * targets (see is_boxed_fn). As for the lexer, keep the C numeric locale. */
 RdcEmitStatus rdc_emit_boxed(RdcEmitter *emitter, const RdcExpr *expr, RdcCode *value);
 
 #endif

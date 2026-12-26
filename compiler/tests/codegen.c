@@ -57,6 +57,90 @@ static RdcEmitStatus emit(RdcEmitter *g, RdcText src, RdcCode *out) {
     return status;
 }
 
+static bool boxed_function(const void *context, RdcText name, size_t arity) {
+    return name.len == 1 && name.data[0] == 'f' && arity == *(const size_t *)context;
+}
+
+static void calls(void) {
+    size_t arity = 2;
+    RdcEmitter g = {.is_boxed_fn = boxed_function, .context = &arity};
+    RdcCode v = {0};
+    const struct { RdcText src, expected; } examples[] = {
+        {TEXT("print(str(f(x, y,)))"), TEXT("rd_print(rd_str_of(rd_fn_f(x, y)))")},
+        {TEXT("env.get(k)"), TEXT("rd_env_get(k)")},
+        {TEXT("env.get_or(k, d)"), TEXT("rd_env_get_or(k, d)")},
+        {TEXT("m.get_or(k, d)"), TEXT("rd_map_get_or(m, k, d)")},
+        {TEXT("m.set(k, v)"), TEXT("rd_map_set(m, k, v)")},
+        {TEXT("m.set(k, x + y)"), TEXT("rd_map_set(m, k, rd_add(x, y))")},
+        {TEXT("m.keys().get(i)"), TEXT("rd_list_get_ok(rd_map_keys(m), i)")},
+        {TEXT("xs.push(f(x, y))"), TEXT("rd_list_push(xs, rd_fn_f(x, y))")},
+        {TEXT("fs.write(p, s)"), TEXT("rd_fs_write(p, s)")},
+        {TEXT("proc.run(xs)"), TEXT("rd_proc_run(xs)")},
+        {TEXT("http.get(u)"), TEXT("rd_http_get(u)")},
+        {TEXT("http.post_timeout(u, b, d)"), TEXT("rd_http_post_timeout(u, b, d)")},
+        {TEXT("time.now_ms()"), TEXT("rd_time_now_ms()")},
+        {TEXT("s.replace(a, b).slice(z, y)"), TEXT("rd_list_slice(rd_str_replace(s, a, b), z, y)")},
+        {TEXT("s.split(\"a\0b\").join(d)"),
+         TEXT("rd_str_join(rd_str_split(s, rd_str_static(\"a\0b\", 3)), d)")},
+    };
+    for (size_t i = 0; i < sizeof examples / sizeof examples[0]; ++i) {
+        assert(emit(&g, examples[i].src, &v) == RDC_EMIT_OK);
+        check(&v, examples[i].expected);
+        rdc_code_free(&v);
+    }
+    assert(!g.statements.len && !g.tmp);
+    assert(rdc_code_append(&v, TEXT("prefix")) == RDC_EMIT_OK);
+    RdcText unsupported[] = {
+        TEXT("native(x)"), TEXT("Variant(x)"), TEXT("f(x)"), TEXT("f(a: x, b: y)"),
+        TEXT("f<T>(x, y)"), TEXT("(f)(x, y)"), TEXT("f(x, y)()"), TEXT("print()"),
+        TEXT("str(x, y)"), TEXT("s.len(x)"), TEXT("Ok(x)"), TEXT("Err(e)"),
+        TEXT("Error(msg)"), TEXT("i64.parse(s)?"), TEXT("json.parse<i64>(s)"),
+        TEXT("json.stringify(x)"), TEXT("task.spawn(f, x)"), TEXT("task.join(t)"),
+        TEXT("task.map(xs, f, n)"), TEXT("xs.sort()"), TEXT("xs.sort_by(f)"),
+        TEXT("m.set(k, m.get_or(k, z) + x)"), TEXT("o.other(x)"),
+        TEXT("f(x && y, native(t))"), TEXT("unknown().replace(str(x || y), s)"),
+    };
+    for (size_t i = 0; i < sizeof unsupported / sizeof unsupported[0]; ++i) {
+        assert(emit(&g, unsupported[i], &v) == RDC_EMIT_UNSUPPORTED);
+        check(&v, TEXT("prefix"));
+        assert(!g.tmp && !g.statements.len);
+    }
+    arity = 0;
+    assert(emit(&g, TEXT("f()"), &v) == RDC_EMIT_OK);
+    check(&v, TEXT("prefixrd_fn_f()"));
+    rdc_code_free(&v);
+    rdc_code_free(&g.statements);
+}
+
+static void large_calls(void) {
+    enum { count = 20000 };
+    size_t arity = count;
+    RdcEmitter g = {.is_boxed_fn = boxed_function, .context = &arity};
+    RdcCode v = {0};
+    static char src[1 + count * (sizeof(".replace(x,y)") - 1)];
+    src[0] = 's';
+    size_t len = 1;
+    for (size_t i = 0; i < count; ++i) {
+        memcpy(src + len, ".replace(x,y)", sizeof(".replace(x,y)") - 1);
+        len += sizeof(".replace(x,y)") - 1;
+    }
+    assert(emit(&g, (RdcText){src, len}, &v) == RDC_EMIT_OK);
+    assert(v.len == 1 + count * (sizeof("rd_str_replace(, x, y)") - 1));
+    assert(v.data[count * (sizeof("rd_str_replace(") - 1)] == 's');
+    rdc_code_free(&v);
+    memcpy(src, "f(", 2);
+    len = 2;
+    for (size_t i = 0; i < count; ++i) {
+        src[len++] = 'x';
+        src[len++] = i + 1 == count ? ')' : ',';
+    }
+    assert(emit(&g, (RdcText){src, len}, &v) == RDC_EMIT_OK);
+    assert(v.len == sizeof("rd_fn_f()") - 1 + 3 * count - 2);
+    assert(!memcmp(v.data + v.len - 5, "x, x)", 5));
+    rdc_code_free(&v);
+    rdc_code_free(&g.statements);
+}
+
 static void expressions(void) {
     RdcEmitter g = {0};
     RdcCode v = {0};
@@ -129,9 +213,9 @@ static void failures(void) {
     assert(emit(&g, TEXT(chain), &v) == RDC_EMIT_OK);
     assert(v.len == 20000 * (sizeof("rd_add(x, )") - 1) + 1);
     rdc_code_free(&v);
-    RdcText expr = TEXT("flag && (other || !("
+    RdcText expr = TEXT("flag && (other || s.replace(a, b).starts_with(str("
                         "x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+"
-                        "x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x < y))");
+                        "x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x < y)))");
     for (size_t i = 1; ; ++i) {
         g.tmp = 7;
         assert(rdc_code_append(&g.statements, TEXT("before")) == RDC_EMIT_OK);
@@ -159,6 +243,8 @@ static void failures(void) {
 int main(void) {
     buffers();
     expressions();
+    calls();
+    large_calls();
     limits();
     failures();
 }

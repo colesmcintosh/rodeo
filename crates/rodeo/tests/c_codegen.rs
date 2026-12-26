@@ -5,11 +5,38 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn reference(expressions: &[&str]) -> String {
-    let mut src =
-        String::from("fn main() -> !void {\nlet x: i64 = 7\nlet y: i64 = 2\nlet z: i64 = 0\n");
+// Boxed test functions. The match arms expose the payloads and tags that
+// the runtime returns from parsing, independently of Result propagation.
+const FUNCTIONS: &str = r#"
+fn pair(a: str, b: str) -> str { return a + b }
+fn hello() -> str { return "hello" }
+fn tap(s: str) -> str {
+    print(s)
+    return s
+}
+fn show_i64(v: !i64) -> void {
+    match v {
+        Ok(n: i64) => print(str(n)),
+        Err(e: Error) => print(e.msg),
+    }
+}
+fn show_f64(v: !f64) -> void {
+    match v {
+        Ok(n: f64) => print(str(n)),
+        Err(e: Error) => print(e.msg),
+    }
+}
+"#;
+
+fn reference(expressions: &[&str], calls: bool) -> String {
+    let mut src = String::from(if calls { FUNCTIONS } else { "" });
+    src.push_str("fn main() -> !void {\nlet x: i64 = 7\nlet y: i64 = 2\nlet z: i64 = 0\n");
     for expr in expressions {
-        writeln!(src, "print(str({expr}))").unwrap();
+        if calls {
+            writeln!(src, "{expr}").unwrap();
+        } else {
+            writeln!(src, "print(str({expr}))").unwrap();
+        }
     }
     src.push_str("}\n");
     let lexed = lexer::lex("test", &src);
@@ -76,8 +103,17 @@ fn boxed_expressions() {
     let compare = |expressions: &[&str], exact: bool, stdout: &str, stderr: &str| {
         let result = Command::new(&probe).args(expressions).output().unwrap();
         assert!(result.status.success(), "{expressions:?}");
-        let candidate = String::from_utf8(result.stdout).unwrap();
-        let oracle = reference(expressions);
+        let emitted = String::from_utf8(result.stdout).unwrap();
+        let (candidate, oracle) = if let Some(body) = expressions.strip_prefix(&["--calls"]) {
+            // The C slice emits only the calls. Supply declarations, helper
+            // definitions and an otherwise empty main from the same fixture.
+            let mut harness = reference(&[], true);
+            let at = harness.find("\n    return rd_ok(rd_void());").unwrap();
+            harness.insert_str(at, &emitted);
+            (harness, reference(body, true))
+        } else {
+            (emitted, reference(expressions, false))
+        };
         if exact {
             assert_eq!(candidate, oracle);
         }
@@ -168,6 +204,44 @@ fn boxed_expressions() {
         true,
         "",
         "error: integer overflow\n",
+    );
+    compare(
+        &[
+            "--calls",
+            "print(pair(hello(), pair(\" \", str(x))))",
+            "print(str(i64.from_f64(-3.75)))",
+            "print(f64.from_i64(x).fmt(y))",
+            "print(str(time.duration_ms(2s)))",
+            "print(str(env.args().len()))",
+            r#"print(" a,b,c ".trim().split(",").slice(1, 3).join("-").upper())"#,
+            r#"print(str("🐎".len()))"#,
+            r#"print(str("abc".contains("b") && "abc".starts_with("a")))"#,
+            r#"print(str(false && x / z == y).replace(str(true || false), str(false || true)))"#,
+            r#"print(pair(str(false || x > y), str(true && x < y)))"#,
+            r#"print(str(tap("once").len() > z || tap("skipped").len() > y))"#,
+            r#"show_i64(i64.parse("42"))"#,
+            r#"show_i64("bad".to_i64())"#,
+            r#"show_f64(f64.parse("bad"))"#,
+            r#"show_f64("3.25".to_f64())"#,
+        ],
+        true,
+        concat!(
+            "hello 7\n-3\n7.00\n2000\n0\nB-C\n4\ntrue\nfalse\ntruefalse\n",
+            "once\ntrue\n42\ninvalid i64\ninvalid f64\n3.25\n",
+        ),
+        "",
+    );
+    compare(
+        &["--calls", "print(hello())", "print(x.fmt(21))"],
+        true,
+        "hello\n",
+        "error: fmt decimals must be between 0 and 20\n",
+    );
+    compare(
+        &["--calls", r#"print(hello().slice(0, x))"#],
+        true,
+        "",
+        "error: string slice out of bounds\n",
     );
     fs::remove_dir_all(dir).unwrap();
 }
