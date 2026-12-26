@@ -1020,7 +1020,7 @@ impl Gen {
             let s = argv
                 .first()
                 .cloned()
-                .unwrap_or_else(|| "rd_str_lit(\"\", 0)".into());
+                .unwrap_or_else(|| "rd_str_static(\"\", 0)".into());
             if let Some(ty) = type_args.first() {
                 let parser = self.ensure_json_parser(ty);
                 return format!("{parser}({s})");
@@ -1067,7 +1067,7 @@ impl Gen {
                     "rd_err({})",
                     argv.first()
                         .cloned()
-                        .unwrap_or_else(|| "rd_error(rd_str_lit(\"error\", 5))".into())
+                        .unwrap_or_else(|| "rd_error(rd_str_static(\"error\", 5))".into())
                 );
             }
             if name == "Error" {
@@ -1075,7 +1075,7 @@ impl Gen {
                     "rd_error({})",
                     argv.first()
                         .cloned()
-                        .unwrap_or_else(|| "rd_str_lit(\"\", 0)".into())
+                        .unwrap_or_else(|| "rd_str_static(\"\", 0)".into())
                 );
             }
             if let Some(c) = builtin_c(&name) {
@@ -1166,7 +1166,11 @@ impl Gen {
     fn emit_string(&mut self, s: &str) -> String {
         let decoded = s.replace('\u{1}', "{").replace('\u{2}', "}");
         if !s.contains('{') {
-            return format!("rd_str_lit(\"{}\", {})", escape_c(&decoded), decoded.len());
+            return format!(
+                "rd_str_static(\"{}\", {})",
+                escape_c(&decoded),
+                decoded.len()
+            );
         }
         let mut parts: Vec<String> = Vec::new();
         let chars: Vec<char> = s.chars().collect();
@@ -1175,7 +1179,11 @@ impl Gen {
         while i < chars.len() {
             if chars[i] == '{' {
                 if !lit.is_empty() {
-                    parts.push(format!("rd_str_lit(\"{}\", {})", escape_c(&lit), lit.len()));
+                    parts.push(format!(
+                        "rd_str_static(\"{}\", {})",
+                        escape_c(&lit),
+                        lit.len()
+                    ));
                     lit.clear();
                 }
                 i += 1;
@@ -1195,10 +1203,14 @@ impl Gen {
             i += 1;
         }
         if !lit.is_empty() {
-            parts.push(format!("rd_str_lit(\"{}\", {})", escape_c(&lit), lit.len()));
+            parts.push(format!(
+                "rd_str_static(\"{}\", {})",
+                escape_c(&lit),
+                lit.len()
+            ));
         }
         if parts.is_empty() {
-            return "rd_str_lit(\"\", 0)".into();
+            return "rd_str_static(\"\", 0)".into();
         }
         let mut acc = parts[0].clone();
         for p in parts.iter().skip(1) {
@@ -1280,7 +1292,7 @@ impl Gen {
             let v = self.emit_expr(&parsed_expr);
             format!("rd_str_of({v})")
         } else {
-            "rd_str_lit(\"\", 0)".into()
+            "rd_str_static(\"\", 0)".into()
         }
     }
 
@@ -1610,11 +1622,11 @@ impl Gen {
     ) {
         let text = self.emit_expr(&src.text);
         let sep = if src.lines {
-            "rd_str_lit(\"\\n\", 1)".to_string()
+            "rd_str_static(\"\\n\", 1)".to_string()
         } else if let Some(sep) = &src.sep {
             self.emit_expr(sep)
         } else {
-            "rd_str_lit(\"\", 0)".to_string()
+            "rd_str_static(\"\", 0)".to_string()
         };
         let source = self.fresh("src");
         let needle = self.fresh("sep");

@@ -94,6 +94,16 @@ RdVal rd_f64(double v);
 RdVal rd_bool(int v);
 RdVal rd_dur(int64_t ms);
 RdVal rd_str_lit(const char *s, int64_t len);
+
+/* Generated C literals live for the entire program and are NUL-terminated.
+ * This flag marks immutable storage, never writable string capacity. */
+#define RD_STR_STATIC (1LL << 61)
+static inline RdVal rd_str_static(const char *s, int64_t len) {
+    RdVal v;
+    v.tag = RD_STR;
+    v.as.s = (RdStr){s, len, RD_STR_STATIC};
+    return v;
+}
 RdVal rd_ok(RdVal v);
 RdVal rd_err(RdVal err);
 RdVal rd_error(RdVal msg);

@@ -165,7 +165,7 @@ static int arena_grow_last(void *p, size_t old_n, size_t new_n) {
 
 #define RD_STR_MALLOC (1LL << 62)
 
-static int64_t str_cap(RdStr s) { return s.cap & ~RD_STR_MALLOC; }
+static int64_t str_cap(RdStr s) { return s.cap & ~(RD_STR_MALLOC | RD_STR_STATIC); }
 static int str_is_malloc(RdStr s) { return (s.cap & RD_STR_MALLOC) != 0; }
 
 static RdVal str_view(const char *p, int64_t len) {
@@ -179,7 +179,7 @@ static RdVal str_view(const char *p, int64_t len) {
 
 static const char *rd_cstr(RdStr s) {
     if (s.len == 0) return "";
-    if (str_cap(s) > s.len && s.ptr[s.len] == 0) return s.ptr;
+    if ((s.cap & RD_STR_STATIC) || (str_cap(s) > s.len && s.ptr[s.len] == 0)) return s.ptr;
     char *p = (char *)rd_alloc((size_t)s.len + 1);
     memcpy(p, s.ptr, (size_t)s.len);
     p[s.len] = 0;
