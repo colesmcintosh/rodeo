@@ -1,22 +1,32 @@
 # C11 compiler migration
 
-The standalone lexer is the first component. It accepts a byte buffer and
-returns tokens and recoverable errors. The production `rodeo` command still
-uses the Rust compiler. This directory does not yet parse, type-check or
-generate programs. Keep the existing C emitter's output and runtime ABI as the
+The production `rodeo` command still uses the Rust compiler. The C components
+can parse expressions and blocks, but cannot yet compile a complete program.
+Keep the existing C emitter's output and runtime ABI as the
 target. A different frontend language alone won't speed up native programs.
 
-## Run the lexer
+## Native C checks
 
-Run these commands from the repository root with just a C11 compiler.
+From the repository root, use GNU Make and a C11 compiler. No Rust or Cargo
+is required. Set `CC` to override `cc` or `CFLAGS` to replace `-O2`.
 
 ```sh
-mkdir -p target/c11
-cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror compiler/lexer.c compiler/tests/lexer.c -o target/c11/test
-target/c11/test
-cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror compiler/lexer.c compiler/tests/dump.c -o target/c11/lex
+make -C compiler test
 target/c11/lex < examples/hello.rodeo
 ```
+
+`make -C compiler all` builds without running. Each `NAME.c`, `NAME.h` and
+`tests/NAME.c` trio adds a `test-NAME` target (such as `test-lexer`).
+Incomplete trios fail the build. Test stdout goes to `target/c11/test-NAME.out`.
+For suites with reference output, add a `verify-NAME` command to the Makefile.
+Diagnostics check the Rust reference digest with `sha256sum` or `shasum`.
+Builtins require a byte-for-byte match with `tests/builtins.expected` via `cmp`.
+
+The test target also exercises the lexer, expression and block probes and
+runs `embed/test.sh` when the `embed` directory exists. Register extra link
+dependencies and probes explicitly in the Makefile.
+
+## Lexer probe
 
 The probe reads stdin, then prints tokens through EOF followed by diagnostics.
 Each record starts with start/end scalar offsets, start line/column and end
