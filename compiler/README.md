@@ -22,8 +22,8 @@ snapshots use `sha256sum` or `shasum`. Builtin and generated program output
 use `cmp`. The Rust differential tests remain separate.
 
 Each `NAME.c`, `NAME.h` and `tests/NAME.c` trio adds a `test-NAME` target.
-Missing files fail the build. Register extra dependencies, helper programs
-and fixture checks in the Makefile.
+Missing files fail the build. Add new components to `required` and register
+extra dependencies, helper programs and fixture checks in the same change.
 
 ## Run the lexer
 

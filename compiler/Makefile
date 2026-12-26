@@ -6,7 +6,7 @@ out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
 # Any part of a component requires the full source, header and test trio.
-required := block builtins cli codegen diagnostic driver expr lexer methods program snap types
+required := block builtins cache_key cli codegen diagnostic driver expr lexer methods program scopes snap types
 sources := $(filter-out parser_internal.h block_internal.h,$(wildcard *.c *.h))
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
 checks := $(filter-out $(helpers),$(notdir $(wildcard tests/*.c)))
@@ -14,7 +14,7 @@ components := $(sort $(required) $(basename $(sources) $(checks)))
 tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
 probes := $(addprefix $(out)/,lex expr-dump block-dump program-dump codegen-dump snap-dump)
-tools := $(out)/snap-writer $(out)/snap-oom $(out)/snapshot-lists $(out)/runtime.o
+tools := $(out)/scopes-oom $(out)/snap-writer $(out)/snap-oom $(out)/snapshot-lists $(out)/runtime.o
 
 .PHONY: all test lex test-embed test-snapshot-lists $(tests) $(binaries) $(probes) $(tools)
 all: $(binaries) $(probes) $(tools)
@@ -30,6 +30,7 @@ test: $(tests) $(probes) $(tools) test-embed test-snapshot-lists
 	$(compile) -I$(runtime) $(out)/generated.c $(out)/runtime.o -pthread -lm $(LDFLAGS) $(LDLIBS) -o $(out)/generated
 	$(out)/generated > $(out)/generated.out
 	printf '13\nfalse\n' | cmp - $(out)/generated.out
+	$(out)/scopes-oom
 	$(out)/snap-oom
 	$(out)/snap-writer $(out)/snap.bin
 	$(out)/snap-dump < $(out)/snap.bin > $(out)/snap.out
@@ -52,6 +53,7 @@ $(out)/snap-dump: snap.c snap.h tests/snap_dump.c
 $(out)/expr-dump $(out)/block-dump $(out)/program-dump: tests/ast_dump.h
 $(out)/block-dump $(out)/program-dump: tests/block_dump.h
 $(out)/test-builtins $(out)/test-methods: types.c types.h
+$(out)/test-scopes $(out)/scopes-oom: types.h lexer.h
 $(out)/test-dispatch: cli.c cli.h experimental/dispatch.c experimental/dispatch.h experimental/test.c
 
 # The codegen unit test includes codegen.c with an allocation failure hook.
@@ -75,6 +77,9 @@ $(out)/snap-writer: tests/snap_writer.c
 $(out)/snapshot-lists: ../crates/rodeo/tests/snapshot_lists.c
 $(out)/snap-writer $(out)/snapshot-lists: $(out)/runtime.o
 	$(compile) $^ -pthread -lm $(LDFLAGS) $(LDLIBS) -o $@
+$(out)/scopes-oom: scopes.c scopes.h tests/scopes.c | $(out)
+	$(compile) -Drealloc=test_realloc -c scopes.c -o $(out)/scopes-oom.o
+	$(compile) -DRDC_TEST_ALLOC tests/scopes.c $(out)/scopes-oom.o $(LDFLAGS) $(LDLIBS) -o $@
 $(out)/snap-oom: snap.c snap.h tests/snap.c | $(out)
 	$(compile) -Dmalloc=fail_alloc -c snap.c -o $(out)/snap-oom.o
 	$(compile) -DFAIL_ALLOC tests/snap.c $(out)/snap-oom.o $(LDFLAGS) $(LDLIBS) -o $@
