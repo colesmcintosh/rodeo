@@ -599,3 +599,29 @@ fn match_statement_assigns_and_controls_loop_from_blocks() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n0\n2\n");
 }
+
+#[test]
+fn i64_parse_preserves_boundaries_and_long_input() {
+    let src = r#"
+fn main() -> !void {
+    print(str(i64.parse("9223372036854775807")?))
+    print(str(i64.parse("-9223372036854775808")?))
+    print(str(i64.parse(" +12")?))
+    print(str("00000000000000000000000000000000000000000000000000000000000000000000000042".to_i64()?))
+    for text: str in ["", "1x", "1 ", "9223372036854775808", "-9223372036854775809", "00000000000000000000000000000000000000000000000000000000000000000000000042x"] {
+        match i64.parse(text) {
+            Ok(value: i64) => print("unexpected {value}"),
+            Err(error: Error) => print(error.msg),
+        }
+    }
+}
+"#;
+    let path = write_src("i64-parse.rodeo", src);
+    let output = rodeo().arg("ride").arg(&path).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "9223372036854775807\n-9223372036854775808\n12\n42\ninvalid i64\ninvalid i64\ninvalid i64\ninvalid i64\ninvalid i64\ninvalid i64\n");
+}

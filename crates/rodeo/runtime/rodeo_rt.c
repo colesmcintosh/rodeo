@@ -968,14 +968,27 @@ RdVal rd_str_upper(RdVal s) {
 }
 
 static RdVal parse_i64_str(RdStr a) {
-    char *tmp = (char *)rd_alloc((size_t)a.len + 1);
-    memcpy(tmp, a.ptr, (size_t)a.len);
-    tmp[a.len] = 0;
-    char *end = NULL;
-    errno = 0;
-    long long v = strtoll(tmp, &end, 10);
-    if (errno || end == tmp || *end != 0) return rd_err(rd_error(rd_str_lit("invalid i64", 11)));
-    return rd_ok(rd_i64((int64_t)v));
+    // Parse the borrowed byte range directly without retaining a temporary
+    // NUL-terminated string. Preserve strtoll's base-10 sign/space rules.
+    int64_t i = 0;
+    while (i < a.len && isspace((unsigned char)a.ptr[i])) i++;
+    int negative = i < a.len && a.ptr[i] == '-';
+    if (i < a.len && (a.ptr[i] == '+' || a.ptr[i] == '-')) i++;
+    int64_t start = i;
+    uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    uint64_t cutoff = limit / 10, cutlim = limit % 10;
+    uint64_t value = 0;
+    while (i < a.len && a.ptr[i] >= '0' && a.ptr[i] <= '9') {
+        uint64_t digit = (uint64_t)(a.ptr[i++] - '0');
+        if (value > cutoff || (value == cutoff && digit > cutlim))
+            return rd_err(rd_error(rd_str_lit("invalid i64", 11)));
+        value = value * 10 + digit;
+    }
+    // Match the existing C-string parser's treatment of an embedded NUL.
+    if (i == start || (i < a.len && a.ptr[i] != 0))
+        return rd_err(rd_error(rd_str_lit("invalid i64", 11)));
+    if (negative && value == (uint64_t)INT64_MAX + 1) return rd_ok(rd_i64(INT64_MIN));
+    return rd_ok(rd_i64(negative ? -(int64_t)value : (int64_t)value));
 }
 static RdVal parse_f64_str(RdStr a) {
     char *tmp = (char *)rd_alloc((size_t)a.len + 1);
