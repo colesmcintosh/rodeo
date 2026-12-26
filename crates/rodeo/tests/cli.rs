@@ -229,3 +229,37 @@ fn ride_without_file_names_the_fix() {
     assert!(stderr.contains("fix:"));
     assert!(stderr.contains("script.rodeo"));
 }
+
+#[test]
+fn missing_compiler_is_reported_before_missing_http_headers() {
+    let dir = std::env::temp_dir().join(format!("rodeo-no-cc-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let cache = dir.join("cache");
+    let src = dir.join("test.rodeo");
+    for statement in [
+        r#"print("hello")"#,
+        r#"let response: http.Response = http.get("https://example.org")?"#,
+    ] {
+        std::fs::write(
+            &src,
+            format!("fn main() -> !void {{\n    {statement}\n}}\n"),
+        )
+        .unwrap();
+        let output = rodeo()
+            .env("RODEO_CACHE", &cache)
+            .env("CC", dir.join("missing-cc"))
+            .arg("ride")
+            .arg(&src)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            error.contains("E0401") && error.contains("set CC"),
+            "{error}"
+        );
+        assert!(!error.contains("libcurl"), "{error}");
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -77,6 +77,10 @@ fn compile_cached(
         return Ok(cached);
     }
 
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let uses_http = c_src.contains("rd_http_");
+    let rt_obj = ensure_runtime_object(path, file, cache, &cc, uses_http)?;
+
     let tmp = cache.join(format!("{hash}.tmp.{}", unique_suffix()));
     fs::create_dir_all(&tmp).map_err(|err| io_diag(path, err))?;
     let c_path = tmp.join("out.c");
@@ -97,9 +101,6 @@ fn compile_cached(
     let dest = out
         .map(Path::to_path_buf)
         .unwrap_or_else(|| tmp_bin.clone());
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-    let uses_http = c_src.contains("rd_http_");
-    let rt_obj = ensure_runtime_object(path, file, cache, &cc, uses_http)?;
     let mut link = Command::new(&cc);
     link.args(["-O3", "-std=c11", "-o"])
         .arg(&dest)
@@ -113,13 +114,7 @@ fn compile_cached(
     }
     let status = link.status().map_err(|err| {
         let _ = fs::remove_dir_all(&tmp);
-        vec![crate::diag::Diagnostic::error(
-            "E0401",
-            file.to_string(),
-            crate::span::Span::dummy(),
-            format!("failed to invoke C compiler `{cc}`: {err}"),
-            "install clang or gcc and ensure `cc` is on PATH",
-        )]
+        compiler_diag(file, &cc, err)
     })?;
     if !status.success() {
         let _ = fs::remove_dir_all(&tmp);
@@ -308,19 +303,23 @@ pub fn print_diags(file: &str, diags: &[Diagnostic], json: bool) {
     }
 }
 
-fn libcurl_headers_available(cc: &str) -> bool {
-    let probe = std::env::temp_dir().join(format!("rodeo-curl-probe-{}.c", unique_suffix()));
-    if fs::write(
-        &probe,
-        "#include <curl/curl.h>\nint main(void){return 0;}\n",
-    )
-    .is_err()
-    {
-        return false;
-    }
-    let status = Command::new(cc).arg("-fsyntax-only").arg(&probe).status();
-    let _ = fs::remove_file(&probe);
-    matches!(status, Ok(s) if s.success())
+fn compiler_diag(file: &str, cc: &str, err: std::io::Error) -> Vec<Diagnostic> {
+    vec![Diagnostic::error(
+        "E0401",
+        file.to_string(),
+        crate::span::Span::dummy(),
+        format!("failed to invoke C compiler `{cc}`: {err}"),
+        "Rodeo generates C. Install a C toolchain (build-essential on Debian/Ubuntu or Xcode Command Line Tools on macOS) or set CC to an existing compiler",
+    )]
+}
+
+fn libcurl_headers_available(file: &str, cc: &str) -> Result<bool, Vec<Diagnostic>> {
+    Command::new(cc)
+        .args(["-fsyntax-only", "-x", "c", "-include", "curl/curl.h", "-"])
+        .stdin(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .map_err(|err| compiler_diag(file, cc, err))
 }
 
 fn cache_key(source: &str, c_src: &str, extra: &str) -> String {
@@ -378,7 +377,7 @@ fn ensure_runtime_object(
     if obj.is_file() {
         return Ok(obj);
     }
-    if uses_http && !libcurl_headers_available(cc) {
+    if uses_http && !libcurl_headers_available(file, cc)? {
         return Err(vec![crate::diag::Diagnostic::error(
             "E0404",
             file.to_string(),
@@ -418,13 +417,7 @@ fn ensure_runtime_object(
     }
     let status = compile.status().map_err(|err| {
         let _ = fs::remove_dir_all(&tmp);
-        vec![crate::diag::Diagnostic::error(
-            "E0401",
-            file.to_string(),
-            crate::span::Span::dummy(),
-            format!("failed to invoke C compiler `{cc}`: {err}"),
-            "install clang or gcc and ensure `cc` is on PATH",
-        )]
+        compiler_diag(file, cc, err)
     })?;
     if !status.success() {
         let _ = fs::remove_dir_all(&tmp);
