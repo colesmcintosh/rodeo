@@ -25,7 +25,7 @@
         <a href="#why">Why Rodeo</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#agents">For agents</a>
-        <a class="github-link" href="https://github.com/colesmcintosh/rodeo">GitHub <span aria-hidden="true">↗</span></a>
+        <a class="github-link" href="https://github.com/colesmcintosh/rodeo">GitHub <span class="external-arrow" aria-hidden="true"></span></a>
       </nav>
     </div>
   </header>
@@ -37,13 +37,13 @@
         <p class="hero-lead">Rodeo is a lightweight, natively compiled programming language built for AI agents writing real automations.</p>
         <div class="actions">
           <a class="button primary" href="#quickstart">Get started <span aria-hidden="true">→</span></a>
-          <a class="button outline" href="https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt">llms.txt <span aria-hidden="true">↗</span></a>
+          <a class="button outline" href="https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt">llms.txt <span class="external-arrow" aria-hidden="true"></span></a>
         </div>
         <p class="footnote">MIT licensed <span>·</span> Ahead-of-time compiled <span>·</span> No GC</p>
       </div>
       <div class="hero-example">
         <figure class="editor">
-          <figcaption><span class="file-label"><span class="file-dot"></span> jobs.rodeo</span><button class="copy" type="button" data-copy="sample-code" hidden>Copy</button></figcaption>
+          <figcaption><span class="file-label"><span class="file-dot"></span> jobs.rodeo</span><button class="copy" type="button" data-copy="sample-code" aria-label="Copy Rodeo example" hidden>Copy</button></figcaption>
           <pre class="source" tabindex="0" aria-label="Rodeo example source"><code id="sample-code"><span class="kw">struct</span> <span class="ty">Job</span> { name: <span class="ty">str</span>, ms: <span class="ty">i64</span> }
 
 <span class="kw">fn</span> main() -&gt; !<span class="ty">void</span> {
@@ -80,7 +80,7 @@ index: 45ms</pre>
         <article><span class="number">03.</span><h3>Errors with direction.</h3><p>Structured JSON diagnostics describe what went wrong and where, with actionable fixes where available. Agents can check source without scraping terminal text.</p></article>
         <article><span class="number">04.</span><h3>Keep memory lean.</h3><p>Region allocation frees memory in groups instead of relying on a garbage collector or a borrow checker. No extra runtime package to install.</p></article>
       </div>
-      <aside class="goal"><span class="micro">THE PERFORMANCE TARGET</span><p>Be faster and lighter than existing languages on real automation workloads. That's the goal, not an unverified benchmark claim.</p><a href="https://github.com/colesmcintosh/rodeo#roadmap">Follow the roadmap <span aria-hidden="true">↗</span></a></aside>
+      <aside class="goal"><span class="micro">THE PERFORMANCE TARGET</span><p>Our target is to beat Rust on speed and memory for automation workloads. Follow the roadmap as we measure and improve.</p><a href="https://github.com/colesmcintosh/rodeo#roadmap">Follow the roadmap <span class="external-arrow" aria-hidden="true"></span></a></aside>
     </section>
     <section class="tools-section" aria-labelledby="tools-title">
       <div class="wrap section tools-layout">
@@ -104,7 +104,7 @@ index: 45ms</pre>
       </div>
       <div class="quick-grid">
         <div class="install">
-          <div class="install-top"><span>01 — INSTALL &amp; RUN</span><button class="copy" type="button" data-copy="install-code" hidden>Copy</button></div>
+          <div class="install-top"><span>01 — INSTALL &amp; RUN</span><button class="copy" type="button" data-copy="install-code" aria-label="Copy install commands" hidden>Copy</button></div>
           <pre tabindex="0" aria-label="Install commands"><code id="install-code">git clone https://github.com/colesmcintosh/rodeo.git
 cd rodeo
 ./install.sh
@@ -121,25 +121,25 @@ rodeo ride examples/hello.rodeo</code></pre>
     </section>
     <section class="agent-section" id="agents" aria-labelledby="agents-title">
       <div class="wrap section agent-layout">
-        <div class="agent-copy"><div class="section-index">04 / FOR AGENTS</div><h2 id="agents-title">Give your agent<br><em>the reins.</em></h2><p>Start with the compact language reference, then check its generated code using structured JSON diagnostics.</p><a class="button primary" href="https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt">Get llms.txt <span aria-hidden="true">↗</span></a></div>
+        <div class="agent-copy"><div class="section-index">04 / FOR AGENTS</div><h2 id="agents-title">Give your agent<br><em>the reins.</em></h2><p>Start with the compact language reference, then check its generated code using structured JSON diagnostics.</p><a class="button primary" href="https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt">Get llms.txt <span class="external-arrow" aria-hidden="true"></span></a></div>
         <div class="agent-code">
-          <div class="agent-card"><div class="card-label">01 / LOAD THE REFERENCE</div><div class="copy-row"><pre><code id="reference-code">https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt</code></pre><button class="copy" type="button" data-copy="reference-code" hidden>Copy</button></div></div>
-          <div class="agent-card"><div class="card-label">02 / CHECK THE SOURCE</div><div class="copy-row"><pre><code id="check-code">rodeo rope --json examples/hello.rodeo</code></pre><button class="copy" type="button" data-copy="check-code" hidden>Copy</button></div></div>
-          <div class="agent-card"><div class="card-label">03 / DRIVE THE REPL</div><div class="copy-row"><pre><code id="repl-code">rodeo saddle --json</code></pre><button class="copy" type="button" data-copy="repl-code" hidden>Copy</button></div></div>
+          <div class="agent-card"><div class="card-label">01 / LOAD THE REFERENCE</div><div class="copy-row"><pre><code id="reference-code">https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt</code></pre><button class="copy" type="button" data-copy="reference-code" aria-label="Copy agent reference URL" hidden>Copy</button></div></div>
+          <div class="agent-card"><div class="card-label">02 / CHECK THE SOURCE</div><div class="copy-row"><pre><code id="check-code">rodeo rope --json examples/hello.rodeo</code></pre><button class="copy" type="button" data-copy="check-code" aria-label="Copy JSON check command" hidden>Copy</button></div></div>
+          <div class="agent-card"><div class="card-label">03 / DRIVE THE REPL</div><div class="copy-row"><pre><code id="repl-code">rodeo saddle --json</code></pre><button class="copy" type="button" data-copy="repl-code" aria-label="Copy JSON REPL command" hidden>Copy</button></div></div>
         </div>
       </div>
     </section>
     <section class="wrap section documentation" aria-labelledby="docs-title">
       <div class="section-heading"><div class="section-index">05 / OUT IN THE WILD</div><h2 id="docs-title">Read the field guide.</h2><p>Start small, grab a working recipe, or write something of your own.</p></div>
       <div class="doc-grid">
-        <a href="https://github.com/colesmcintosh/rodeo/blob/main/primer.md"><span class="micro">QUICK TOUR</span><strong>Primer <span aria-hidden="true">↗</span></strong><span>Syntax, types, functions and control flow.</span></a>
-        <a href="https://github.com/colesmcintosh/rodeo/blob/main/SPEC.md"><span class="micro">THE FULL RULES</span><strong>Specification <span aria-hidden="true">↗</span></strong><span>Grammar, semantics, memory model and APIs.</span></a>
-        <a href="https://github.com/colesmcintosh/rodeo/tree/main/cookbook"><span class="micro">REAL AUTOMATIONS</span><strong>Cookbook <span aria-hidden="true">↗</span></strong><span>CSV reports, log scans, uptime checks and more.</span></a>
+        <a href="https://github.com/colesmcintosh/rodeo/blob/main/primer.md"><span class="micro">QUICK TOUR</span><strong>Primer <span class="external-arrow" aria-hidden="true"></span></strong><span>Syntax, types, functions and control flow.</span></a>
+        <a href="https://github.com/colesmcintosh/rodeo/blob/main/SPEC.md"><span class="micro">THE FULL RULES</span><strong>Specification <span class="external-arrow" aria-hidden="true"></span></strong><span>Grammar, semantics, memory model and APIs.</span></a>
+        <a href="https://github.com/colesmcintosh/rodeo/tree/main/cookbook"><span class="micro">REAL AUTOMATIONS</span><strong>Cookbook <span class="external-arrow" aria-hidden="true"></span></strong><span>CSV reports, log scans, uptime checks and more.</span></a>
       </div>
     </section>
   </main>
   <footer>
-    <div class="wrap footer-inner"><a class="brand footer-brand" href="#top"><img class="brand-mark" src="rodeo-mark.webp" width="38" height="38" alt=""><span>rodeo<span class="brand-dot">.</span></span></a><span>Built for agents. Open to everyone.</span><div><a href="https://github.com/colesmcintosh/rodeo">Source ↗</a><a href="https://github.com/colesmcintosh/rodeo/blob/main/LICENSE">MIT license ↗</a></div></div>
+    <div class="wrap footer-inner"><a class="brand footer-brand" href="#top"><img class="brand-mark" src="rodeo-mark.webp" width="38" height="38" alt=""><span>rodeo<span class="brand-dot">.</span></span></a><span>Built for agents. Open to everyone.</span><div><a href="https://github.com/colesmcintosh/rodeo">Source <span class="external-arrow" aria-hidden="true"></span></a><a href="https://github.com/colesmcintosh/rodeo/blob/main/LICENSE">MIT license <span class="external-arrow" aria-hidden="true"></span></a></div></div>
   </footer>
   <div class="sr-only" id="copy-status" role="status" aria-live="polite"></div>
 </body>

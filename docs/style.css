@@ -35,6 +35,8 @@ nav a { text-decoration: none; font-weight: 650; font-size: 14px; }
 nav a:hover, footer a:hover { text-decoration: underline; text-underline-offset: 4px; }
 .github-link { padding: 10px 15px; border: 1px solid var(--ink); }
 .github-link span { margin-left: .5em; }
+.external-arrow { display: inline-block; position: relative; width: .63em; height: .63em; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; vertical-align: .08em; flex-shrink: 0; }
+.external-arrow::after { content: ""; position: absolute; right: -1px; top: -1px; width: .83em; height: 1.5px; background: currentColor; transform: rotate(-45deg); transform-origin: right center; }
 .hero { display: grid; grid-template-columns: 1.05fr 1fr; align-items: center; gap: clamp(2rem, 4vw, 4.5rem); padding-block: 75px 74px; }
 .kicker, .section-index, .micro, .editor-caption, .card-label, .strip-inner, .install-top, .file-label { font: 650 11px/1.45 var(--mono); letter-spacing: .055em; }
 .kicker { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; color: var(--muted); }
@@ -115,11 +117,12 @@ h3 { font: 700 22px/1.18 var(--display); letter-spacing: -.025em; margin: 9px 0 
 .agent-section { border-block: 1px solid var(--line); background: #e8dcc5; }
 .agent-layout { display: grid; grid-template-columns: .9fr 1.1fr; gap: 4rem; align-items: center; }
 .agent-copy .button { margin-top: 23px; }
-.agent-code { display: grid; gap: 12px; min-width: 0; }
-.agent-card { border: 1px solid var(--line); padding: 15px; background: var(--paper-light); }
+.agent-code { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.agent-card { min-width: 0; border: 1px solid var(--line); padding: 15px; background: var(--paper-light); }
 .card-label { color: var(--rust); margin-bottom: 8px; }
 .copy-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.copy-row pre { font-size: 12px; min-width: 0; }
+.copy-row pre { flex: 1; font-size: 12px; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy-row .copy { flex-shrink: 0; }
 .doc-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 16px; margin-top: 32px; }
 .doc-grid a { display: flex; flex-direction: column; gap: 8px; min-height: 150px; padding: 20px; border: 1px solid var(--line); text-decoration: none; color: var(--muted); background: var(--paper-light); font-size: 14px; }
 .doc-grid a:hover { border-color: var(--rust); }
@@ -173,7 +176,7 @@ footer { border-top: 1px solid var(--line); }
   .button { padding: 11px 14px; gap: 12px; }
   .editor { box-shadow: 4px 4px 0 #c2b79f; }
   .editor figcaption { padding-inline: 12px; }
-  .source { padding: 16px 12px 18px; font-size: .74rem; }
+  .source { padding: 16px 12px 18px; font-size: .74rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .terminal { padding-inline: 12px; }
   .editor-caption { font-size: 9px; margin-top: 12px; }
   .strip-inner { font-size: 10px; padding-block: 13px; }
@@ -189,7 +192,7 @@ footer { border-top: 1px solid var(--line); }
   .modules code { font-size: 17px; }
   .modules span { font-size: 12px; }
   .quick-grid { margin-top: 26px; }
-  .install pre { font-size: .75rem; padding-inline: 12px; }
+  .install pre { font-size: .75rem; padding-inline: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .install-top, .install-output { padding-inline: 12px; }
   .cli dl > div { grid-template-columns: 95px 1fr; }
   .doc-grid { grid-template-columns: 1fr; margin-top: 24px; }
