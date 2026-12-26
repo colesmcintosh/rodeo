@@ -7,15 +7,29 @@ uses the Rust compiler for parsing, type checking and code generation.
 Keep the existing C emitter's output and runtime ABI as the
 target. A different frontend language alone won't speed up native programs.
 
+## Native C checks
+
+Run `make -C compiler test` from the repository root with GNU Make and a C11
+compiler. No Rust or Cargo is required. Set `CC` to override `cc` or `CFLAGS`
+to replace `-O2`. Use `make -C compiler all` to build without running.
+
+The suite runs the component tests, experimental dispatch callbacks and
+embedded runtime checks. It parses a complete example, compiles and runs
+emitted C, and checks snapshots against the decoder. `test-snapshot-lists`
+compares the bytes written for boxed and specialized lists using a temporary
+file. Build outputs stay under `target/c11`. Diagnostics and decoded
+snapshots use `sha256sum` or `shasum`. Builtin and generated program output
+use `cmp`. The Rust differential tests remain separate.
+
+Register new suites in the Makefile’s `components` list. Each `test-NAME`
+requires `NAME.c`, `NAME.h` and `tests/NAME.c`. Add extra link dependencies
+to `$(out)/test-NAME`. Register standalone probes in `helpers` and add their
+build and run rules in the same change. The build flags unregistered component and test files.
+
 ## Run the lexer
 
-Run these commands from the repository root with just a C11 compiler.
-
 ```sh
-mkdir -p target/c11
-cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror compiler/lexer.c compiler/tests/lexer.c -o target/c11/test
-target/c11/test
-cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror compiler/lexer.c compiler/tests/dump.c -o target/c11/lex
+make -C compiler lex
 target/c11/lex < examples/hello.rodeo
 ```
 
