@@ -31,9 +31,16 @@ $(binaries): $(out)/test-%: %.c %.h tests/%.c
 $(binaries) $(probes): | $(out)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(strict) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
-# Diagnostic fixtures include binary data. Keep stdout out of CI logs.
+# SHA-256 of the binary stdout from tests/diagnostic.rs.
+diagnostic_sha256 := 44eea9517085d16021ab45b4ebc82d3bc9e00181d7b76d0a8ecd573b45d72edd
+sha256 = $(shell command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
+verify-diagnostic = printf '%s  %s\n' $(diagnostic_sha256) $<.out | $(sha256) -c -
+verify-builtins = cmp tests/builtins.expected $<.out
+
+# Keep binary data out of CI logs. Verify fixture output after a successful run.
 $(tests): test-%: $(out)/test-%
 	$< > $<.out
+	$(verify-$*)
 
 $(out):
 	mkdir -p $@

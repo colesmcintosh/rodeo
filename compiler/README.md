@@ -19,6 +19,10 @@ target/c11/lex < examples/hello.rodeo
 `make -C compiler all` builds without running. Each `NAME.c`, `NAME.h` and
 `tests/NAME.c` trio adds a `test-NAME` target (such as `test-lexer`).
 Incomplete trios fail the build. Test stdout goes to `target/c11/test-NAME.out`.
+For suites with reference output, add a `verify-NAME` command to the Makefile.
+Diagnostics check the Rust reference digest with `sha256sum` or `shasum`.
+Builtins require a byte-for-byte match with `tests/builtins.expected` via `cmp`.
+
 The `lex` target builds the lexer probe from `tests/dump.c`. Register extra
 link dependencies and probes explicitly in the Makefile.
 
