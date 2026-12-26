@@ -38,9 +38,8 @@ owns its blocks, including partial results. Call `rdc_expr_free` before
 using a result. A trailing token can produce a diagnostic alongside a tree.
 A newline after a complete expression ends this entry point.
 
-This component does not parse files, declarations, statements, patterns,
-control-flow conditions with struct literals disabled, or the REPL grammar.
-It reports the first diagnostic for `match` in expression position and stops.
-Consuming the rejected statement and building a recovery placeholder requires
-the statement parser. Interpolation extraction, rendering and formatting
-are separate stages. The production CLI is unchanged.
+The standalone expression entry point stops at the first diagnostic for
+`match` in expression position. The [block parser](blocks.md) handles
+statement recovery and conditions with struct literals disabled. Parsing
+whole files and REPL entries, interpolation extraction, rendering and
+formatting are separate stages. The production CLI is unchanged.
