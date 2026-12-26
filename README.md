@@ -18,7 +18,8 @@
   <a href="#quickstart">Quickstart</a> &middot;
   <a href="llms.txt">Agent reference</a> &middot;
   <a href="cookbook/">Cookbook</a> &middot;
-  <a href="SPEC.md">Language spec</a>
+  <a href="SPEC.md">Language spec</a> &middot;
+  <a href="#benchmarks">Benchmarks</a>
 </p>
 
 <p align="center">
@@ -154,6 +155,28 @@ The [cookbook](cookbook/) includes six real automation recipes with source, fixt
 - [Duplicate file detection](cookbook/05-dupe-finder/): walk directories and group files by content.
 - [Git statistics](cookbook/06-git-stats/): run Git commands and summarize commit history.
 
+## Benchmarks
+
+Five languages, 11 automation workloads. Median elapsed time in milliseconds (lower is better), including native program or interpreter launch but excluding compilation.
+
+| Workload | Rodeo | Rust | Go | Python | Node |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hello startup | **0.90** | 1.11 | 1.45 | 13.38 | 78.61 |
+| JSON (50 KB) | 1.25 | **1.18** | 2.28 | 55.63 | 70.00 |
+| JSON (51.6 MB) | 257.31 | **134.99** | 308.44 | 605.31 | 381.55 |
+| CSV (1M rows) | 523.42 | **60.86** | 133.06 | 510.61 | 532.06 |
+| Word frequency (100 MB) | 2351.44 | **353.03** | 809.98 | 1541.79 | 1512.58 |
+| Directory walk (100k files) | 272.11 | **119.77** | 217.03 | 348.11 | 417.42 |
+| String build (500k appends) | 78.58 | **22.10** | 135.80 | 161.90 | 230.56 |
+| Map (1M inserts + lookups) | 1039.11 | 1364.33 | **908.30** | 1137.86 | 1398.18 |
+| Subprocess (200) | 163.40 | **142.48** | 162.91 | 206.09 | 359.19 |
+| HTTP (500 GETs) | 16.13 | **8.73** | 15.95 | 123.57 | 239.83 |
+| Parallel CPU (8 workers) | 20.98 | **18.25** | 22.05 | 407.13 | 181.04 |
+
+Rodeo's stripped hello executable is **86.9 KiB** (Rust: 329.4 KiB; Go: 1,471.9 KiB). Its warm native build of hello took 47.14 ms and cached `rodeo ride` took 1.97 ms. These measurements are workload-specific: Rodeo leads on startup and has a small binary footprint, while Rust leads most heavier workloads. CSV and word frequency are the largest performance gaps.
+
+Measured on Linux x86-64 at Rodeo [`d520074`](https://github.com/colesmcintosh/rodeo/commit/d520074edc930c4bf0d71cc007b5ba2edf5782aa), AMD EPYC 9V74, 9 available CPUs; 600 timed runs, 55 warmups, all outputs verified. Bold marks the lowest observed median; ranges can overlap. [Full results, peak memory, build times, raw data and reproducible harness](benchmarks/README.md).
+
 ## Roadmap
 
 Rodeo is v0. The language compiles to native binaries, and its principal CLI tools and REPL work today. Package management is not implemented yet; v0 programs use the built-in standard library.
@@ -163,7 +186,8 @@ Rodeo is v0. The language compiles to native binaries, and its principal CLI too
 - [x] Native backend and compiled-script cache
 - [x] Automation standard library
 - [x] CLI, formatter, and REPL
-- [ ] Comparative benchmarks and targeted performance improvements
+- [x] Reproducible comparative benchmark suite
+- [ ] Targeted performance improvements
 
 ## License
 
