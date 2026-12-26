@@ -1,44 +1,73 @@
 CC ?= cc
 CFLAGS ?= -O2
 strict = -std=c11 -Wall -Wextra -Wpedantic -Werror -UNDEBUG
+compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(strict)
 out = ../target/c11
+runtime = ../crates/rodeo/runtime
 
 # Any part of a component requires the full source, header and test trio.
-required := block diagnostic driver expr lexer types
+required := block builtins cli codegen diagnostic driver expr lexer methods snap types
 sources := $(filter-out parser_internal.h,$(wildcard *.c *.h))
-checks := $(filter-out dump.c expr_dump.c block_dump.c,$(notdir $(wildcard tests/*.c)))
+helpers := dump.c expr_dump.c block_dump.c codegen_dump.c snap_dump.c snap_writer.c
+checks := $(filter-out $(helpers),$(notdir $(wildcard tests/*.c)))
 components := $(sort $(required) $(basename $(sources) $(checks)))
-tests := $(addprefix test-,$(components))
+tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
+probes := $(addprefix $(out)/,lex expr-dump block-dump codegen-dump snap-dump)
+tools := $(out)/snap-writer $(out)/snap-oom $(out)/runtime.o
 
-probes := $(out)/lex $(out)/expr-dump $(out)/block-dump
-
-.PHONY: all test lex $(tests) $(binaries) $(probes)
-all: $(probes) $(binaries)
+.PHONY: all test lex test-embed $(tests) $(binaries) $(probes) $(tools)
+all: $(binaries) $(probes) $(tools)
 lex: $(out)/lex
 
-test: $(probes) $(tests)
+test: $(tests) $(probes) $(tools) test-embed
 	$(out)/lex < ../examples/hello.rodeo > /dev/null
 	$(out)/expr-dump 'a + b * c' > /dev/null
 	$(out)/block-dump '{ return a + b }' > /dev/null
-ifneq ($(wildcard embed),)
+	$(out)/codegen-dump 'x + y * 3' 'false && x / z == y' > $(out)/generated.c
+	$(compile) -I$(runtime) $(out)/generated.c $(out)/runtime.o -pthread -lm $(LDFLAGS) $(LDLIBS) -o $(out)/generated
+	$(out)/generated > $(out)/generated.out
+	printf '13\nfalse\n' | cmp - $(out)/generated.out
+	$(out)/snap-oom
+	$(out)/snap-writer $(out)/snap.bin
+	$(out)/snap-dump < $(out)/snap.bin > $(out)/snap.out
+	printf '%s  %s\n' $(snapshot_sha256) $(out)/snap.out | $(sha256) -c -
+
+test-embed:
 	cd .. && sh compiler/embed/test.sh
-endif
 
 $(out)/lex: lexer.c lexer.h tests/dump.c
 $(out)/expr-dump: expr.c expr.h tests/expr_dump.c
 $(out)/block-dump: block.c block.h tests/block_dump.c
-$(out)/test-block $(out)/block-dump: expr.c expr.h
-$(out)/test-expr $(out)/expr-dump $(out)/test-block $(out)/block-dump: lexer.c lexer.h parser_internal.h
+$(out)/codegen-dump: codegen.c codegen.h tests/codegen_dump.c
+$(out)/snap-dump: snap.c snap.h tests/snap_dump.c
 $(out)/expr-dump $(out)/block-dump: tests/ast_dump.h
-$(out)/test-builtins: types.c types.h
+$(out)/test-builtins $(out)/test-methods: types.c types.h
+$(out)/test-dispatch: cli.c cli.h experimental/dispatch.c experimental/dispatch.h experimental/test.c
 
-$(binaries): $(out)/test-%: %.c %.h tests/%.c
+# The codegen unit test includes codegen.c with an allocation failure hook.
+$(out)/test-codegen: tests/codegen.c codegen.h
+$(out)/test-block $(out)/block-dump $(out)/test-codegen $(out)/codegen-dump: expr.c expr.h
+parser_targets := test-expr expr-dump test-block block-dump test-codegen codegen-dump
+$(addprefix $(out)/,$(parser_targets)): lexer.c lexer.h parser_internal.h
+
+ordinary := $(filter-out $(out)/test-codegen $(out)/test-dispatch,$(binaries))
+$(ordinary): $(out)/test-%: %.c %.h tests/%.c
 $(binaries) $(probes): | $(out)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(strict) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
+	$(compile) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
-# SHA-256 of the binary stdout from tests/diagnostic.rs.
+# Keep the shared runtime on its own build flags, separate from compiler tests.
+$(out)/runtime.o: $(runtime)/rodeo_rt.c $(runtime)/rodeo_rt.h | $(out)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -pthread -c $< -o $@
+$(out)/snap-writer: tests/snap_writer.c $(out)/runtime.o
+	$(compile) $^ -pthread -lm $(LDFLAGS) $(LDLIBS) -o $@
+$(out)/snap-oom: snap.c snap.h tests/snap.c | $(out)
+	$(compile) -Dmalloc=fail_alloc -c snap.c -o $(out)/snap-oom.o
+	$(compile) -DFAIL_ALLOC tests/snap.c $(out)/snap-oom.o $(LDFLAGS) $(LDLIBS) -o $@
+
+# Binary stdout from tests/diagnostic.rs and the decoded snap_writer.c fixture.
 diagnostic_sha256 := 44eea9517085d16021ab45b4ebc82d3bc9e00181d7b76d0a8ecd573b45d72edd
+snapshot_sha256 := 2596b1c80c01cdf4e76e30273bdb71a9e6a0b47d4e8a2eab6b39c6ac87c067de
 sha256 = $(shell command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
 verify-diagnostic = printf '%s  %s\n' $(diagnostic_sha256) $<.out | $(sha256) -c -
 verify-builtins = cmp tests/builtins.expected $<.out

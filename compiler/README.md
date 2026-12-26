@@ -1,32 +1,34 @@
 # C11 compiler migration
 
-The production `rodeo` command still uses the Rust compiler. The C components
-can parse expressions and blocks, but cannot yet compile a complete program.
-Keep the existing C emitter's output and runtime ABI as the
+The standalone lexer is the first component. It accepts a byte buffer and
+returns tokens and recoverable errors. The production `rodeo` command still
+uses the Rust compiler. This directory does not yet parse, type-check or
+generate programs. Keep the existing C emitter's output and runtime ABI as the
 target. A different frontend language alone won't speed up native programs.
 
 ## Native C checks
 
-From the repository root, use GNU Make and a C11 compiler. No Rust or Cargo
-is required. Set `CC` to override `cc` or `CFLAGS` to replace `-O2`.
+Run `make -C compiler test` from the repository root with GNU Make and a C11
+compiler. No Rust or Cargo is required. Set `CC` to override `cc` or `CFLAGS`
+to replace `-O2`. Use `make -C compiler all` to build without running.
+
+The suite runs the component tests, experimental dispatch callbacks and
+embedded runtime checks. It exercises the lexer and parser probes, compiles
+and runs emitted C, and checks the runtime snapshot writer against the
+decoder. Binary output stays under `target/c11`. Diagnostics and decoded
+snapshots use `sha256sum` or `shasum`. Builtin and generated program output
+use `cmp`. The Rust differential tests remain separate.
+
+Each `NAME.c`, `NAME.h` and `tests/NAME.c` trio adds a `test-NAME` target.
+Missing files fail the build. Register extra dependencies, helper programs
+and fixture checks in the Makefile.
+
+## Run the lexer
 
 ```sh
-make -C compiler test
+make -C compiler lex
 target/c11/lex < examples/hello.rodeo
 ```
-
-`make -C compiler all` builds without running. Each `NAME.c`, `NAME.h` and
-`tests/NAME.c` trio adds a `test-NAME` target (such as `test-lexer`).
-Incomplete trios fail the build. Test stdout goes to `target/c11/test-NAME.out`.
-For suites with reference output, add a `verify-NAME` command to the Makefile.
-Diagnostics check the Rust reference digest with `sha256sum` or `shasum`.
-Builtins require a byte-for-byte match with `tests/builtins.expected` via `cmp`.
-
-The test target also exercises the lexer, expression and block probes and
-runs `embed/test.sh` when the `embed` directory exists. Register extra link
-dependencies and probes explicitly in the Makefile.
-
-## Lexer probe
 
 The probe reads stdin, then prints tokens through EOF followed by diagnostics.
 Each record starts with start/end scalar offsets, start line/column and end
