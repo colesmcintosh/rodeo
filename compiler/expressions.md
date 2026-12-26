@@ -40,6 +40,7 @@ A newline after a complete expression ends this entry point.
 
 The standalone expression entry point stops at the first diagnostic for
 `match` in expression position. The [block parser](blocks.md) handles
-statement recovery and conditions with struct literals disabled. Parsing
-whole files and REPL entries, interpolation extraction, rendering and
-formatting are separate stages. The production CLI is unchanged.
+statement recovery and conditions with struct literals disabled. The
+[whole-file parser](programs.md) shares this expression and type grammar.
+REPL entries, interpolation extraction, rendering and formatting are
+separate stages. The production CLI is unchanged.
