@@ -8,6 +8,7 @@ runtime = ../crates/rodeo/runtime
 # Register each suite here. Helpers have their own build and run rules below.
 components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
+components += repl
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
 sources := $(addsuffix .c,$(components))
 registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
@@ -44,6 +45,16 @@ test: $(tests) $(probes) $(tools) test-embed test-snapshot-lists
 	$(out)/snap-writer $(out)/snap.bin
 	$(out)/snap-dump < $(out)/snap.bin > $(out)/snap.out
 	printf '%s  %s\n' $(snapshot_sha256) $(out)/snap.out | $(sha256) -c -
+
+$(out)/test-repl: lexer.h
+
+.PHONY: test-repl-input
+test: test-repl-input
+test-repl-input: $(out)/test-repl
+	printf ':quit\n' | $< --pipe > $(out)/repl-pipe.out
+	test ! -s $(out)/repl-pipe.out
+	printf '{}\n:quit\n' | $< --json > $(out)/repl-json.out
+	grep -Fq '"code":"E0504"' $(out)/repl-json.out
 
 test-embed:
 	cd .. && sh compiler/embed/test.sh
