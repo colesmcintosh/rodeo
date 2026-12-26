@@ -76,10 +76,11 @@
     <section id="quickstart" aria-labelledby="install">
       <div class="requirements">
         <h2 id="install">Install Rodeo</h2>
-        <p>Rust 1.85+ and a C compiler. <br>For HTTP, add libcurl headers.</p>
+        <p><a href="https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-x86_64-unknown-linux-musl.tar.gz">Linux x86-64</a> · <a href="https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-aarch64-apple-darwin.tar.gz">macOS ARM64</a> · <a href="https://github.com/colesmcintosh/rodeo/blob/main/INSTALL.md">Setup</a><br>
+          Builds need a C toolchain. HTTP uses libcurl.</p>
       </div>
       <div class="command">
-        <code id="install-code">cargo install --locked --git https://github.com/colesmcintosh/rodeo</code>
+        <code id="install-code">curl -fsSL https://colesmcintosh.github.io/rodeo/install.sh | sh</code>
         <button type="button" data-copy="install-code" aria-label="Copy install command" hidden>Copy</button>
       </div>
     </section>
