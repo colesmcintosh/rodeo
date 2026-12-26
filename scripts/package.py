@@ -43,6 +43,11 @@ def package(target):
         raise ValueError("Use Rust 1.85.1 and review notices before updating it")
     os.environ.update(CARGO_PROFILE_RELEASE_STRIP="symbols", CARGO_PROFILE_RELEASE_LTO="thin",
                       CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1")
+    # Keep build host paths out of panic strings. Use the pinned Rust linker on Linux.
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    os.environ["CARGO_ENCODED_RUSTFLAGS"] = f"--remap-path-prefix={cargo_home}=/cargo"
+    if target.endswith("-musl"):
+        os.environ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"] = "rust-lld"
     subprocess.run(["cargo", "build", "--release", "--locked", "--target", target,
                     "--bin", "rodeo"], check=True)
     metadata = json.loads(output("cargo", "metadata", "--format-version=1", "--locked",
