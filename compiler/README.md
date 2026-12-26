@@ -40,27 +40,27 @@ Keep deliberate crash tests separate from ordinary sanitizer runs.
 
 ## Stages and exit criteria
 
-At `3864380`, `crates/rodeo/src` has 16 Rust files (10,335 lines including
+At the [reference commit](https://github.com/colesmcintosh/rodeo/commit/e7d86308cdbdfdaebd032302244830ae95ac5271),
+`crates/rodeo/src` has 16 Rust files (10,478 lines including
 unit tests). `rustyline` 14 is the sole direct dependency, used only for
 interactive input. The lockfile pins 33 external packages including
 platform-specific entries. The existing C runtime (`rodeo_rt.c` and
-`rodeo_rt.h`, 2,685 lines) stays shared. Keep one working Rust reference and
-one C candidate until the following comparisons pass. Rebaseline on the
-integrated main commit before switching defaults.
+`rodeo_rt.h`, 2,760 lines) stays shared. Keep one working Rust reference and
+one C candidate until the following comparisons pass.
 
 | Stage | Reference files in `src/` | Required evidence |
 | --- | --- | --- |
 | 1. Lexing | `lexer.rs`, `span.rs` | Zero differences in the probe, including UTF-8 scalar positions, overflow, malformed escapes, comments, newline recovery and EOF. |
 | 2. Parsing and formatting | `ast.rs`, `parser.rs`, `fmt.rs`, `diag.rs` | Add a C parse/format command. Compare ASTs, interpolation, recovery and the 256 nesting guard. Require byte-identical formatted files, a stable second pass and identical human and JSON diagnostics including deduplication. |
 | 3. Checking | `types.rs`, `stdlib.rs`, `check.rs` | Run `rope` and `check --json` without a C toolchain on PATH. Match exit status, stdout and stderr including suggestions, scopes, enums, Result propagation, task signatures and REPL expression types. |
-| 4. Native programs | `codegen.rs` | Emit C11 against the shared header. Compare generated C and run both outputs with identical flags and inputs. Preserve checked arithmetic, short circuiting, Result tags, boxed/native calls, JSON, streaming loops, literal lifetimes and split storage. Include same-key map updates (#99), indexed writes through aliases (#100) and safe sort-key caching with fallback (#102) when present in the reference. |
+| 4. Native programs | `codegen.rs` | Emit C11 against the shared header. Compare generated C and run both outputs with identical flags and inputs. Preserve checked arithmetic, short circuiting, Result tags, boxed/native calls, JSON, streaming loops, literal lifetimes and split storage. Include same-key map updates (#99), indexed writes through aliases (#100) and safe sort-key caching with fallback (#102). |
 | 5. CLI and driver | `lib.rs`, `main.rs`, `cli.rs`, `driver.rs` | Exercise every command and alias, `--` forwarding, `-o`, file and compiler failures, signals and cache races. Match cold, runtime-only and warm `ride` (#101). A warm hit must run without `cc`. |
 | 6. REPL | `repl.rs`, `snap.rs` | Match piped, JSON and pseudo-terminal transcripts, multiline editing/history, interrupt/EOF, save/load, rollback and no replay of side effects. Round-trip the runtime's little-endian `RDSN` snapshots, including nested Result values. Reject truncation and bound depth and sizes. |
 | 7. Distribution | `install.sh`, `scripts/package.py`, release workflow | Build and test the C compiler in a clean environment without Cargo/Rust. Verify both native archives and the public installer before retiring the Rust path. |
 
 Use per-compilation storage with checked sizes and a separate session lifetime.
 Do not borrow a released input from a REPL binding. Preserve all 34 unit and
-115 integration tests at the baseline plus subsequent additions. Run
+124 integration tests at the baseline plus subsequent additions. Run
 `cargo test --workspace --all-targets --locked` on Linux and macOS, port
 library assertions to C tests, and replay the CLI cases against both binaries.
 The integration targets cover `cli`, `diag`, `robust`, `cache_race`, `repl`,
