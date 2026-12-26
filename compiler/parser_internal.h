@@ -51,6 +51,8 @@ static inline bool expect(Parser *p, RdcTokenKind kind, const char *code, const 
     if (take(p, kind)) return true;
     const char *fix = "write an identifier here";
     switch (kind) {
+        case RDC_LPAREN: fix = "insert `(`"; break;
+        case RDC_ARROW: fix = "insert `->`"; break;
         case RDC_EQ: fix = "insert `=`"; break;
         case RDC_IN: fix = "insert `in`"; break;
         case RDC_LBRACE: fix = "insert `{`"; break;
