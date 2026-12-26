@@ -41,13 +41,17 @@ Integer division and remainder check for zero. Native floating division
 uses C division directly. Groups around comparisons are elided as in the
 reference.
 
-**Inherited boundary cases.** The reference emits unchecked signed negation,
-division and remainder. Negating `INT64_MIN` or dividing it by `-1`
-(including remainder) is undefined in C. This slice preserves the emitted
-text. Those three cases require a language-level decision before cutover.
-The passing execution suite covers defined cases, including building the
-minimum value by subtraction, dividing it by two and checked overflow.
-It makes no assumption about the result of undefined operations.
+**Checked integer boundaries.** The native path intentionally adds guards
+where the frozen C has undefined behavior. In keeping with
+[the runtime error rule](../SPEC.md#10-errors), negating `INT64_MIN` or
+dividing it by `-1` reports `error: integer overflow` and exits with status 1.
+Remainder with that same pair also reports overflow because C11 §6.5.5
+requires a representable quotient for both operations. A zero divisor still
+takes priority. Guards read only literals, locals or existing temporaries.
+Any future effectful operand must first be evaluated once into a temporary.
+
+These checks cover the native scalar emitter only. The boxed runtime
+operations still need equivalent checks before production cutover.
 
 ## Tests from the repository root
 
@@ -71,10 +75,12 @@ target/c11/scalar-alloc
 
 For Unix parity, set `RODEO_REFERENCE` to a trusted CLI built from the
 linked revision. The script captures generated C in a temporary cache,
-compares scalar fragments including temporary IDs byte for byte and checks
-fallback choices. It compiles an independent runner against `rodeo_rt.c`
-and checks stdout, stderr and status against the CLI-built binary and
-explicit expectations. The fallback fixtures use literal operands so the
+compares scalar fragments byte for byte after inserting only the expected
+guards into the reference text and checks fallback choices. It compiles an
+independent runner against `rodeo_rt.c` and checks stdout, stderr and status
+against the CLI-built binary and explicit expectations. Only the new runner
+receives the three overflow cases above. It uses volatile operands to exercise
+the checks at runtime. The fallback fixtures use literal operands so the
 boxed emitter needs no native binding lookup.
 
 ```sh

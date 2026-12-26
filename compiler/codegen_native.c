@@ -142,6 +142,20 @@ static RdcEmitStatus integer(RdcEmitter *g, const Frame *f, RdcCode *value) {
         TRY(rdc_code_append(s, b));
         TRY(put(s, ") == 0) rd_abort(\"division by zero\");\n"));
     }
+    /* C11 6.5.5 also requires a representable quotient for remainder.
+     * All integer operands here are literals, locals or prior temporaries.
+     * Check before evaluating the operator, including unary negation. */
+    if (unary || divide) {
+        TRY(put(s, "    if (("));
+        TRY(rdc_code_append(s, a));
+        TRY(put(s, ") == INT64_MIN"));
+        if (divide) {
+            TRY(put(s, " && ("));
+            TRY(rdc_code_append(s, b));
+            TRY(put(s, ") == -1"));
+        }
+        TRY(put(s, ") rd_abort(\"integer overflow\");\n"));
+    }
     TRY(put(s, "    int64_t "));
     TRY(put(s, tmp));
     if (unary || divide) {

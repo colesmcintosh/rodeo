@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,6 +14,14 @@ HIGH = "9223372036854775807"
 LOW = "(-9223372036854775807 - 1)"
 TYPES = {"i64": "int64_t", "f64": "double", "bool": "int"}
 
+# The frozen binary has undefined behavior for these three operations.
+# Only the new runner receives these inputs, using volatile operands.
+CHECKED_ONLY = [
+    ("neg_plus", "i64", "low, 0", OVERFLOW),
+    ("quot", "i64", "low, minus_one", OVERFLOW),
+    ("rem", "i64", "low, minus_one", OVERFLOW),
+]
+
 
 def fixtures():
     # Name, parameter type (x and y), result, expression, inputs and expected lines.
@@ -23,8 +32,13 @@ def fixtures():
     yield "mul", "i64", "i64", "x * y", [
         ("-3, 7", "-21"), (f"{HIGH}, 2", OVERFLOW), (f"{LOW}, -1", OVERFLOW)]
     yield "quot", "i64", "i64", "x / y", [
-        ("-7, 2", "-3"), (f"{LOW}, 2", "-4611686018427387904"), ("1, 0", ZERO)]
-    yield "rem", "i64", "i64", "x % y", [("-7, 2", "-1"), ("1, 0", ZERO)]
+        ("-7, 2", "-3"), (f"{LOW}, 2", "-4611686018427387904"), ("1, 0", ZERO),
+        (f"{LOW}, 0", ZERO), (f"{LOW}, 1", "-" + str(1 << 63)), (f"-{HIGH}, -1", HIGH)]
+    yield "rem", "i64", "i64", "x % y", [
+        ("-7, 2", "-1"), ("1, 0", ZERO), (f"{LOW}, 0", ZERO), (f"{LOW}, 1", "0"),
+        (f"-{HIGH}, -1", "0")]
+    yield "neg_plus", "i64", "i64", "-x + y", [
+        (f"-{HIGH}, 0", HIGH), (f"{HIGH}, 0", "-" + HIGH), ("0, 0", "0")]
     yield "mix", "i64", "i64", "-((x + 2) * y) / (x - y)", [("4, 2", "-6")]
     yield "first", "i64", "i64", "(x + 1) + (x / y)", [(f"{HIGH}, 0", OVERFLOW)]
     yield "second", "i64", "i64", "(x / y) + (x + 1)", [(f"{HIGH}, 0", ZERO)]
@@ -86,6 +100,21 @@ exec "$REAL_CC" "$@"
     return binary, captured.read_text(encoding="utf-8")
 
 
+def guarded_reference(body):
+    """Permit exactly one extra guard before each unsafe integer operation."""
+    lines = []
+    for line in body.splitlines(keepends=True):
+        neg = re.fullmatch(r"    int64_t _n\d+ = -\((\w+)\);\n", line)
+        div = re.fullmatch(r"    int64_t _n\d+ = \((\w+)\) [/%] \((\w+)\);\n", line)
+        if neg:
+            lines.append(f'    if (({neg[1]}) == INT64_MIN) rd_abort("integer overflow");\n')
+        if div:
+            lines.append(f'    if (({div[1]}) == INT64_MIN && ({div[2]}) == -1) '
+                         'rd_abort("integer overflow");\n')
+        lines.append(line)
+    return "".join(lines)
+
+
 def candidate(tmp, probe, cc, src, cases, frozen):
     records = subprocess.check_output([probe, src], text=True, timeout=30).split("@")[1:]
     assert len(records) == len(list(fixtures()))
@@ -106,12 +135,13 @@ def candidate(tmp, probe, cc, src, cases, frozen):
         elif name == "frem":
             assert header == name + " boxed" and "rd_rem(" in body and "rd_rem(" in code
         else:
-            assert header == name + " native" and body == code, (name, body, code)
+            assert header == name + " native" and guarded_reference(body) == code, (name, body, code)
             native += 1
         params = f"{TYPES[ty]} _nv_x, {TYPES[ty]} _nv_y" if ty else "void"
         generated += f"static {TYPES[ret]} test_{name}({params}) {{\n{code}}}\n"
-    print(f"{native} native fragments matched exactly, {len(records) - native} fallbacks selected")
+    print(f"{native} native fragments matched with guards, {len(records) - native} fallbacks selected")
     generated += "int main(int argc, char **argv) {\n    rd_init(argc, argv);\n"
+    generated += "    volatile int64_t low = INT64_MIN, minus_one = -1;\n"
     generated += "    if (argc != 2) return 2;\n    switch (atoi(argv[1])) {\n"
     for i, (name, ty, args, _) in enumerate(cases):
         generated += f"    case {i}: rd_print(rd_{ty}(test_{name}({args}))); break;\n"
@@ -134,7 +164,7 @@ def run(tmp, probe, rodeo):
     cc = os.getenv("CC", "cc")
     src, cases = program()
     ref, frozen = reference(tmp, rodeo, cc, src)
-    binary = candidate(tmp, probe, cc, src, cases, frozen)
+    binary = candidate(tmp, probe, cc, src, cases + CHECKED_ONLY, frozen)
     errors = 0
     for i, (name, _, args, expected) in enumerate(cases):
         failure = expected.startswith("error:")
@@ -145,6 +175,10 @@ def run(tmp, probe, rodeo):
             r = subprocess.run([exe, str(i)], capture_output=True, timeout=20)
             assert (r.returncode, r.stdout, r.stderr) == output, (exe, name, args, expected, r)
     print(f"{len(cases) - errors} outputs and {errors} runtime failures matched")
+    for i, (name, _, _, expected) in enumerate(CHECKED_ONLY, start=len(cases)):
+        r = subprocess.run([binary, str(i)], capture_output=True, timeout=20)
+        assert (r.returncode, r.stdout, r.stderr) == (1, b"", (expected + "\n").encode()), (name, r)
+    print("INT64_MIN negation, division and remainder aborted with integer overflow")
 
 
 if __name__ == "__main__":

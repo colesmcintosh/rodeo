@@ -100,12 +100,15 @@ static void exact(void) {
           "    if (__builtin_add_overflow(_nv_x, 2, &_n10)) rd_abort(\"integer overflow\");\n"
           "    int64_t _n11;\n"
           "    if (__builtin_mul_overflow(_n10, _nv_x, &_n11)) rd_abort(\"integer overflow\");\n"
+          "    if ((_n11) == INT64_MIN) rd_abort(\"integer overflow\");\n"
           "    int64_t _n12 = -(_n11);\n"
           "    int64_t _n13;\n"
           "    if (__builtin_sub_overflow(_nv_x, 3, &_n13)) rd_abort(\"integer overflow\");\n"
           "    if ((_n13) == 0) rd_abort(\"division by zero\");\n"
+          "    if ((_n12) == INT64_MIN && (_n13) == -1) rd_abort(\"integer overflow\");\n"
           "    int64_t _n14 = (_n12) / (_n13);\n"
           "    if ((5) == 0) rd_abort(\"division by zero\");\n"
+          "    if ((_n14) == INT64_MIN && (5) == -1) rd_abort(\"integer overflow\");\n"
           "    int64_t _n15 = (_n14) % (5);\n");
     clear();
 }
