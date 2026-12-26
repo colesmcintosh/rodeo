@@ -178,6 +178,34 @@ fn result_payload_display_and_snapshot_round_trip() {
 }
 
 #[test]
+fn list_display_and_continued_session() {
+    let (code, stdout, stderr) = saddle(concat!(
+        "fn parts(s: str) -> [str] { return s.split(\",\") }\n",
+        "let xs: [i64] = [3, 1, 2]\n",
+        "xs\n",
+        "let names: [str] = parts(\"b,,a\")\n",
+        "names\n",
+        "names[0]\n",
+        "xs[0] + xs[2]\n",
+        "[[\"b\",\"a\"], parts(\"b,,a\")]\n",
+        "40 + 2\n:quit\n"
+    ));
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(
+        stdout,
+        concat!(
+            "=> [3, 1, 2] : [i64]\n",
+            "=> [\"b\", \"\", \"a\"] : [str]\n",
+            "=> \"b\" : str\n",
+            "=> 5 : i64\n",
+            "=> [[\"b\", \"a\"], [\"b\", \"\", \"a\"]] : [[str]]\n",
+            "=> 42 : i64\n"
+        )
+    );
+}
+
+#[test]
 fn json_repl_restores_integer_list_between_inputs() {
     let script = "let xs: [i64] = [1, 2]\nxs[0] + xs[1]\n:quit\n";
     let (code, stdout, stderr) = run_repl(&["repl", "--json"], script);
