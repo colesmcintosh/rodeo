@@ -98,6 +98,7 @@ match s {
 ```
 
 `0..3` is 0,1,2. `where` filters a `for` loop. `break` / `continue` work.
+`match` is a statement, not an expression. Declare a typed `var` first and assign in each arm. In a match arm, write `=> { continue }` or `=> { break }`.
 `&&` and `||` short-circuit: the right operand runs only when the left operand does not already decide the result. `j > 0 && xs[j - 1] > x` does not read `xs[-1]`.
 
 ## Strings
@@ -109,6 +110,7 @@ Numbers: `i64.parse(s) -> !i64`, `f64.parse(s) -> !f64`, `str(n)`, `n.fmt(2)`.
 
 `xs.push(x)` `xs.len()` `xs[i]` `xs.get(i)` `xs.slice(a, b)` `xs.contains(x)` `xs.sort()` `xs.sort_by(key)` `xs.join(sep)`
 `m.keys()` `m.get_or(k, default)` `m.has(k)` `m.set(k, v)` `m[k]` `m.len()`
+Lists, maps, and structs are references: assignments do not deep-copy them. `m.get_or(k, shared_list)` returns the same default list reference on a miss; create a fresh list for each missing key if groups must stay independent.
 
 ## Standard library
 

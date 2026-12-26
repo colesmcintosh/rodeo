@@ -636,6 +636,20 @@ impl Parser {
                 ArmBody::Block(self.parse_block()?)
             } else if self.check(&TokenKind::Return) {
                 ArmBody::Stmt(Box::new(self.parse_return()?))
+            } else if matches!(self.peek_kind(), TokenKind::Break | TokenKind::Continue) {
+                let keyword = if self.check(&TokenKind::Break) {
+                    "break"
+                } else {
+                    "continue"
+                };
+                self.error(
+                    self.peek_span(),
+                    "E0163",
+                    format!("`{keyword}` needs a block in a match arm"),
+                    format!("write `=> {{ {keyword} }}`"),
+                );
+                // Consume the statement so later arms are still parsed.
+                ArmBody::Stmt(Box::new(self.parse_stmt()?))
             } else {
                 match self.parse_assign_or_expr()? {
                     Stmt::Assign {
@@ -1180,6 +1194,21 @@ impl Parser {
                 Some(Expr {
                     span: tok.span.merge(end),
                     kind: ExprKind::Map(entries),
+                })
+            }
+            TokenKind::Match => {
+                self.error(
+                    tok.span,
+                    "E0163",
+                    "`match` is a statement, not an expression",
+                    "declare a typed mutable binding (e.g. `var n: i64 = 0`) before a standalone match, then assign to it in each arm",
+                );
+                // Recover by consuming the whole match. The diagnostic prevents
+                // type checking or code generation of this placeholder.
+                let stmt = self.parse_match()?;
+                Some(Expr {
+                    kind: ExprKind::Int(0),
+                    span: stmt_span(&stmt),
                 })
             }
             _ => {
