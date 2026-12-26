@@ -51,7 +51,11 @@ static void scalars(void) {
     RdcTy num = {.kind = RDC_TY_I64}, flt = {.kind = RDC_TY_F64};
     RdcTy str = {.kind = RDC_TY_STR}, dur = {.kind = RDC_TY_DURATION};
     RdcSnapVal v = {.kind = RDC_SNAP_I64, .as.integer = INT64_MIN};
-    OK(v, num, "-9223372036854775808");
+    OK(v, num, "(-9223372036854775807 - 1)");
+    v.as.integer = INT64_MIN + 1;
+    OK(v, num, "-9223372036854775807");
+    v.as.integer = INT64_MAX;
+    OK(v, num, "9223372036854775807");
     v.kind = RDC_SNAP_DUR;
     v.as.integer = -789;
     OK(v, dur, "-789ms");
@@ -139,6 +143,9 @@ static void containers(void) {
     entries[0].key = entries[1].key;
     map.as.map.key = &num;
     OK(v, map, "{5: -3, 5: 9}");
+    entries[0].key.as.integer = INT64_MIN;
+    entries[1].value.as.integer = INT64_MIN;
+    OK(v, map, "{(-9223372036854775807 - 1): -3, 5: (-9223372036854775807 - 1)}");
     v.as.map.count = 0;
     OK(v, map, "{}");
     RdcTy list = {.kind = RDC_TY_LIST, .as.inner = &map};
@@ -178,6 +185,39 @@ static void recursive_fields(void) {
            == RDC_LITERAL_OK);
     rdc_formatted_free(&out);
     check(&fields[RDC_SNAP_MAX_DEPTH].value, &ty, RDC_LITERAL_DEPTH, (RdcText){0});
+}
+
+static void minimum_roundtrip(void) {
+    /* RDSN binding x = Ok([i64::MIN]). The sign bit is in the last byte. */
+    const unsigned char data[] = "RDSN\1\0\0\0\1\0\0\0x\012\6\1\0\0\0"
+                                 "\1\0\0\0\0\0\0\0\200";
+    RdcSnapshot snap;
+    assert(!rdc_read_snapshot(data, sizeof data - 1, &snap));
+    RdcTy num = {.kind = RDC_TY_I64};
+    RdcTy list = {.kind = RDC_TY_LIST, .as.inner = &num};
+    RdcTy result = {.kind = RDC_TY_RESULT, .as.inner = &list};
+    OK(snap.bindings[0].value, result, "Ok(value: [(-9223372036854775807 - 1)])");
+    RdcFormatted text;
+    assert(rdc_literal_of(&snap.bindings[0].value, &result, NULL, &text) == RDC_LITERAL_OK);
+    rdc_snapshot_free(&snap);
+    RdcLexed input;
+    RdcParsedExpr expr;
+    assert(rdc_lex(text.data, text.len, &input) == RDC_LEX_OK && !input.error_count);
+    assert(rdc_parse_expression(&input, &expr) == RDC_PARSE_OK && !expr.error.code.data);
+    assert(expr.root && expr.root->kind == RDC_EXPR_CALL);
+    const RdcExpr *items = expr.root->as.sequence.args->value;
+    assert(items->kind == RDC_EXPR_LIST);
+    const RdcExpr *group = items->as.sequence.args->value;
+    assert(group->kind == RDC_EXPR_GROUP);
+    const RdcExpr *sub = group->as.inner;
+    assert(sub->kind == RDC_EXPR_BINARY && sub->as.pair.op->kind == RDC_MINUS);
+    const RdcExpr *neg = sub->as.pair.left;
+    assert(neg->kind == RDC_EXPR_UNARY && neg->range.first->kind == RDC_MINUS);
+    assert(neg->as.inner->range.first->as.integer == INT64_MAX);
+    assert(sub->as.pair.right->range.first->as.integer == 1);
+    rdc_expr_free(&expr);
+    rdc_lex_free(&input);
+    rdc_formatted_free(&text);
 }
 
 static void roundtrip(void) {
@@ -220,6 +260,7 @@ int main(void) {
     records();
     containers();
     recursive_fields();
+    minimum_roundtrip();
     roundtrip();
     rdc_program_free(&program);
     rdc_lex_free(&lexed);

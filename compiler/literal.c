@@ -252,6 +252,13 @@ static bool list(Literal *l, const RdcSnapVal *v, const RdcTy *inner, unsigned d
     return put(l, "]");
 }
 
+/* Unary minus is a separate token. The magnitude of INT64_MIN cannot be
+ * lexed as an i64, but both operands of this subtraction fit. */
+static bool integer(Literal *l, int64_t value) {
+    if (value == INT64_MIN) return put(l, "(-9223372036854775807 - 1)");
+    return rdc_fmt_integer(&l->fmt, value);
+}
+
 static bool map(Literal *l, const RdcSnapVal *v, const RdcTy *ty, unsigned depth) {
     if (v->as.map.count && (!v->as.map.entries ||
         v->as.map.count > SIZE_MAX / sizeof(RdcSnapEntry))) return false;
@@ -262,7 +269,7 @@ static bool map(Literal *l, const RdcSnapVal *v, const RdcTy *ty, unsigned depth
         if (e->key.is_str && ty->as.map.key->kind == RDC_TY_STR) {
             if (!rdc_fmt_quoted(&l->fmt, e->key.as.str, true)) return false;
         } else if (!e->key.is_str && ty->as.map.key->kind == RDC_TY_I64) {
-            if (!rdc_fmt_integer(&l->fmt, e->key.as.integer)) return false;
+            if (!integer(l, e->key.as.integer)) return false;
         } else return reject(l, "map key type mismatch in snapshot");
         if (!put(l, ": ") || !literal(l, &e->value, ty->as.map.value, depth + 1))
             return false;
@@ -278,7 +285,7 @@ static bool literal(Literal *l, const RdcSnapVal *v, const RdcTy *ty, unsigned d
         v->as.record.count > SIZE_MAX / sizeof(RdcSnapField))) return false;
     switch (ty->kind) {
         case RDC_TY_I64:
-            if (v->kind == RDC_SNAP_I64) return rdc_fmt_integer(&l->fmt, v->as.integer);
+            if (v->kind == RDC_SNAP_I64) return integer(l, v->as.integer);
             break;
         case RDC_TY_F64:
             if (v->kind == RDC_SNAP_F64) {
