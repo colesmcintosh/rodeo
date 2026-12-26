@@ -777,11 +777,7 @@ static int64_t map_find(RdMap *m, RdVal key) {
     return -1;
 }
 
-RdVal rd_map_set(RdVal map, RdVal key, RdVal value) {
-    if (map.tag != RD_MAP) rd_abort("set needs a map");
-    RdMap *m = map.as.map;
-    int64_t i = map_find(m, key);
-    if (i >= 0) { m->data[i].value = value; return rd_void(); }
+static RdVal map_insert(RdMap *m, RdVal key, RdVal value) {
     if (m->len == m->cap) {
         int64_t cap = m->cap ? m->cap * 2 : 4;
         RdMapEntry *data = (RdMapEntry *)rd_alloc(sizeof(RdMapEntry) * (size_t)cap);
@@ -803,6 +799,23 @@ RdVal rd_map_set(RdVal map, RdVal key, RdVal value) {
     while (m->buckets[slot] >= 0) slot = (slot + 1) & (m->nbuckets - 1);
     m->buckets[slot] = m->len;
     m->len++;
+    return rd_void();
+}
+
+RdVal rd_map_set(RdVal map, RdVal key, RdVal value) {
+    if (map.tag != RD_MAP) rd_abort("set needs a map");
+    RdMap *m = map.as.map;
+    int64_t i = map_find(m, key);
+    if (i >= 0) { m->data[i].value = value; return rd_void(); }
+    return map_insert(m, key, value);
+}
+
+RdVal rd_map_update(RdVal map, RdVal key, RdVal def, RdVal rhs, RdVal (*op)(RdVal, RdVal)) {
+    if (map.tag != RD_MAP) rd_abort("get_or needs a map");
+    RdMap *m = map.as.map;
+    int64_t i = map_find(m, key);
+    if (i < 0) return map_insert(m, key, op(def, rhs));
+    m->data[i].value = op(m->data[i].value, rhs);
     return rd_void();
 }
 
