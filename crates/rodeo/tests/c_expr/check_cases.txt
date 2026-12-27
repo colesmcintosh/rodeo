@@ -1,0 +1,222 @@
+ok shadow.rodeo
+fn main() -> void {
+    var n: i64 = 0
+    if true {
+        let n: bool = false
+        print(str(n))
+    }
+    n = n + 1
+}
+---
+error bindings.rodeo
+fn change(n: i64) -> void {
+    n = 2
+    let n: str = "a"
+    let n: bool = false
+    n = "b"
+}
+fn main() -> void {}
+---
+error declarations.rodeo
+struct Row { id: Later, id: task.Handle }
+struct Later {}
+enum Status { Ok, Err }
+fn print() -> void {}
+fn main() -> void { let x: Missing = 1 }
+---
+ok loops.rodeo
+fn main() -> void {
+    var sum: i64 = 0
+    for n: i64 in [1, 2] where n > 0 {
+        while sum < n {
+            sum = sum + 1
+            break
+        }
+        if sum == 1 { continue }
+    }
+}
+---
+error loop-scope.rodeo
+fn main() -> void {
+    for item: str in [1] where 42 { item = "a" }
+    while "yes" { break }
+    break
+    continue
+}
+---
+error return-path.rodeo
+fn choose(flag: bool) -> i64 {
+    if flag { return "oops" } else if false { return 1 }
+}
+fn main() -> void {}
+---
+ok collections.rodeo
+fn main() -> void {
+    let groups: [{str: [i64]}] = [{"a": []}, {}]
+    let first: [i64] = groups[0]["a"]
+    print(str(first.len()))
+}
+---
+error collection-types.rodeo
+fn main() -> void {
+    let xs: [i64] = [1, false]
+    let data: {str: i64} = {1: "x"}
+    print(str(xs["x"] + data[false]))
+}
+---
+error operator-types.rodeo
+fn main() -> void {
+    let d: Duration = 1ms + false
+    let n: i64 = -true
+    if !1 && "a" { print("🐴") }
+}
+---
+error calls.rodeo
+fn scale(x: i64) -> i64 { return x * 2 }
+fn main() -> void {
+    scale(x: "bad", extra: !2)
+    "x".trim(1)
+    prnt("missing")
+}
+---
+ok records.rodeo
+struct Row { name: str, ids: [i64] }
+fn main() -> !void {
+    let row: Row = Row { ids: [], name: "🐴" }
+    let rows: [Row] = json.parse<[Row]>("[]")?
+    print(row.name + rows[0].name)
+}
+---
+error record-fields.rodeo
+struct Row { id: i64, name: str }
+fn main() -> void {
+    let row: Row = Row { id: false, id: 2, extra: 3 }
+    print(row.no_field)
+}
+---
+error json-types.rodeo
+fn main() -> void {
+    json.parse("[]")
+    json.parse<[{str: Missing}]>(false, 1)
+}
+---
+ok result.rodeo
+fn identity(value: !i64) -> !i64 { return value? }
+fn fail(e: Error) -> !i64 { return Err(e) }
+fn main() -> !void {
+    let value: !i64 = Ok(1)
+    print(str(identity(value)?))
+}
+---
+error result-usage.rodeo
+fn main() -> void {
+    let text: str = fs.read("a")?
+    let bad: !bool = Ok(1)
+    Err(1)
+    fs.read("b")
+    42?
+}
+---
+ok enum-match.rodeo
+enum Shape { Empty, Rect(w: i64, h: i64) }
+fn area(s: Shape) -> i64 {
+    match s {
+        Empty => return 0
+        Rect(w: i64, h: i64) => return w * h
+    }
+}
+fn main() -> void { print(str(area(Rect(w: 2, h: 3)))) }
+---
+error enum-payload.rodeo
+enum Shape { Empty, Rect(w: i64, h: i64) }
+fn main() -> void {
+    let s: Shape = Rect(w: "a", w: 2)
+    match s {
+        Rect(x: bool) => { x = false }
+        Rect => 1
+        Other => 2
+    }
+}
+---
+ok nested-match.rodeo
+fn number(r: !bool) -> i64 {
+    match r {
+        Ok(flag: bool) => { match flag { true => return 1, false => return 0 } }
+        Err(e: Error) => return -1
+    }
+}
+fn main() -> void { print(str(number(Ok(true)))) }
+---
+error result-match.rodeo
+fn number(r: !i64) -> i64 {
+    match r {
+        Ok(x: str) => return x
+        Ok => 1
+    }
+}
+fn main() -> void {}
+---
+ok interpolation.rodeo
+fn main() -> void {
+    let xs: [i64] = [1]
+    for i: i64 in xs { print("🐴 {xs.len()} {i + 1} \{literal\} {"abc".trim()}") }
+}
+---
+error interpolation-errors.rodeo
+fn main() -> void {
+    let ids: [i64] = [1]
+    print("🐴 {} {ids} {@} {ids[false]} { }")
+    print("{1 +} {ids.get(0)} {match true { Ok(value) => 1 }}")
+}
+---
+ok task-results.rodeo
+fn work(n: i64) -> !i64 { return n }
+fn main() -> !void {
+    let work: bool = false
+    let h: task.Handle<!i64> = task.spawn(work: work, arg: 1)
+    let values: [!i64] = task.map([1, 2], work, 2)
+    print("{task.join(h)?} {values[0]?}")
+}
+---
+error task-map.rodeo
+fn pair(n: i64, flag: bool) -> str { return str(n) }
+fn main() -> void {
+    task.map(xs: [!1], work: pair, workers: false)
+    task.map(1, pair)
+    task.map([1], missing_callback)
+}
+---
+error task-handles.rodeo
+fn work(n: i64) -> i64 { return n }
+fn main() -> void {
+    task.spawn(work)
+    task.spawn((work), 1)
+    task.join(task.spawn(work, "wrong"))
+    task.join(false)
+}
+---
+ok sort-keys.rodeo
+fn size(xs: [i64]) -> i64 { return xs.len() }
+fn before(n: i64) -> bool { return n < 0 }
+fn main() -> void {
+    let before: str = "local"
+    [[1], [2]].sort_by(key: size)
+    [1].sort_by(before)
+}
+---
+error sort-signature.rodeo
+fn bad(n: bool) -> [i64] { return [] }
+fn pair(a: i64, b: i64) -> i64 { return a + b }
+fn main() -> void {
+    [1].sort_by(bad)
+    [1].sort_by(pair)
+    [1].sort_by((bad))
+}
+---
+error sort-arity.rodeo
+fn main() -> void {
+    false.sort_by(!1)
+    [1].sort_by()
+    [1].sort_by(print, 2)
+    let sorted: [str] = ["🐴"].sort_by(print)
+}
