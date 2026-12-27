@@ -98,13 +98,15 @@ match s {
 ```
 
 `0..3` is 0,1,2. `where` filters a `for` loop. `break` / `continue` work.
-`match` is a statement, not an expression. Declare a typed `var` first and assign in each arm. In a match arm, write `=> { continue }` or `=> { break }`.
+`match` is a statement, not an expression. Declare a typed `var` first and assign in each arm. In a match arm, write `=> { continue }` or `=> { break }`. If you match on a `var` of enum type, an arm can assign it another variant of that enum.
 `&&` and `||` short-circuit: the right operand runs only when the left operand does not already decide the result. `j > 0 && xs[j - 1] > x` does not read `xs[-1]`.
 
 ## Strings
 
+Use byte offsets for string slices. `"aéZ"` is four bytes. Slice at UTF-8 code point boundaries. The spec gives no guarantee of full Unicode case folding or trimming all Unicode whitespace.
+
 Interpolation: `"{repo.name}"`. Literal braces: `"\{"`. Also `s.lines()`, `s.split(sep)`, `s.trim()`, `s.len()`, `s.contains(part)`, `s.replace(old, new)`, `s.slice(start, end)`, `s.lower()`, `s.upper()`.
-Numbers: `i64.parse(s) -> !i64`, `f64.parse(s) -> !f64`, `str(n)`, `n.fmt(2)`.
+Numbers: `i64.parse(s) -> !i64`, `f64.parse(s) -> !f64`, `str(n)`, `n.fmt(2)`. If surrounding spaces are allowed, trim the field before parsing.
 
 ## Collections
 
@@ -122,6 +124,8 @@ fs.exists(path: str) -> bool
 fs.remove(path: str) -> !void
 fs.mkdir(path: str) -> !void
 fs.walk(path: str) -> ![fs.Entry]   // Entry: path, is_file, is_dir, size
+// Recursive, sorted by path, includes the root. Filter on is_file for files only.
+// The spec leaves path prefix normalization unspecified.
 
 env.args() -> [str]                // does NOT include the program name
 env.get(name: str) -> !str
@@ -147,6 +151,7 @@ http.get_timeout(url: str, timeout: Duration) -> !http.Response
 http.post(url: str, body: str) -> !http.Response
 http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
 // Response: status, body, ok. HTTP 404 is NOT an Error. Check res.ok.
+// Network failures return Error. The spec leaves redirect handling unspecified.
 // Every request sends User-Agent: rodeo/<version>. v0 has no custom headers.
 
 task.spawn(f, arg) -> task.Handle<U>
@@ -157,6 +162,7 @@ task.map(xs, f, workers)  // same, with an explicit worker count; 0 means the CP
 // let n: i64 = task.join(h)
 
 xs.sort()                 // in place; i64, f64, bool, str, Duration
+// The spec leaves mixed-case string ordering unspecified.
 xs.sort_by(key)           // key is a named function
 xs.join(sep)              // [str] -> str
 n.fmt(2)                  // "3.14"

@@ -48,7 +48,7 @@ var count: i64 = 0
 ```
 
 - `let` freezes the binding: the name cannot be reassigned.
-- `var` allows reassignment of the same type.
+- `var` allows reassignment of the same type. If you match on an enum declared with `var`, an arm can assign another variant of that enum to the variable.
 - `let` does **not** freeze list, map, or struct contents. `xs.push(x)` is allowed on a `let` list. Rebinding `xs = ...` requires `var`.
 - A name cannot be declared twice in the same block.
 
@@ -150,7 +150,7 @@ match status {
 - Literal braces: `\{` and `\}`. `"{{"` is not an escape; write `"\{{"`.
 - `s.len()` is the length in bytes.
 - `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows a dedicated string buffer with capacity doubling. A slice of a string that later grows is copied, so the slice stays valid.
-- Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets.
+- Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets. For UTF-8 text, choose offsets at code point boundaries. For example, `"aéZ".slice(1, 3)` selects `"é"`.
 
 ## 9. Operators
 
@@ -249,7 +249,7 @@ Strings:
 
 ## 13. Conversions
 
-- `i64.parse(s: str) -> !i64`
+- `i64.parse(s: str) -> !i64`. If the format allows surrounding spaces, use `i64.parse(s.trim())`. Validate any restrictions on signs and digits before parsing.
 - `f64.parse(s: str) -> !f64`
 - `i64.from_f64(x: f64) -> i64` (truncates toward zero)
 - `f64.from_i64(x: i64) -> f64`
@@ -355,7 +355,7 @@ struct http.Response { status: i64, body: str, ok: bool }
 - Default timeout is `30s`.
 - Every request sends `User-Agent: rodeo/<version>`, for example `rodeo/0.1.0`. The v0 HTTP API does not take custom headers.
 - HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
-- Network failure and timeout are `Error`.
+- Network failure and timeout are `Error`. Handle these separately from a response with a non-success status.
 - `http.post` sends `Content-Type: text/plain`.
 - HTTP is performed in-process with libcurl. Programs that call `http` link libcurl and need its development headers. Other programs do not.
 
