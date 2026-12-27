@@ -5,3 +5,12 @@ $(out)/test-cache_key: internal/sha256.h
 ifeq ($(shell uname -s),Darwin)
 $(out)/test-cache: CPPFLAGS += -D_DARWIN_C_SOURCE
 endif
+
+helpers += cache_lock.c
+.PHONY: test-cache-lock
+test: test-cache-lock
+test-cache-lock: tests/cache_lock.c cache.c cache.h cache_key.h internal/cache.h internal/sha256.h | $(out)
+	$(compile) tests/cache_lock.c $(LDFLAGS) $(LDLIBS) -o $(out)/cache-lock
+	dir=$$(mktemp -d "$(out)/locks.XXXXXXXX") || exit 1; \
+	trap 'rm -rf "$$dir"' EXIT; \
+	(cd "$$dir" && ../cache-lock)
