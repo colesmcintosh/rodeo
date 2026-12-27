@@ -134,11 +134,11 @@ static void declarations(void) {
     expr(&c, "echo(Empty)", "Next");
     expr(&c, "before(First)", "Shared");
     expr(&c, "Both", "Shared");
-    expr(&c, "Both(1)", NULL);
-    expr(&c, "Pack(1,2)", NULL);
+    expr(&c, "Both(x: \"a\")", "Shared");
+    c.current_ret = signature(&c, "after")->as.fn.ret;
+    expr(&c, "Pack(id: json.parse<Shared>(\"s\")?, id: Ok([]))", "Next");
     expr(&c, "json.parse<[Shared]>(\"[]\")", "![Shared]");
-    expr(&c, "First.foo", NULL);
-    expr(&c, "Shared { original: First }", NULL);
+    expr(&c, "Shared { original: First, output: proc.run([])? }.original", "Shared");
     assert(!c.diagnostics.count);
     collect(&c, "enum Alpha { Shared } enum Beta { Shared }");
     expr(&c, "Shared", "Alpha");
@@ -201,7 +201,9 @@ static void diagnostics(void) {
     assert(c.enums[0].variant_count == 2 && c.enums[0].variants[0].payload_count == 2);
     assert(c.enums[0].variants[0].payload[0].ty->kind == RDC_TY_ENUM);
     expr(&c, "New", "E");
-    expr(&c, "New(1)", NULL);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("s"), &c.structs[rdc_builtin_struct_count].ty,
+                              false) == RDC_DECLARE_OK);
+    expr(&c, "New(x: New, x: S { x: s })", "E");
     expr(&c, "test()", "void");
     assert(c.diagnostics.count == COUNT(want));
     expr(&c, "Other", "unknown");
@@ -261,6 +263,33 @@ static void stress(void) {
     rdc_checker_free(&c);
 }
 
+static void wide_payload(void) {
+    enum { count = 10000 };
+    static char decl[6 * count + 32] = "enum Wide { Large(";
+    static char call[4 * count + 16] = "Large(";
+    char *field = decl + strlen(decl), *arg = call + strlen(call);
+    /* Payload names may repeat. The fix still lists every position. */
+    for (size_t i = 0; i < count; ++i) {
+        memcpy(field + 6 * i, "x:i64,", 6);
+        memcpy(arg + 4 * i, "x:1,", 4);
+    }
+    strcpy(field + 6 * count, ") }");
+    strcpy(arg + 4 * count, ")");
+    RdcChecker c = {0};
+    collect(&c, decl);
+    expr(&c, call, "Wide");
+    assert(!c.diagnostics.count);
+    expr(&c, "Large()", "Wide");
+    assert(c.diagnostics.count == 1);
+    same(c.diagnostics.items[0].message, "variant `Large` takes 10000 payload fields");
+    RdcText fix = c.diagnostics.items[0].fix;
+    const char prefix[] = "write `Large(";
+    assert(fix.len == sizeof prefix - 1 + 10 * count);
+    assert(!memcmp(fix.data, prefix, sizeof prefix - 1));
+    assert(!memcmp(fix.data + fix.len - 20, "x: value, x: value)`", 20));
+    rdc_checker_free(&c);
+}
+
 #ifdef RDC_TEST_ALLOC
 static size_t calls, fail_at = SIZE_MAX;
 
@@ -312,6 +341,7 @@ int main(void) {
     diagnostics();
     reuse();
     stress();
+    wide_payload();
 #ifdef RDC_TEST_ALLOC
     failures();
 #endif

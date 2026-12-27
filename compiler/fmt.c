@@ -1,4 +1,4 @@
-#include "fmt.h"
+#include "internal/fmt.h"
 
 #include <float.h>
 #include <inttypes.h>
@@ -10,15 +10,6 @@
 
 _Static_assert(FLT_RADIX == 2 && DBL_MANT_DIG == 53 && DBL_MIN_EXP == -1021 &&
                DBL_MAX_EXP == 1024, "Rodeo f64 requires binary64 double");
-
-typedef struct {
-    RdcFormatted text;
-    size_t cap;
-    const RdcExpr **pending;
-    size_t count, slots;
-    size_t remaining;
-    RdcFmtStatus error;
-} Fmt;
 
 static bool fail(Fmt *f, RdcFmtStatus status) {
     f->error = status;
@@ -33,9 +24,7 @@ static bool visit(Fmt *f) {
     return true;
 }
 
-static bool bytes(Fmt *f, const char *data, size_t len) {
-    if (!len) return true;
-    if (!data) return false;
+bool rdc_fmt_reserve(Fmt *f, size_t len) {
     if (len >= SIZE_MAX - f->text.len) return fail(f, RDC_FMT_NO_MEMORY);
     size_t needed = f->text.len + len + 1;
     if (needed > f->cap) {
@@ -46,6 +35,12 @@ static bool bytes(Fmt *f, const char *data, size_t len) {
         f->text.data = next;
         f->cap = cap;
     }
+    return true;
+}
+
+bool rdc_fmt_bytes(Fmt *f, const char *data, size_t len) {
+    if (!len) return true;
+    if (!data || !rdc_fmt_reserve(f, len)) return false;
     memcpy(f->text.data + f->text.len, data, len);
     f->text.len += len;
     f->text.data[f->text.len] = '\0';
@@ -53,19 +48,19 @@ static bool bytes(Fmt *f, const char *data, size_t len) {
 }
 
 static bool put(Fmt *f, const char *s) {
-    return bytes(f, s, strlen(s));
+    return rdc_fmt_bytes(f, s, strlen(s));
 }
 
 static bool ident(Fmt *f, const RdcToken *t) {
     return t && t->kind == RDC_IDENT && t->as.text.len &&
-           bytes(f, t->as.text.data, t->as.text.len);
+           rdc_fmt_bytes(f, t->as.text.data, t->as.text.len);
 }
 
-static bool integer(Fmt *f, int64_t value) {
+bool rdc_fmt_integer(Fmt *f, int64_t value) {
     char buf[32];
     int n = snprintf(buf, sizeof buf, "%" PRId64, value);
     if (n < 0 || (size_t)n >= sizeof buf) return fail(f, RDC_FMT_NUMBER_ERROR);
-    return bytes(f, buf, (size_t)n);
+    return rdc_fmt_bytes(f, buf, (size_t)n);
 }
 
 static bool decimal(Fmt *f, uint64_t coefficient, int power) {
@@ -84,14 +79,14 @@ static bool decimal(Fmt *f, uint64_t coefficient, int power) {
     }
     int point = n + power;
     if (point > 0) {
-        return bytes(f, digits, (size_t)point) && put(f, ".") && put(f, digits + point);
+        return rdc_fmt_bytes(f, digits, (size_t)point) && put(f, ".") && put(f, digits + point);
     }
     if (!put(f, "0.")) return false;
     for (int i = point; i < 0; i++) if (!put(f, "0")) return false;
     return put(f, digits);
 }
 
-static bool floating(Fmt *f, double value) {
+bool rdc_fmt_floating(Fmt *f, double value) {
     if (isnan(value)) return false;
     if (signbit(value)) {
         if (!put(f, "-")) return false;
@@ -126,12 +121,18 @@ static bool floating(Fmt *f, double value) {
     return fail(f, RDC_FMT_NUMBER_ERROR);
 }
 
-static bool quoted(Fmt *f, RdcText s) {
+bool rdc_fmt_quoted(Fmt *f, RdcText s, bool raw_braces) {
     if ((!s.data && s.len) || !put(f, "\"")) return false;
     size_t start = 0;
     for (size_t i = 0; i < s.len; i++) {
         const char *escape;
-        switch (s.data[i]) {
+        /* Lexer tokens encode escaped braces as 1 and 2. Snapshots hold
+         * raw strings, including literal braces and ordinary control bytes. */
+        char ch = s.data[i];
+        if (raw_braces && (ch == 1 || ch == 2)) continue;
+        if (raw_braces && ch == '{') ch = 1;
+        if (raw_braces && ch == '}') ch = 2;
+        switch (ch) {
             case '\\': escape = "\\\\"; break;
             case '"': escape = "\\\""; break;
             case '\n': escape = "\\n"; break;
@@ -141,10 +142,10 @@ static bool quoted(Fmt *f, RdcText s) {
             case 2: escape = "\\}"; break;
             default: continue;
         }
-        if (!bytes(f, s.data + start, i - start) || !put(f, escape)) return false;
+        if (!rdc_fmt_bytes(f, s.data + start, i - start) || !put(f, escape)) return false;
         start = i + 1;
     }
-    if (start < s.len && !bytes(f, s.data + start, s.len - start)) return false;
+    if (start < s.len && !rdc_fmt_bytes(f, s.data + start, s.len - start)) return false;
     return put(f, "\"");
 }
 
@@ -154,16 +155,16 @@ static bool atom(Fmt *f, const RdcToken *t) {
     if (!t) return false;
     switch (t->kind) {
         case RDC_IDENT: return ident(f, t);
-        case RDC_INT: return integer(f, t->as.integer);
-        case RDC_FLOAT: return floating(f, t->as.floating);
+        case RDC_INT: return rdc_fmt_integer(f, t->as.integer);
+        case RDC_FLOAT: return rdc_fmt_floating(f, t->as.floating);
         case RDC_TRUE: return put(f, "true");
         case RDC_FALSE: return put(f, "false");
-        case RDC_STR: return quoted(f, t->as.text);
+        case RDC_STR: return rdc_fmt_quoted(f, t->as.text, false);
         case RDC_DURATION: {
             static const char *const units[] = {"ms", "s", "m", "h"};
             unsigned unit = (unsigned)t->as.duration.unit;
             return unit < sizeof units / sizeof units[0] &&
-                   integer(f, t->as.duration.amount) && put(f, units[unit]);
+                   rdc_fmt_integer(f, t->as.duration.amount) && put(f, units[unit]);
         }
         default: return false;
     }

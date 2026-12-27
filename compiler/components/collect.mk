@@ -1,9 +1,9 @@
-checker_deps += builtins.c builtins.h
+checker_deps += builtins.c builtins.h program.c
 helpers += collect.c
 
 .PHONY: test-collect
 test: test-collect
-test-collect: $(checker_deps) program.c check.c check.h tests/collect.c | $(out)
+test-collect: $(checker_deps) check.c check.h tests/collect.c | $(out)
 	$(compile) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $(out)/test-collect
 	$(out)/test-collect
 	set -e; for unit in scopes check; do \
