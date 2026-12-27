@@ -918,19 +918,9 @@ static RdcCheckStatus begin_field(RdcChecker *c, const RdcExpr *field,
     return RDC_CHECK_OK;
 }
 
-static RdcCheckStatus field_type(RdcChecker *c, const RdcExpr *field, const RdcTy *recv,
+static RdcCheckStatus data_field(RdcChecker *c, const RdcExpr *field, const RdcTy *recv,
                                  const RdcTy **out) {
     RdcText name = field->range.last->as.text;
-    RdcMethodSig sig;
-    if (rdc_method_sig(recv, name, &sig)) {
-        /* Unlike a direct method call, the function value escapes this frame. */
-        RdcMethodSig *saved = reserve(c, 1, sizeof *saved);
-        if (!saved) return RDC_CHECK_NO_MEMORY;
-        *saved = sig;
-        return save_type(c, (RdcTy){
-            RDC_TY_FN, .as.fn = {saved->params, saved->count, &saved->ret}
-        }, out);
-    }
     *out = &unknown;
     if (recv->kind == RDC_TY_UNKNOWN) return RDC_CHECK_OK;
     bool error = recv->kind == RDC_TY_ERROR;
@@ -950,6 +940,20 @@ static RdcCheckStatus field_type(RdcChecker *c, const RdcExpr *field, const RdcT
              : structure ? TEXT("use a declared field name")
              : TEXT("use a method call like `value.len()` or a struct field")
     });
+}
+
+static RdcCheckStatus field_type(RdcChecker *c, const RdcExpr *field, const RdcTy *recv,
+                                 const RdcTy **out) {
+    RdcMethodSig sig;
+    if (!rdc_method_sig(recv, field->range.last->as.text, &sig))
+        return data_field(c, field, recv, out);
+    /* Unlike a direct method call, the function value escapes this frame. */
+    RdcMethodSig *saved = reserve(c, 1, sizeof *saved);
+    if (!saved) return RDC_CHECK_NO_MEMORY;
+    *saved = sig;
+    return save_type(c, (RdcTy){
+        RDC_TY_FN, .as.fn = {saved->params, saved->count, &saved->ret}
+    }, out);
 }
 
 static RdcCheckStatus method_call(RdcChecker *c, const RdcExpr *call, const RdcTy *recv,
@@ -1129,9 +1133,11 @@ static RdcCheckStatus collect_builtins(RdcChecker *c, const RdcItem *items) {
         }
         if (item->kind == RDC_ITEM_ENUM) ++enums;
     }
+    /* The builtin Error declaration always occupies a struct slot. */
     c->structs = reserve(c, structs, sizeof *c->structs);
+    if (!c->structs) return RDC_CHECK_NO_MEMORY;
     c->enums = reserve(c, enums, sizeof *c->enums);
-    if ((structs && !c->structs) || (enums && !c->enums)) return RDC_CHECK_NO_MEMORY;
+    if (enums && !c->enums) return RDC_CHECK_NO_MEMORY;
     for (size_t i = 0; i < rdc_builtin_struct_count; ++i) {
         const RdcBuiltinStruct *s = &rdc_builtin_structs[i];
         c->structs[c->struct_count++] = (RdcCheckedStruct){
@@ -1272,12 +1278,210 @@ static RdcCheckStatus collect_item(RdcChecker *c, const RdcItem *item) {
     return RDC_CHECK_UNIMPLEMENTED;
 }
 
-RdcCheckStatus rdc_checker_collect(RdcChecker *c, const RdcParsedProgram *program) {
+/* Locals borrow name tokens only for the duration of this function. The
+ * checker owns resolved types, including types saved for the REPL. */
+static RdcCheckStatus declare_local(RdcChecker *c, RdcText name, const RdcTy *ty,
+                                    bool mutable, RdcSpan span) {
+    RdcDeclareStatus status = rdc_scopes_declare(&c->scopes, name, ty, mutable);
+    if (status == RDC_DECLARE_OK) return RDC_CHECK_OK;
+    if (status == RDC_DECLARE_NO_MEMORY) return RDC_CHECK_NO_MEMORY;
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0260"),
+        .message = JOIN(c, TEXT("`"), name, TEXT("` is already declared in this block")),
+        .fix = TEXT("use a different name, or assign with `=` if it is `var`")
+    });
+}
+
+static RdcCheckStatus check_lvalue(RdcChecker *c, const RdcExpr *expr, const RdcTy **out) {
+    RdcSpan span = rdc_range_span(expr->range);
+    *out = &unknown;
+    if (is_ident(expr)) {
+        RdcText name = expr->range.first->as.text;
+        const RdcBinding *b = rdc_scopes_lookup(&c->scopes, name);
+        if (!b) return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0221"),
+            .message = JOIN(c, TEXT("unknown name `"), name, TEXT("`")),
+            .fix = TEXT("declare it with `let` or `var` before assigning")
+        });
+        *out = b->ty;
+        if (b->mutable) return RDC_CHECK_OK;
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0220"),
+            .message = JOIN(c, TEXT("cannot reassign `let` binding `"), name, TEXT("`")),
+            .fix = JOIN(c, TEXT("declare `"), name, TEXT("` with `var` if it must be reassigned"))
+        });
+    }
+    /* Only direct assignments check mutability. Fields skip method and
+     * module lookup, while index targets follow ordinary index typing. */
+    if (expr->kind == RDC_EXPR_FIELD) {
+        const RdcTy *base;
+        RdcCheckStatus status = rdc_check_expr(c, expr->as.inner, &base);
+        if (status != RDC_CHECK_OK) return status;
+        return data_field(c, expr, base, out);
+    }
+    if (expr->kind == RDC_EXPR_INDEX) return rdc_check_expr(c, expr, out);
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0223"),
+        .message = TEXT("invalid assignment target"),
+        .fix = TEXT("assign to a name, field, or index")
+    });
+}
+
+static bool implicit_return(const RdcTy *ty) {
+    return ty->kind == RDC_TY_VOID || (rdc_ty_is_result(ty) && ty->as.inner->kind == RDC_TY_VOID);
+}
+
+static RdcCheckStatus check_return(RdcChecker *c, const RdcExpr *value, RdcSpan span) {
+    const RdcTy *expected = c->current_ret;
+    if (!value) {
+        if (implicit_return(expected)) return RDC_CHECK_OK;
+        RdcText name = display(c, expected);
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0209"),
+            .message = JOIN(c, TEXT("expected a return value of type "), name),
+            .fix = JOIN(c, TEXT("write `return ...` with a "), name, TEXT(" value"))
+        });
+    }
+    bool is_void = expected->kind == RDC_TY_VOID;
+    const RdcTy *actual;
+    RdcCheckStatus status = rdc_check_expr_expected(c, value, is_void ? NULL : expected, &actual);
+    if (status != RDC_CHECK_OK) return status;
+    if (is_void) return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0210"),
+        .message = JOIN(c, TEXT("void function cannot return "), display(c, actual)),
+        .fix = TEXT("remove the return value, or change the function return type")
+    });
+    /* A !T function also accepts T, but inference uses the full !T hint. */
+    if (rdc_ty_is_result(expected) && rdc_ty_equal(expected->as.inner, actual))
+        return RDC_CHECK_OK;
+    return rdc_expect_ty(c, span, expected, actual, TEXT("return"));
+}
+
+static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, bool repl_main) {
+    RdcSpan span = rdc_range_span(stmt->range);
+    const RdcTy *ty;
+    RdcCheckStatus status;
+    switch (stmt->kind) {
+    case RDC_STMT_LET:
+    case RDC_STMT_VAR:
+        status = resolve_type(c, stmt->as.binding.type, &ty);
+        if (status != RDC_CHECK_OK) return status;
+        status = check_value(c, stmt->as.binding.value, span, ty, TEXT("binding"));
+        if (status != RDC_CHECK_OK) return status;
+        return declare_local(c, stmt->as.binding.name->as.text, ty,
+                             stmt->kind == RDC_STMT_VAR, span);
+    case RDC_STMT_ASSIGN:
+        status = check_lvalue(c, stmt->as.assign.target, &ty);
+        if (status != RDC_CHECK_OK) return status;
+        return check_value(c, stmt->as.assign.value, span, ty, TEXT("assignment"));
+    case RDC_STMT_RETURN:
+        return check_return(c, stmt->as.expr, span);
+    case RDC_STMT_EXPR:
+        status = rdc_check_expr(c, stmt->as.expr, &ty);
+        if (status != RDC_CHECK_OK) return status;
+        if (repl_main && !c->scopes.depth) c->last_expr_ty = ty;
+        else if (rdc_ty_is_result(ty)) return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0213"),
+            .message = JOIN(c, TEXT("unused `"), display(c, ty), TEXT("` value")),
+            .fix = TEXT("consume it with `?`, `match`, or `return`")
+        });
+        return RDC_CHECK_OK;
+    default:
+        return RDC_CHECK_UNIMPLEMENTED;
+    }
+}
+
+static RdcCheckStatus check_block(RdcChecker *c, const RdcBlock *block, bool new_scope,
+                                  bool repl_main, bool *returns) {
+    if (new_scope && !rdc_scopes_push(&c->scopes)) return RDC_CHECK_NO_MEMORY;
+    RdcCheckStatus status = RDC_CHECK_OK;
+    *returns = false;
+    for (const RdcStmt *s = block->statements; s; s = s->next) {
+        status = check_stmt(c, s, repl_main);
+        if (status != RDC_CHECK_OK) break;
+        /* For straight-line blocks, any return suffices. Keep checking
+         * subsequent statements even when they are unreachable. */
+        if (s->kind == RDC_STMT_RETURN) *returns = true;
+    }
+    if (new_scope) rdc_scopes_pop(&c->scopes);
+    return status;
+}
+
+static RdcCheckStatus check_fn(RdcChecker *c, const RdcItem *fn, bool repl_main) {
+    /* Resolve the original annotations again with all declarations visible.
+     * A later function of the same name may have replaced its signature. */
+    RdcCheckStatus status = resolve_type(c, fn->as.function.ret, &c->current_ret);
+    if (status != RDC_CHECK_OK) return status;
+    for (const RdcField *p = fn->as.function.params; p; p = p->next) {
+        const RdcTy *ty;
+        status = resolve_type(c, p->type, &ty);
+        if (status != RDC_CHECK_OK) return status;
+        status = declare_local(c, p->name->as.text, ty, false, p->name->span);
+        if (status != RDC_CHECK_OK) return status;
+    }
+    const RdcBlock *body = fn->as.function.body;
+    bool returns;
+    status = check_block(c, body, false, repl_main, &returns);
+    if (status != RDC_CHECK_OK || returns || implicit_return(c->current_ret)) return status;
+    RdcText ret = display(c, c->current_ret);
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(body->range), .code = TEXT("E0208"),
+        .message = JOIN(c, TEXT("function `"), fn->name->as.text, TEXT("` must return "), ret),
+        .fix = JOIN(c, TEXT("add `return ...` with a value of type "), ret)
+    });
+}
+
+static RdcCheckStatus check_main(RdcChecker *c, const RdcItem *fn) {
+    RdcSpan span = rdc_range_span(fn->range);
+    if (fn->as.function.params) {
+        RdcCheckStatus status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0205"), .message = TEXT("`main` takes no parameters"),
+            .fix = TEXT("use `env.args()` to read command-line arguments")
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    const RdcTy *ret;
+    RdcCheckStatus status = resolve_type(c, fn->as.function.ret, &ret);
+    if (status != RDC_CHECK_OK || implicit_return(ret)) return status;
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0206"),
+        .message = TEXT("`main` must return `void` or `!void`"),
+        .fix = TEXT("change the return type to `!void`")
+    });
+}
+
+static RdcCheckStatus check_functions(RdcChecker *c, const RdcItem *items, bool repl) {
+    bool has_main = false;
+    for (const RdcItem *fn = items; fn; fn = fn->next) {
+        if (fn->kind != RDC_ITEM_FN) continue;
+        struct RdcCheckType *mark = c->types;
+        bool main = equal(fn->name->as.text, TEXT("main"));
+        if (main) {
+            has_main = true;
+            RdcCheckStatus status = check_main(c, fn);
+            if (status != RDC_CHECK_OK) return status;
+        }
+        RdcCheckStatus status = check_fn(c, fn, repl && main);
+        rdc_scopes_free(&c->scopes);
+        c->current_ret = NULL;
+        if (status != RDC_CHECK_OK) return status;
+        if (!(repl && main)) discard_types(c, mark);
+    }
+    if (has_main) return RDC_CHECK_OK;
+    return report(c, (RdcDiagnostic){
+        .span = {{0, 1, 1}, {0, 1, 1}}, .code = TEXT("E0207"),
+        .message = TEXT("missing `main`"), .fix = TEXT("add `fn main() -> !void { ... }`")
+    });
+}
+
+static RdcCheckStatus run_checker(RdcChecker *c, const RdcParsedProgram *program,
+                                  bool bodies, bool repl) {
     if (program->errors) return RDC_CHECK_UNIMPLEMENTED;
     RdcChecker next = {.file = c->file};
     RdcCheckStatus status = collect_builtins(&next, program->items);
     for (const RdcItem *item = program->items; item && status == RDC_CHECK_OK; item = item->next)
         status = collect_item(&next, item);
+    if (bodies && status == RDC_CHECK_OK) status = check_functions(&next, program->items, repl);
     if (status != RDC_CHECK_OK) {
         rdc_checker_free(&next);
         return status;
@@ -1285,4 +1489,12 @@ RdcCheckStatus rdc_checker_collect(RdcChecker *c, const RdcParsedProgram *progra
     rdc_checker_free(c);
     *c = next;
     return RDC_CHECK_OK;
+}
+
+RdcCheckStatus rdc_checker_collect(RdcChecker *c, const RdcParsedProgram *program) {
+    return run_checker(c, program, false, false);
+}
+
+RdcCheckStatus rdc_check_program(RdcChecker *c, const RdcParsedProgram *program, bool repl) {
+    return run_checker(c, program, true, repl);
 }
