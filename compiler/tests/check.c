@@ -1,6 +1,6 @@
 /* From the repository root, with CFLAGS="-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror":
- * src="compiler/lexer.c compiler/expr.c compiler/block.c compiler/diagnostic.c"
- * src="$src compiler/types.c compiler/scopes.c compiler/methods.c"
+ * src="compiler/lexer.c compiler/expr.c compiler/block.c compiler/program.c compiler/diagnostic.c"
+ * src="$src compiler/types.c compiler/builtins.c compiler/scopes.c compiler/methods.c"
  * cc $CFLAGS $src compiler/check.c compiler/tests/check.c -o check-test
  * cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -c compiler/check.c -o check.o
  * cc $CFLAGS -DRDC_TEST_ALLOC $src check.o compiler/tests/check.c -o check-fail-test
@@ -621,15 +621,161 @@ static void long_calls(void) {
     rdc_checker_free(&c);
 }
 
+static void globals(RdcChecker *c) {
+    char source[] =
+        "struct S { id: i64, xs: [str] } "
+        "enum E { Empty, Put(item: S), Pair(n: i64, xs: [str]), "
+        "         Batch(values: ![S], data: {str: [S]}) } "
+        "struct Holder { event: E, payload: ![S] } "
+        "fn make() -> S {} fn main() -> !void {}";
+    RdcLexed lex;
+    RdcParsedProgram program;
+    assert(rdc_lex(source, sizeof source - 1, &lex) == RDC_LEX_OK && !lex.error_count);
+    assert(rdc_parse_program(&lex, &program) == RDC_PARSE_OK && !program.errors);
+    assert(rdc_checker_collect(c, &program) == RDC_CHECK_OK && !c->diagnostics.count);
+    rdc_program_free(&program);
+    rdc_lex_free(&lex);
+    memset(source, 'x', sizeof source);
+    c->current_ret = rdc_scopes_lookup(&c->functions, TEXT("main"))->ty->as.fn.ret;
+}
+
+static void members(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    globals(&c);
+    typed(&c, "S { xs: [], id: 1, id: 2 }.xs", NULL, "[str]");
+    typed(&c, "Error { msg: \"x\", code: \"\" }", NULL, "Error");
+    typed(&c, "Error(\"oops\").msg", NULL, "str");
+    typed(&c, "proc.Output { stdout:\"\", stderr:\"\", status:0 }.status", NULL, "i64");
+    typed(&c, "fs.walk(\".\")?[0].path", NULL, "str");
+    typed(&c, "make().xs.join", NULL, "fn(str) -> str");
+    typed(&c, "([make()].get)(0)?.xs", NULL, "[str]");
+    typed(&c, "({\"k\": [make()]}.get_or)(\"k\", [])[0].id", NULL, "i64");
+    typed(&c, "[(make().xs.push)][0](\"ok\")", NULL, "void");
+    typed(&c, "i64.parse", NULL, "fn(str) -> !i64");
+    assert(rdc_scopes_declare(&c.scopes, TEXT("fs"), &integer, false) == RDC_DECLARE_OK);
+    typed(&c, "fs.read", NULL, "fn(str) -> !str");
+    typed(&c, "task.spawn", NULL, "fn(unknown, unknown) -> task.Handle");
+    typed(&c, "Batch(values: Ok([]), data: {})", NULL, "E");
+    typed(&c, "Put<Bad>(item: S { id: 1, xs: [] })", NULL, "E");
+    typed(&c, "Pair(n: 1, xs: [])", NULL, "E");
+    assert(!c.diagnostics.count);
+
+    char source[] = "{\"k\": [make()]}.get_or";
+    const RdcTy *method = check(&c, source, RDC_CHECK_OK);
+    memset(source, 0, sizeof source);
+    check(&c, "S { bad: !1, xs: task.join(h) }", RDC_CHECK_UNIMPLEMENTED);
+    check(&c, "Pair(other: 1, xs: task.join(h))", RDC_CHECK_UNIMPLEMENTED);
+    assert(!c.diagnostics.count);
+    assert(method->kind == RDC_TY_FN && method->as.fn.count == 2);
+    assert(method->as.fn.params[0].kind == RDC_TY_STR);
+    assert(rdc_ty_equal(&method->as.fn.params[1], method->as.fn.ret));
+    field(method->as.fn.ret->as.inner->as.name, "S");
+
+    typed(&c, "Error(\"e\").bad", NULL, "unknown");
+    diagnostic(&c, 0, line(0, 14), "E0257", "`Error` has no field `bad`",
+               "use `error.msg` or `error.code`", NULL, NULL);
+    typed(&c, "make().missing.more", NULL, "unknown");
+    diagnostic(&c, 1, line(0, 14), "E0257", "`S` has no field `missing`",
+               "use a declared field name", NULL, NULL);
+    typed(&c, "[1].bad", NULL, "unknown");
+    diagnostic(&c, 2, line(0, 7), "E0258", "`[i64]` has no field `bad`",
+               "use a method call like `value.len()` or a struct field", NULL, NULL);
+    typed(&c, "fs.reed", NULL, "unknown");
+    diagnostic(&c, 3, line(0, 7), "E0224", "unknown stdlib member `fs.reed`",
+               "did you mean `fs.read`?", NULL, NULL);
+    assert(c.diagnostics.count == 4);
+    rdc_checker_free(&c);
+}
+
+static void constructors(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    globals(&c);
+    typed(&c, "No.Type { bad: !1 }", NULL, "unknown");
+    diagnostic(&c, 0, line(0, 19), "E0228", "unknown struct `No.Type`",
+               "declare the struct or fix the type name", NULL, NULL);
+    typed(&c, "S { bad: !1, id: false, id: true }", NULL, "S");
+    diagnostic(&c, 1, line(9, 11), "E0229", "struct `S` has no field `bad`",
+               "remove this field or use a declared field name", NULL, NULL);
+    diagnostic(&c, 2, line(9, 11), "E0301", "expected bool, got i64",
+               "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64");
+    const char *fix = "change the declared type to `bool`, or convert the struct field to `i64`";
+    diagnostic(&c, 3, line(17, 22), "E0301", "expected i64, got bool", fix, "i64", "bool");
+    diagnostic(&c, 4, line(28, 32), "E0301", "expected i64, got bool", fix, "i64", "bool");
+    diagnostic(&c, 5, line(0, 34), "E0230", "missing field `xs` in `S` literal",
+               "add `xs: ...`", NULL, NULL);
+    typed(&c, "S {}", NULL, "S");
+    diagnostic(&c, 6, line(0, 4), "E0230", "missing field `id` in `S` literal",
+               "add `id: ...`", NULL, NULL);
+    diagnostic(&c, 7, line(0, 4), "E0230", "missing field `xs` in `S` literal",
+               "add `xs: ...`", NULL, NULL);
+    typed(&c, "Pair(x: false, 1)", NULL, "E");
+    diagnostic(&c, 8, line(5, 13), "E0244", "variant `Pair` expects field `n`",
+               "write `n: ...`", NULL, NULL);
+    diagnostic(&c, 9, line(5, 13), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the variant payload to `i64`",
+               "i64", "bool");
+    diagnostic(&c, 10, line(15, 16), "E0244", "variant `Pair` expects field `xs`",
+               "write `xs: ...`", NULL, NULL);
+    diagnostic(&c, 11, line(15, 16), "E0301", "expected [str], got i64",
+               "change the declared type to `i64`, or convert the variant payload to `[str]`",
+               "[str]", "i64");
+    typed(&c, "Pair(n: !1)", NULL, "E");
+    diagnostic(&c, 12, line(0, 11), "E0244", "variant `Pair` takes 2 payload fields",
+               "write `Pair(n: value, xs: value)`", NULL, NULL);
+    typed(&c, "Put()", NULL, "E");
+    diagnostic(&c, 13, line(0, 5), "E0244", "variant `Put` takes 1 payload field",
+               "write `Put(item: value)`", NULL, NULL);
+    typed(&c, "Empty(!1)", NULL, "E");
+    diagnostic(&c, 14, line(0, 9), "E0245", "variant `Empty` has no payload",
+               "write `Empty` without parentheses", NULL, NULL);
+    assert(c.diagnostics.count == 15);
+    rdc_checker_free(&c);
+}
+
+static void nested_fields(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    globals(&c);
+    enum { count = 10000, depth = 50 };
+    static char buf[9 * count + 32];
+    char *p = buf;
+    const char before[] = "Holder { event: Put(item: ";
+    const char after[] = "), payload: Ok([]) }.payload?[0]";
+    for (size_t i = 0; i < depth; ++i) {
+        memcpy(p, before, sizeof before - 1);
+        p += sizeof before - 1;
+    }
+    memcpy(p, "make()", 6);
+    p += 6;
+    for (size_t i = 0; i < depth; ++i) {
+        memcpy(p, after, sizeof after - 1);
+        p += sizeof after - 1;
+    }
+    *p = 0;
+    typed(&c, buf, NULL, "S");
+    assert(!c.diagnostics.count);
+    memcpy(buf, "make()", 6);
+    for (size_t i = 0; i < count; ++i) memcpy(buf + 6 + 2 * i, ".x", 2);
+    buf[6 + 2 * count] = 0;
+    typed(&c, buf, NULL, "unknown");
+    assert(c.diagnostics.count == 1);
+    for (size_t i = 0; i < count; ++i) memcpy(buf + 6 + 8 * i, ".x.bad()", 8);
+    buf[6 + 8 * count] = 0;
+    check(&c, buf, RDC_CHECK_NO_MEMORY);
+    assert(c.diagnostics.count == 1);
+    rdc_checker_free(&c);
+}
+
 static void unsupported(void) {
     RdcChecker c = {.file = TEXT("a.rd")};
     check(&c, "1 || 1", RDC_CHECK_OK);
     assert(c.diagnostics.count == 2);
     assert(rdc_scopes_declare(&c.variants, TEXT("Some"), &unknown, false) == RDC_DECLARE_OK);
-    const char *cases[] = {"x.y", "x[f().a]", "x.y?", "x(Ok(a.b))", "[[1], [f().a]]",
-                           "{\"x\": f().a}", "Point {x: 1}", "\"{x}\"", "(-false) + foo().a",
-                           "Some(x: 1)", "Ok(Some(x: 1))", "Err(a.b)", "task.spawn(f, 1)", "task.map(x, f)",
-                           "task.join(x)", "json.parse<[!Bad]>(s.x)", "[1].sort_by(f)", "(x.y)()",
+    const char *cases[] = {"task.join(h).y", "x[task.join(h).a]", "task.join(h).y?",
+                           "x(Ok(task.join(h).b))", "[[1], [task.join(h).a]]",
+                           "{\"x\": task.join(h).a}", "\"{x}\"", "(-false) + task.join(h).a",
+                           "Some(x: 1)", "Ok(Some(x: 1))", "Err(task.join(h).b)",
+                           "task.spawn(f, 1)", "task.map(x, f)", "task.join(x)",
+                           "json.parse<[!Bad]>(task.join(h).x)", "[1].sort_by(f)", "(task.join(h).y)()",
                            "[1].push(a: !1, b: task.join(h))"};
     for (size_t i = 0; i < COUNT(cases); ++i) {
         check(&c, cases[i], RDC_CHECK_UNIMPLEMENTED);
@@ -683,16 +829,17 @@ static void failures(void) {
     rdc_lex_free(&lex);
 }
 
-static void rollback(const char *source, size_t diagnostics, RdcTyKind result) {
+static void rollback_with(const char *source, size_t diagnostics, RdcTyKind result, bool program) {
     RdcLexed lex;
     RdcParsedExpr parsed;
     assert(rdc_lex(source, strlen(source), &lex) == RDC_LEX_OK && !lex.error_count);
     assert(rdc_parse_expression(&lex, &parsed) == RDC_PARSE_OK && !parsed.error.code.data);
     for (size_t i = 0;; ++i) {
         RdcChecker c = {.file = TEXT("a.rd")};
+        if (program) globals(&c);
         const RdcTy *saved = check(&c, "[[1], false]", RDC_CHECK_OK);
         assert(c.diagnostics.count == 1);
-        struct RdcCheckText *text = c.storage;
+        struct RdcCheckStorage *text = c.storage;
         struct RdcCheckType *types = c.types;
         const RdcTy *ty = &integer;
         calls = 0;
@@ -715,6 +862,10 @@ static void rollback(const char *source, size_t diagnostics, RdcTyKind result) {
     rdc_expr_free(&parsed);
     rdc_lex_free(&lex);
 }
+
+static void rollback(const char *source, size_t diagnostics, RdcTyKind result) {
+    rollback_with(source, diagnostics, result, false);
+}
 #endif
 
 int main(void) {
@@ -734,6 +885,9 @@ int main(void) {
     json_annotations();
     deep_results();
     long_calls();
+    members();
+    constructors();
+    nested_fields();
     unsupported();
 #ifdef RDC_TEST_ALLOC
     failures();
@@ -744,6 +898,15 @@ int main(void) {
     rollback("json.parse<[!{i64: task.Handle<[Error]>}]>(\"1\")", 1, RDC_TY_RESULT);
     rollback("Ok(json.parse<task.Handle<foo.Bad>>(1))", 3, RDC_TY_RESULT);
     rollback("Err(json.parse<i64>(1))", 3, RDC_TY_RESULT);
+    rollback_with("S { bad: Pair(foo: true, 1), id: \"abc\" }.missing", 9, RDC_TY_UNKNOWN, true);
+    rollback_with("Pair(1)", 2, RDC_TY_ENUM, true);
+    rollback_with("Batch(values: Ok([]), data: {})", 1, RDC_TY_ENUM, true);
+    rollback_with("fs.reed", 2, RDC_TY_UNKNOWN, true);
+    rollback_with("fs.Entry { path:\"\", is_file:true, is_dir:false, size:1 }.path.split",
+                  1, RDC_TY_FN, true);
+    rollback_with("({\"k\": [make()]}.get_or)(\"k\", [])[0].xs.push", 1, RDC_TY_FN, true);
+    rollback_with("Error(\"x\").bad", 2, RDC_TY_UNKNOWN, true);
+    rollback_with("No.Type { x: [] }", 2, RDC_TY_UNKNOWN, true);
 #endif
     return 0;
 }

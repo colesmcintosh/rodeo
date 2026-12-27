@@ -1,6 +1,7 @@
 #include "../fmt.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,6 +56,38 @@ static void programs(void) {
           "0.0000000000000001,1000000000000000.25,10000000000000000000000.0]}",
           "fn f() -> T {\n    [1, 9223372036854775807, 10ms, 2s, 3m, 1h, 0.0, 2.5, "
           "0.0000000000000001, 1000000000000000.3, 10000000000000000000000.0]\n}\n");
+}
+
+static void overflow(void) {
+    char number[410], src[1024], expected[1024];
+    memset(number, '9', 400);
+    memcpy(number + 400, ".00100", 7);
+    strcpy(src, "// 🐴\nfn f()->[f64]{return [00");
+    strcat(src, number);
+    strcat(src, ",1.500,-");
+    strcat(src, number);
+    strcat(src, "]}");
+    strcpy(expected, "fn f() -> [f64] {\n    return [00");
+    strcat(expected, number);
+    strcat(expected, ", 1.5, -");
+    strcat(expected, number);
+    strcat(expected, "]\n}\n");
+    check(src, strlen(src), expected, strlen(expected));
+
+    RdcLexed l;
+    RdcParsedExpr p;
+    RdcFormatted out;
+    assert(rdc_lex(number, strlen(number), &l) == RDC_LEX_OK && !l.error_count);
+    assert(l.tokens[0].kind == RDC_FLOAT && isinf(l.tokens[0].as.floating));
+    assert(rdc_parse_expression(&l, &p) == RDC_PARSE_OK && !p.error.code.data);
+    assert(rdc_format_expr(&l, p.root, &out) == RDC_FMT_OK);
+    equal(out, number, strlen(number));
+    rdc_formatted_free(&out);
+    l.tokens[0].as.spelling = NULL;
+    assert(rdc_format_expr(&l, p.root, &out) == RDC_FMT_INVALID_AST);
+    assert(!out.data && !out.len);
+    rdc_expr_free(&p);
+    rdc_lex_free(&l);
 }
 
 static void errors(void) {
@@ -115,6 +148,7 @@ static void chains(void) {
 
 int main(void) {
     programs();
+    overflow();
     errors();
     chains();
 }
