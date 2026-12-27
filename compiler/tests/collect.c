@@ -279,7 +279,7 @@ static void stress(void) {
 
 static void wide_payload(void) {
     enum { count = 10000 };
-    static char decl[6 * count + 32] = "enum Wide { Large(";
+    static char decl[6 * count + 128] = "enum Wide { Large(";
     static char call[4 * count + 16] = "Large(";
     char *field = decl + strlen(decl), *arg = call + strlen(call);
     /* Payload names may repeat. The fix still lists every position. */
@@ -301,6 +301,14 @@ static void wide_payload(void) {
     assert(fix.len == sizeof prefix - 1 + 10 * count);
     assert(!memcmp(fix.data, prefix, sizeof prefix - 1));
     assert(!memcmp(fix.data + fix.len - 20, "x: value, x: value)`", 20));
+    strcat(decl, "\nfn f(v: Wide) -> void { match v { Large => 1 } }\nfn main() -> void {}");
+    check(&c, decl, CHECK);
+    assert(c.diagnostics.count == 1);
+    same(c.diagnostics.items[0].code, "E0214");
+    fix = c.diagnostics.items[0].fix;
+    assert(fix.len == sizeof prefix - 1 + 8 * count);
+    assert(!memcmp(fix.data, prefix, sizeof prefix - 1));
+    assert(!memcmp(fix.data + fix.len - 16, "x: i64, x: i64)`", 16));
     rdc_checker_free(&c);
 }
 
@@ -570,6 +578,163 @@ static void deep_control(void) {
     rdc_checker_free(&c);
 }
 
+static const char invalid_match[] =
+    "// 🐴\n"
+    "enum Choice { Empty, Pair(x: i64, y: [!str]), Other, Last }\n"
+    "fn f(v: Choice, r: ![i64]) -> i64 {\n"
+    "    match v {\n"
+    "        Pair(z: bool) => { z = true }\n"
+    "        Pair => 1\n"
+    "        Empty(arg: Missing) => { arg = 1 }\n"
+    "        Bad => 1\n"
+    "        Pair(x: i64, x: [!str]) => x\n"
+    "    }\n"
+    "    match r {\n"
+    "        Ok => 1\n"
+    "        Err(e: i64) => { let e: i64 = 1 }\n"
+    "        Nope => 1\n"
+    "    }\n"
+    "    match 1 { true => 1, Pair => 2 }\n"
+    "    match r { Err => fs.read(\"f\") }\n"
+    "}\n"
+    "fn main() -> void {}\n";
+
+static void match_diagnostics(void) {
+    static const char typed[] = "write `Pair(x: i64, y: [!str])`";
+    static const char duplicate[] = "use a different name, or assign with `=` if it is `var`";
+    static const ExpectedDiagnostic want[] = {
+        {5, 9, 5, 22, "E0214", "variant `Pair` has 2 payload fields",
+         typed, NULL, NULL},
+        {5, 9, 5, 22, "E0214", "payload field `x` expected, got `z`",
+         "bind `x`", NULL, NULL},
+        {5, 9, 5, 22, "E0301", "expected i64, got bool",
+         "change the declared type to `bool`, or convert the match payload to `i64`", "i64", "bool"},
+        {5, 28, 5, 29, "E0220", "cannot reassign `let` binding `z`",
+         "declare `z` with `var` if it must be reassigned", NULL, NULL},
+        {6, 9, 6, 13, "E0214", "variant `Pair` needs a typed payload",
+         typed, NULL, NULL},
+        {7, 9, 7, 28, "E0216", "variant `Empty` has no payload",
+         "write `Empty`", NULL, NULL},
+        {7, 34, 7, 37, "E0221", "unknown name `arg`",
+         "declare it with `let` or `var` before assigning", NULL, NULL},
+        {8, 9, 8, 12, "E0217", "enum `Choice` has no variant `Bad`",
+         "use one of the declared variants", NULL, NULL},
+        {9, 9, 9, 32, "E0214", "payload field `y` expected, got `x`",
+         "bind `y`", NULL, NULL},
+        {9, 9, 9, 32, "E0260", "`x` is already declared in this block",
+         duplicate, NULL, NULL},
+        {4, 5, 10, 6, "E0219", "non-exhaustive match; missing Other, Last",
+         "add arms for Other, Last", NULL, NULL},
+        {12, 9, 12, 11, "E0214", "Ok payload must be typed",
+         "write `Ok(value: [i64])`", NULL, NULL},
+        {13, 9, 13, 20, "E0301", "expected Error, got i64",
+         "change the declared type to `i64`, or convert the Err payload to `Error`", "Error", "i64"},
+        {13, 26, 13, 40, "E0260", "`e` is already declared in this block",
+         duplicate, NULL, NULL},
+        {14, 9, 14, 13, "E0215", "`!T` is matched with `Ok` and `Err`, not `Nope`",
+         "use `Ok(value: T)` and `Err(error: Error)`", NULL, NULL},
+        {16, 15, 16, 19, "E0301", "expected bool, got i64",
+         "change the declared type to `i64`, or convert the match to `bool`", "bool", "i64"},
+        {16, 26, 16, 30, "E0218", "cannot match on i64",
+         "match an enum, `bool`, or `!T` value", NULL, NULL},
+        {17, 15, 17, 18, "E0214", "Err payload must be typed",
+         "write `Err(error: Error)`", NULL, NULL},
+        {17, 22, 17, 34, "E0213", "unused `!str` value",
+         "consume it with `?`, `match`, or `return`", NULL, NULL},
+        {17, 5, 17, 36, "E0219", "non-exhaustive match; missing Ok",
+         "add arms for Ok", NULL, NULL},
+        {3, 35, 18, 2, "E0208", "function `f` must return i64",
+         "add `return ...` with a value of type i64", NULL, NULL}
+    };
+    check_diagnostics(invalid_match, want, COUNT(want));
+}
+
+static const char valid_match[] =
+    "enum Value { Some(x: [!i64]), None }\n"
+    "fn read(v: !Value) -> i64 {\n"
+    "    match v {\n"
+    "        Ok(v: Value, ignored: Missing) => {\n"
+    "            match v {\n"
+    "                Some(x: [!i64]) => {\n"
+    "                    match x[0] {\n"
+    "                        Ok(x: i64) => return x\n"
+    "                        Err(x: Error) => return 1\n"
+    "                    }\n"
+    "                }\n"
+    "                None => { if true { return 2 } else { return 3 } }\n"
+    "            }\n"
+    "        }\n"
+    "        Err(v: Error) => return 4\n"
+    "    }\n"
+    "}\n"
+    "fn run(v: !void) -> void {\n"
+    "    var x: bool = true\n"
+    "    while x {\n"
+    "        match v { Ok => { continue }, Err(x: Error) => { break } }\n"
+    "        x = false\n"
+    "    }\n"
+    "}\n"
+    "fn main() -> void {}";
+
+static void matches(void) {
+    RdcChecker c = {0};
+    check(&c, valid_match, CHECK);
+    assert(!c.diagnostics.count);
+    /* An empty match and an incomplete match with all returning arms both
+     * satisfy the return analysis. A wildcard does not skip later arms. */
+    check(&c, "fn f() -> i64 { match true {} }\n"
+              "fn g() -> i64 { match true { true => return 1, true => return 2 } }\n"
+              "fn h() -> i64 { match false { _ => return 1, _ => { break } } }\n"
+              "fn main() -> void {}", CHECK);
+    assert(c.diagnostics.count == 4);
+    same(c.diagnostics.items[0].message, "non-exhaustive match; missing true, false");
+    same(c.diagnostics.items[1].message, "non-exhaustive match; missing false");
+    same(c.diagnostics.items[2].code, "E0211");
+    same(c.diagnostics.items[3].message, "function `h` must return i64");
+    check(&c, "enum E { Zero, One, Zero }\n"
+              "fn f(v: E) -> void { match v { One => 1 } }\n"
+              "fn main() -> void {}", CHECK);
+    assert(c.diagnostics.count == 1);
+    same(c.diagnostics.items[0].message, "non-exhaustive match; missing Zero, Zero");
+    check(&c, "fn main() -> void { 1\nmatch true { _ => fs.read(\"a\") } }", REPL);
+    assert(c.diagnostics.count == 1);
+    same(c.diagnostics.items[0].code, "E0213");
+    display(c.last_expr_ty, "i64");
+    rdc_checker_free(&c);
+}
+
+static void deep_match(void) {
+    enum { depth = 220, width = 10000 };
+    static char source[12 * width + 128] = "fn main() -> void { match true { ";
+    char *p = source + strlen(source);
+    for (size_t i = 0; i < width; ++i) {
+        memcpy(p, "true => 1, ", 11);
+        p += 11;
+    }
+    strcpy(p, "false => 0 } }");
+    RdcChecker c = {0};
+    check(&c, source, CHECK);
+    assert(!c.diagnostics.count);
+    strcpy(source, "fn main() -> void {}\nfn f(v: !i64) -> i64 { ");
+    p = source + strlen(source);
+    const char prefix[] = "match v { Ok(x: i64) => { ";
+    const char suffix[] = " } Err(e: Error) => return 0 }";
+    for (size_t i = 0; i < depth; ++i) {
+        memcpy(p, prefix, sizeof prefix - 1);
+        p += sizeof prefix - 1;
+    }
+    strcpy(p, "return x");
+    p += strlen(p);
+    for (size_t i = 0; i < depth; ++i) {
+        memcpy(p, suffix, sizeof suffix - 1);
+        p += sizeof suffix - 1;
+    }
+    strcpy(p, " }");
+    check(&c, source, CHECK);
+    assert(!c.diagnostics.count);
+    rdc_checker_free(&c);
+}
+
 static void repl_and_unsupported(void) {
     const char source[] =
         "struct Row { id: i64 }\nfn main() -> !void {\n"
@@ -590,7 +755,8 @@ static void repl_and_unsupported(void) {
     const char *unsupported[] = {
         "if true {} else if false { task.join(h) }", "while false { print(\"{x}\") }",
         "for i: i64 in 1..2 where task.join(h) {}", "for x: i64 in [] { [1].sort_by(f) }",
-        "match true { true => 1 }", "print(\"{x}\")", "task.spawn(f, 1)", "task.map(xs, f)",
+        "match true { true => task.join(h) }", "match true { _ => { print(\"{x}\") } }",
+        "print(\"{x}\")", "task.spawn(f, 1)", "task.map(xs, f)",
         "task.join(h)", "[1].sort_by(f)"
     };
     for (size_t i = 0; i < COUNT(unsupported); ++i) {
@@ -716,6 +882,9 @@ int main(void) {
     loop_diagnostics();
     control_flow();
     deep_control();
+    match_diagnostics();
+    matches();
+    deep_match();
     repl_and_unsupported();
     large_body();
 #ifdef RDC_TEST_ALLOC
@@ -723,6 +892,8 @@ int main(void) {
     body_failures(invalid_bodies, false, 15);
     body_failures(invalid_loops, false, 17);
     body_failures(valid_loops, false, 0);
+    body_failures(invalid_match, false, 21);
+    body_failures(valid_match, false, 0);
     body_failures("fn only(a: i64) -> ![str] { a = false }", false, 4);
     body_failures("fn main() -> !void {\n"
                   "let xs: [[str]] = []\nvar m: {str: [str]} = {}\n"
