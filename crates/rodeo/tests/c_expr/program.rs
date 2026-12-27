@@ -12,37 +12,45 @@ fn fields(out: &mut String, fields: &[Field]) {
     }
 }
 
+pub(super) fn item_record(out: &mut String, item: &Item) {
+    match item {
+        Item::Struct(s) => {
+            record(out, s.span, &format!("Struct {}", s.name));
+            fields(out, &s.fields);
+        }
+        Item::Enum(e) => {
+            record(out, e.span, &format!("Enum {}", e.name));
+            for v in &e.variants {
+                record(out, v.span, &format!("Variant {}", v.name));
+                fields(out, &v.payload);
+            }
+        }
+        Item::Fn(f) => {
+            record(out, f.span, &format!("Fn {}", f.name));
+            fields(out, &f.params);
+            ty(out, &f.ret);
+            block(out, &f.body);
+        }
+    }
+}
+
 fn compare(probe: &Path, src: &str) {
     let lexed = rodeo::lexer::lex("program", src);
     assert!(lexed.diagnostics.is_empty(), "{src:?}");
     let parsed = rodeo::parser::parse("program", lexed.tokens);
     let mut expected = String::new();
     for item in &parsed.program.items {
-        match item {
-            Item::Struct(s) => {
-                record(&mut expected, s.span, &format!("Struct {}", s.name));
-                fields(&mut expected, &s.fields);
-            }
-            Item::Enum(e) => {
-                record(&mut expected, e.span, &format!("Enum {}", e.name));
-                for v in &e.variants {
-                    record(&mut expected, v.span, &format!("Variant {}", v.name));
-                    fields(&mut expected, &v.payload);
-                }
-            }
-            Item::Fn(f) => {
-                record(&mut expected, f.span, &format!("Fn {}", f.name));
-                fields(&mut expected, &f.params);
-                ty(&mut expected, &f.ret);
-                block(&mut expected, &f.body);
-            }
-        }
+        item_record(&mut expected, item);
     }
     let status = i32::from(!parsed.diagnostics.is_empty());
     for d in parsed.diagnostics {
         let tag = format!("{}\t{}\t{}", d.code, d.message, d.fix);
         record(&mut expected, d.span, &tag);
     }
+    check_stdin(probe, src, &expected, status);
+}
+
+pub(super) fn check_stdin(probe: &Path, src: &str, expected: &str, status: i32) {
     let mut child = Command::new(probe)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
