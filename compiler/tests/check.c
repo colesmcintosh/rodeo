@@ -462,6 +462,134 @@ static void special_calls(void) {
     rdc_checker_free(&c);
 }
 
+static void result_constructors(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy error = {.kind = RDC_TY_ERROR};
+    const RdcTy make_error = {RDC_TY_FN, .as.fn = {&string, 1, &error}};
+    const RdcTy result = {RDC_TY_RESULT, .as.inner = &integer};
+    const RdcTy nested = {RDC_TY_RESULT, .as.inner = &result};
+    const RdcTy list = {RDC_TY_LIST, .as.inner = &integer};
+    const RdcTy lists = {RDC_TY_RESULT, .as.inner = &list};
+    const RdcTy take = {RDC_TY_FN, .as.fn = {&lists, 1, &integer}};
+    assert(rdc_scopes_declare(&c.functions, TEXT("Error"), &make_error, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.functions, TEXT("take"), &take, false) == RDC_DECLARE_OK);
+    typed(&c, "Ok(1)", NULL, "!unknown");
+    typed(&c, "Ok<i64>(1)", &string, "!unknown");
+    typed(&c, "Err(Error(\"bad\"))", NULL, "!unknown");
+    typed(&c, "Err<Missing>(problem: Error(\"bad\"))", &result, "!i64");
+    typed(&c, "Ok(Ok(1))", &nested, "!!i64");
+    typed(&c, "(Ok(value: []))", &lists, "![i64]");
+    typed(&c, "take(Ok([]))", NULL, "i64");
+    typed(&c, "[Ok(1), Err(Error(\"x\"))]", NULL, "[!unknown]");
+    assert(!c.diagnostics.count);
+
+    typed(&c, "Ok(missing, !1)", &result, "!i64");
+    diagnostic(&c, 0, line(0, 15), "E0240", "`Ok` takes one value", "write `Ok(value)`",
+               NULL, NULL);
+    typed(&c, "Err()", NULL, "!unknown");
+    diagnostic(&c, 1, line(0, 5), "E0241", "`Err` takes one Error",
+               "write `Err(Error(\"msg\"))`", NULL, NULL);
+    typed(&c, "Ok(value: void)", &result, "!i64");
+    diagnostic(&c, 2, line(3, 14), "E0246", "`void` is not a value, so `Ok(value: void)` is invalid",
+               "a `!void` function succeeds with `return` or by reaching the end of the body",
+               NULL, NULL);
+    typed(&c, "Ok((void))", NULL, "!unknown");
+    diagnostic(&c, 3, line(4, 8), "E0221", "unknown name `void`",
+               "void is a return type, not a value", NULL, NULL);
+    typed(&c, "Ok<Bad>(value: true)", &result, "!i64");
+    diagnostic(&c, 4, line(8, 19), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the Ok to `i64`", "i64", "bool");
+    typed(&c, "Err(x: 1)", &result, "!i64");
+    diagnostic(&c, 5, line(4, 8), "E0301", "expected Error, got i64",
+               "change the declared type to `i64`, or convert the Err to `Error`", "Error", "i64");
+    assert(c.diagnostics.count == 6);
+    rdc_checker_free(&c);
+}
+
+static void json_annotations(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy entry = {RDC_TY_STRUCT, .as.name = {"fs.Entry", 8}};
+    const RdcTy color = {RDC_TY_ENUM, .as.name = {"Color", 5}};
+    const RdcTy result = {RDC_TY_RESULT, .as.inner = &integer};
+    c.current_ret = &result;
+    assert(rdc_scopes_declare(&c.named_types, TEXT("fs.Entry"), &entry, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.named_types, TEXT("Color"), &color, false) == RDC_DECLARE_OK);
+    char src[] = "json.parse<[{str: !fs.Entry}]>(s: \"x\")";
+    const RdcTy *saved = check(&c, src, RDC_CHECK_OK);
+    memset(src, 'x', sizeof src);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("saved"), saved, false) == RDC_DECLARE_OK);
+    typed(&c, "json.parse<i64<Bad>>(\"x\")", NULL, "!i64");
+    typed(&c, "json.parse<task.Handle<Color, Bad>>(\"x\")", NULL, "!task.Handle<Color>");
+    typed(&c, "json.parse<{bool: void}>(\"x\")", NULL, "!{bool: void}");
+    typed(&c, "json.parse<!Error>(\"x\")", NULL, "!!Error");
+    typed(&c, "json.parse<Duration,>(\"x\")", &result, "!Duration");
+    typed(&c, "json.parse<[f64]>(\"x\")?[0]", NULL, "f64");
+    typed(&c, "json.parse<[i64]>(\"x\") == Ok([])", NULL, "bool");
+    typed(&c, "saved?[0][\"key\"]?", NULL, "fs.Entry");
+    assert(!c.diagnostics.count);
+
+    const char *invalid[] = {"json.parse(missing)", "json.parse<>(!1)", "json.parse<A,B>(!1)"};
+    for (size_t i = 0; i < COUNT(invalid); ++i) {
+        typed(&c, invalid[i], &result, "unknown");
+        diagnostic(&c, i, line(0, strlen(invalid[i])), "E0236", "`json.parse` needs one type argument",
+                   "write `json.parse<T>(s)`", NULL, NULL);
+    }
+    typed(&c, "json.parse<My.Missing<i64>>(\"1\")", NULL, "!unknown");
+    diagnostic(&c, 3, line(11, 26), "E0259", "unknown type `My.Missing`",
+               "use a primitive, `[T]`, `{K: V}`, `!T`, or a declared struct/enum", NULL, NULL);
+    typed(&c, "json.parse<{Gone:task.Handle}>(x:1, !1)", NULL, "!{unknown: task.Handle}");
+    diagnostic(&c, 4, line(12, 16), "E0259", "unknown type `Gone`",
+               "use a primitive, `[T]`, `{K: V}`, `!T`, or a declared struct/enum", NULL, NULL);
+    diagnostic(&c, 5, line(17, 28), "E0260", "task.Handle needs its result type",
+               "task.Handle needs its result type, e.g. task.Handle<i64>", NULL, NULL);
+    diagnostic(&c, 6, line(0, 39), "E0252", "expected 1 argument(s), got 2",
+               "pass 1 argument(s)", NULL, NULL);
+    diagnostic(&c, 7, line(31, 34), "E0301", "expected str, got i64",
+               "convert the value with `str(...)`, or change the declared type to `i64`",
+               "str", "i64");
+    diagnostic(&c, 8, line(36, 38), "E0301", "expected bool, got i64",
+               "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64");
+    assert(c.diagnostics.count == 9);
+    typed(&c, "saved", NULL, "![{str: !fs.Entry}]");
+    rdc_checker_free(&c);
+}
+
+static void deep_results(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    enum { depth = 100, count = 10000 };
+    char src[4 * depth + 2];
+    RdcTy types[depth];
+    const RdcTy *hint = &integer;
+    for (size_t i = 0; i < depth; ++i) {
+        types[i] = (RdcTy){RDC_TY_RESULT, .as.inner = hint};
+        hint = &types[i];
+        memcpy(src + i * 3, "Ok(", 3);
+    }
+    src[depth * 3] = '1';
+    memset(src + depth * 3 + 1, ')', depth);
+    src[depth * 4 + 1] = 0;
+    assert(rdc_ty_equal(check_with(&c, src, hint, RDC_CHECK_OK), hint));
+
+    static char json[4 * count + 32] = "json.parse<";
+    char *start = json + strlen(json);
+    memset(start, '[', 2 * depth);
+    memcpy(start + 2 * depth, "i64", 3);
+    memset(start + 2 * depth + 3, ']', 2 * depth);
+    strcpy(start + 4 * depth + 3, ">(\"x\")");
+    const RdcTy *ty = rdc_ty_result_inner(check(&c, json, RDC_CHECK_OK));
+    for (size_t i = 0; i < 2 * depth; ++i) {
+        assert(ty && ty->kind == RDC_TY_LIST);
+        ty = ty->as.inner;
+    }
+    assert(ty && ty->kind == RDC_TY_I64 && !c.diagnostics.count);
+    for (size_t i = 0; i < count; ++i) memcpy(start + 4 * i, "Bad,", 4);
+    strcpy(start + 4 * count, ">(missing)");
+    typed(&c, json, NULL, "unknown");
+    assert(c.diagnostics.count == 1);
+    field(c.diagnostics.items[0].code, "E0236");
+    rdc_checker_free(&c);
+}
+
 static void long_calls(void) {
     enum { count = 10000 };
     RdcChecker c = {.file = TEXT("a.rd")};
@@ -498,10 +626,10 @@ static void unsupported(void) {
     check(&c, "1 || 1", RDC_CHECK_OK);
     assert(c.diagnostics.count == 2);
     assert(rdc_scopes_declare(&c.variants, TEXT("Some"), &unknown, false) == RDC_DECLARE_OK);
-    const char *cases[] = {"x.y", "x[f().a]", "x.y?", "x(Ok(1))", "[[1], [f().a]]",
+    const char *cases[] = {"x.y", "x[f().a]", "x.y?", "x(Ok(a.b))", "[[1], [f().a]]",
                            "{\"x\": f().a}", "Point {x: 1}", "\"{x}\"", "(-false) + foo().a",
-                           "Some(x: 1)", "Ok(1)", "Err(1)", "task.spawn(f, 1)", "task.map(x, f)",
-                           "task.join(x)", "json.parse<i64>(s)", "[1].sort_by(f)", "(x.y)()",
+                           "Some(x: 1)", "Ok(Some(x: 1))", "Err(a.b)", "task.spawn(f, 1)", "task.map(x, f)",
+                           "task.join(x)", "json.parse<[!Bad]>(s.x)", "[1].sort_by(f)", "(x.y)()",
                            "[1].push(a: !1, b: task.join(h))"};
     for (size_t i = 0; i < COUNT(cases); ++i) {
         check(&c, cases[i], RDC_CHECK_UNIMPLEMENTED);
@@ -602,6 +730,9 @@ int main(void) {
     methods();
     call_fallbacks();
     special_calls();
+    result_constructors();
+    json_annotations();
+    deep_results();
     long_calls();
     unsupported();
 #ifdef RDC_TEST_ALLOC
@@ -609,6 +740,10 @@ int main(void) {
     rollback("[{true: []}, {1: 2}][false]?", 12, RDC_TY_UNKNOWN);
     rollback("[[1]].get(missing: false, !1, fs.read_text(1))", 5, RDC_TY_RESULT);
     rollback("missing.bad(!1)", 4, RDC_TY_UNKNOWN);
+    rollback("json.parse<{Gone:task.Handle}>(x:1, !1)", 6, RDC_TY_RESULT);
+    rollback("json.parse<[!{i64: task.Handle<[Error]>}]>(\"1\")", 1, RDC_TY_RESULT);
+    rollback("Ok(json.parse<task.Handle<foo.Bad>>(1))", 3, RDC_TY_RESULT);
+    rollback("Err(json.parse<i64>(1))", 3, RDC_TY_RESULT);
 #endif
     return 0;
 }
