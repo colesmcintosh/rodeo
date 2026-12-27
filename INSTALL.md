@@ -4,7 +4,9 @@ Use a prebuilt compiler on [Linux x86-64](https://github.com/colesmcintosh/rodeo
 
 ## Quick install
 
-[Review the installer](docs/install.sh) or use the manual steps below. The script checks a pinned SHA-256 before unpacking and installs only `rodeo`. It leaves existing files and shell settings alone. Set `RODEO_BIN_DIR` to another absolute path to change the destination.
+The [live installer](https://colesmcintosh.github.io/rodeo/install.sh) tracks the current published release. The [checked-in script](docs/install.sh) and direct links in a source checkout are snapshots. They can point to the previous release because maintainers update the pins after publishing and verifying the archives. For a specific version, [verify the tagged release](#verify-a-tagged-release).
+
+Review the live script before running it. The script checks a pinned SHA-256 before unpacking and installs only `rodeo`. It leaves existing files and shell settings alone. Set `RODEO_BIN_DIR` to another absolute path to change the destination.
 
 ```sh
 curl -fsSL https://colesmcintosh.github.io/rodeo/install.sh | sh
@@ -53,6 +55,36 @@ tar -xzf "$archive"
 ./rodeo --version
 ./rodeo ride hello.rodeo
 ```
+
+## Verify a tagged release
+
+Before testing a published release with a fresh agent, repeat these checks on each supported platform. Stop on any failure.
+
+1. Choose the exact tag from [Releases](https://github.com/colesmcintosh/rodeo/releases). In a new empty directory, set `tag` to that tag (including `v`) and `archive` to the platform filename above. Fetch both files from the same release.
+
+   ```sh
+   set -eu
+   base="https://github.com/colesmcintosh/rodeo/releases/download/$tag"
+   curl -fsSL "$base/$archive" -o "$archive"
+   curl -fsSL "$base/SHA256SUMS" -o SHA256SUMS
+   ```
+
+2. Run the platform checksum command under [Manual download](#manual-download). Require an `OK` for the exact archive before extracting it. Check the extracted executable directly so an older installation on `PATH` cannot pass the test.
+
+   ```sh
+   tar -xzf "$archive"
+   test "$(./rodeo --version)" = "rodeo ${tag#v}"
+   curl -fsSL "https://raw.githubusercontent.com/colesmcintosh/rodeo/$tag/llms.txt" -o llms.txt
+   test -s llms.txt
+   ```
+
+3. Set `repo` to a local Rodeo checkout containing the release tag. Compare the reference with the tagged source.
+
+   ```sh
+   git -C "$repo" show "refs/tags/$tag:llms.txt" | cmp - llms.txt
+   ```
+
+   Give the agent that file and the absolute path to the verified compiler. Record the tag, platform and archive SHA-256 with the result.
 
 ## Build from source
 
