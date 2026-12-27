@@ -15,7 +15,11 @@ def rows(data, metric, scale=1):
 
 
 def main():
-    source=pathlib.Path(sys.argv[1]);data=json.loads(source.read_text());print(f"Rodeo commit: `{data['rodeo_commit']}`. Measured {data['timestamp_utc']}.")
+    source=pathlib.Path(sys.argv[1]);data=json.loads(source.read_text())
+    if 'compiler' in data:
+        print(f"Prebuilt Rodeo SHA-256 `{data['compiler']['sha256']}`. Measured {data['timestamp_utc']}.")
+    else:
+        print(f"Rodeo commit: `{data['rodeo_commit']}`. Measured {data['timestamp_utc']}.")
     print(f"\nHost: {data['cpu']}, {data['affinity_cpus']} available CPUs. {data['platform']}.")
     print('\nToolchains: '+ '; '.join(f'{k}: {v.splitlines()[0]}' for k,v in data['versions'].items())+'.')
     print('\n### Median wall time, milliseconds\n');rows(data,'ms')
