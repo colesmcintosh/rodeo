@@ -129,6 +129,21 @@ def main():
         [b":x\033[200~abc\033[201~\r", EOF],
         [b":first\r", b":second\r", UP + UP + DOWN + b"\r", EOF],
     ]
+    # Ctrl-T uses character boundaries, advances past the pair and is
+    # a no-op when the cursor has no character to its left.
+    cases.extend([
+        [b"\024:help\r", EOF],
+        [b":\024\r", EOF],
+        [b":abc\001\024\r", EOF],
+        [b":hepl\024\r", UP + b"\r", EOF],
+        [b":xyab\002\002\024!\r", EOF],
+        [b":ab\024\024\r", EOF],
+        [":🐴a\024\r".encode(), EOF],
+        [":a\u0301b\024\r".encode(), EOF],
+        [":🐴a\u0301\024\r".encode(), EOF],
+        [":ab🐴\002\024\r".encode(), EOF],
+        [b":help (\r", b"ab\024" + CANCEL, EOF],
+    ])
     cases.extend([
         [b":foo\r", b":test (\r", CANCEL, UP + CANCEL, EOF],
         [b":hi\r", b"\r", UP + b"\r", EOF],
