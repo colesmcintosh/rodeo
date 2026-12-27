@@ -373,10 +373,15 @@ RdVal rd_mul(RdVal a, RdVal b) {
     }
     return rd_f64(a.as.f * b.as.f);
 }
+static void check_i64_division(int64_t a, int64_t b) {
+    if (b == 0) rd_abort("division by zero");
+    /* C requires a representable quotient for both / and %. */
+    if (a == INT64_MIN && b == -1) rd_abort("integer overflow");
+}
 RdVal rd_div(RdVal a, RdVal b) {
     need_num(a, b);
     if (a.tag == RD_I64) {
-        if (b.as.i == 0) rd_abort("division by zero");
+        check_i64_division(a.as.i, b.as.i);
         return rd_i64(a.as.i / b.as.i);
     }
     if (b.as.f == 0.0) rd_abort("division by zero");
@@ -384,11 +389,14 @@ RdVal rd_div(RdVal a, RdVal b) {
 }
 RdVal rd_rem(RdVal a, RdVal b) {
     if (a.tag != RD_I64 || b.tag != RD_I64) rd_abort("% needs i64 operands");
-    if (b.as.i == 0) rd_abort("division by zero");
+    check_i64_division(a.as.i, b.as.i);
     return rd_i64(a.as.i % b.as.i);
 }
 RdVal rd_neg(RdVal a) {
-    if (a.tag == RD_I64) return rd_i64(-a.as.i);
+    if (a.tag == RD_I64) {
+        if (a.as.i == INT64_MIN) rd_abort("integer overflow");
+        return rd_i64(-a.as.i);
+    }
     if (a.tag == RD_F64) return rd_f64(-a.as.f);
     rd_abort("cannot negate value");
     return rd_void();

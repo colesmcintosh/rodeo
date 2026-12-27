@@ -23,7 +23,7 @@ fn pattern(out: &mut String, p: &Pattern) {
     }
 }
 
-fn statement(out: &mut String, s: &Stmt) {
+pub(super) fn statement(out: &mut String, s: &Stmt) {
     match s {
         Stmt::Let {
             mutable,

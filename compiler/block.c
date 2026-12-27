@@ -84,8 +84,6 @@ static void missing_type(Parser *p, const RdcToken *keyword, RdcText name) {
     };
 }
 
-static RdcStmt *statement(Parser *p, unsigned depth);
-
 static RdcStmt *start_stmt(Parser *p, RdcStmtKind kind) {
     RdcSyntaxCell *cell = rdc_syntax_alloc(p);
     if (!cell) return NULL;
@@ -230,7 +228,7 @@ static bool match_body(Parser *p, RdcStmt *s, unsigned depth) {
                        k == RDC_BREAK ? "write `=> { break }`" : "write `=> { continue }`");
             }
             arm->statement = (k == RDC_RETURN || k == RDC_BREAK || k == RDC_CONTINUE)
-                ? statement(p, depth) : assign_or_expr(p, depth);
+                ? rdc_consume_stmt(p, depth) : assign_or_expr(p, depth);
             if (!arm->statement) return false;
         }
         arm->range.last = p->at - 1;
@@ -241,7 +239,7 @@ static bool match_body(Parser *p, RdcStmt *s, unsigned depth) {
     return expect(p, RDC_RBRACE, "E0145", "expected `}` to close match");
 }
 
-static RdcStmt *statement(Parser *p, unsigned depth) {
+RdcStmt *rdc_consume_stmt(Parser *p, unsigned depth) {
     RdcStmtKind kind;
     switch (p->at->kind) {
         case RDC_LET: kind = RDC_STMT_LET; break;
@@ -293,7 +291,7 @@ static RdcStmt *statement(Parser *p, unsigned depth) {
 static bool recover_match(Parser *p, unsigned depth) {
     /* The expression parser already reported E0163. Consume a full match to
      * avoid treating its arms as statements after the rejected expression. */
-    return statement(p, depth) != NULL;
+    return rdc_consume_stmt(p, depth) != NULL;
 }
 
 RdcBlock *rdc_consume_block(Parser *p, unsigned depth) {
@@ -303,7 +301,7 @@ RdcBlock *rdc_consume_block(Parser *p, unsigned depth) {
     RdcStmt *head = NULL, **tail = &head;
     newlines(p);
     while (p->at->kind != RDC_RBRACE && p->at->kind != RDC_EOF) {
-        RdcStmt *s = statement(p, depth + 1);
+        RdcStmt *s = rdc_consume_stmt(p, depth + 1);
         if (p->oom) return NULL;
         if (s) {
             *tail = s;
