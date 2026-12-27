@@ -370,3 +370,22 @@ void rdc_block_free(RdcParsedBlock *out) {
     rdc_parser_free(out->storage);
     *out = (RdcParsedBlock){0};
 }
+
+RdcParseStatus rdc_parse_interpolation(const RdcLexed *lexed, RdcParsedInterpolation *out) {
+    *out = (RdcParsedInterpolation){0};
+    RdcParseStatus status = rdc_parser_start(lexed, &out->storage);
+    if (status != RDC_PARSE_OK) return status;
+    Parser *p = &out->storage->parser;
+    out->root = rdc_consume_standalone(p);
+    if (p->oom) {
+        rdc_interpolation_free(out);
+        return RDC_PARSE_NO_MEMORY;
+    }
+    out->errors = out->storage->errors;
+    return RDC_PARSE_OK;
+}
+
+void rdc_interpolation_free(RdcParsedInterpolation *out) {
+    rdc_parser_free(out->storage);
+    *out = (RdcParsedInterpolation){0};
+}

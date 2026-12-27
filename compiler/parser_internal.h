@@ -20,6 +20,7 @@ struct Parser {
 
 RdcType *rdc_consume_type(Parser *p, unsigned depth);
 RdcExpr *rdc_consume_expr(Parser *p, unsigned depth);
+RdcExpr *rdc_consume_standalone(Parser *p);
 RdcExpr *rdc_condition(Parser *p, unsigned depth);
 
 static inline void report(Parser *p, RdcSpan span, const char *code, const char *msg, const char *fix) {

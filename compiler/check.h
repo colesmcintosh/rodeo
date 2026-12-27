@@ -57,8 +57,8 @@ RdcCheckStatus rdc_checker_collect(RdcChecker *checker, const RdcParsedProgram *
 
 /* Collect globals and check function bodies. Like collection,
  * OK replaces the checker state and includes semantic errors in diagnostics.
- * A valid program requires OK and zero diagnostics. Recovered syntax,
- * interpolation and unported calls return RDC_CHECK_UNIMPLEMENTED.
+ * A valid program requires OK and zero diagnostics. Recovered program
+ * syntax and unported calls return RDC_CHECK_UNIMPLEMENTED.
  * Any failure preserves the previous state. In REPL mode, top-level main
  * expressions may leave results unused and update last_expr_ty. */
 RdcCheckStatus rdc_check_program(RdcChecker *checker, const RdcParsedProgram *program, bool repl);
@@ -69,7 +69,7 @@ RdcCheckStatus rdc_check_program(RdcChecker *checker, const RdcParsedProgram *pr
  * also borrow declared and expected type graphs. Keep those immutable
  * and alive while using the result.
  * Unported calls (task helpers, sort_by), standalone payload markers
- * without declarations, interpolation and allocation failures leave
+ * without declarations and allocation failures leave
  * out NULL and roll back diagnostics from this call. */
 RdcCheckStatus rdc_check_expr(RdcChecker *checker, const RdcExpr *expr, const RdcTy **out);
 

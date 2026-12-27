@@ -2,10 +2,11 @@
  * src="compiler/lexer.c compiler/expr.c compiler/block.c compiler/program.c"
  * src="$src compiler/diagnostic.c compiler/types.c compiler/builtins.c compiler/methods.c"
  * cc $CFLAGS $src compiler/scopes.c compiler/check.c compiler/tests/collect.c -o collect-test
- * for f in scopes check; do
+ * for f in lexer expr block scopes check; do
  *   cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -c compiler/$f.c -o $f.o
  * done
- * cc $CFLAGS -DRDC_TEST_ALLOC $src scopes.o check.o compiler/tests/collect.c -o collect-fail-test
+ * src="compiler/program.c compiler/diagnostic.c compiler/types.c compiler/builtins.c compiler/methods.c"
+ * cc $CFLAGS -DRDC_TEST_ALLOC $src lexer.o expr.o block.o scopes.o check.o compiler/tests/collect.c -o collect-fail-test
  * Oracle: crates/rodeo/src/check.rs at e7d86308cdbdfdaebd032302244830ae95ac5271.
  */
 #include "../check.h"
@@ -735,6 +736,86 @@ static void deep_match(void) {
     rdc_checker_free(&c);
 }
 
+static const char valid_interp[] =
+    "struct Row { name: str, xs: [i64] }\n"
+    "fn twice(x: i64) -> i64 { return x + x }\n"
+    "fn format(r: Row, result: !str) -> !str {\n"
+    "    let x: [i64] = r.xs\n"
+    "    if true {\n"
+    "        let x: str = r.name\n"
+    "        print(\"🐴 {x.trim()} {r.xs.len()} \\{not_a_name\\}\")\n"
+    "    }\n"
+    "    for x: i64 in x where \"{x}\" != \"\" { print(\"{twice(x)}\") }\n"
+    "    match result {\n"
+    "        Ok(x: str) => print(\"{x.trim()}\")\n"
+    "        Err(x: Error) => print(\"{x.msg}\")\n"
+    "    }\n"
+    "    return \"{x[0]} {1.5} {true} {1ms} {result?} {\"test\".len()} {fs}\"\n"
+    "}\n"
+    "fn main() -> void {}\n";
+
+static const char invalid_interp[] =
+    "// 🐴\n"
+    "fn main() -> void {\n"
+    "    let ids: [i64] = [1]\n"
+    "    print(\"🐴 {} {ids} {@} {ids[false]} {missing_long} {i:02} { }\")\n"
+    "    let wrong: i64 = \"{[1]}:{ids.get(0)}:{ids.len}\"\n"
+    "    print(\"{{x}} {1 +} {match true { Ok(value) => 1 }}\")\n"
+    "    print(\"{fs.read(\"file\")?} {true\\nfalse}\")\n"
+    "}\n";
+
+static void interpolation(void) {
+    static const char types[] =
+        "interpolate i64, f64, bool, str, Duration, or a field of those types";
+    static const ExpectedDiagnostic want[] = {
+        {4, 11, 4, 66, "E0254", "empty interpolation `{}`",
+         "put a name or field inside `{}`, or write `\\{\\}`", NULL, NULL},
+        {4, 11, 4, 66, "E0256", "cannot interpolate [i64]",
+         types, NULL, NULL},
+        {4, 11, 4, 66, "E0255", "invalid interpolation `{@}`",
+         "use `{name}`, `{name.field}`, `{xs[0]}`, `{s.trim()}`, or `{f(x)}`", NULL, NULL},
+        {1, 5, 1, 10, "E0301", "expected i64, got bool",
+         "change the declared type to `bool`, or convert the index to `i64`", "i64", "bool"},
+        {1, 1, 1, 13, "E0221", "unknown name `missing_long`",
+         "declare it before use, or check the spelling", NULL, NULL},
+        {1, 2, 1, 3, "E0163", "expected the end of the interpolation expression",
+         "use a single expression inside `{...}`", NULL, NULL},
+        {1, 2, 1, 2, "E0163", "expected an expression",
+         "write a literal, name, call, list, map, or struct literal", NULL, NULL},
+        {5, 22, 5, 52, "E0256", "cannot interpolate [i64]",
+         types, NULL, NULL},
+        {5, 22, 5, 52, "E0256", "cannot interpolate !i64",
+         types, NULL, NULL},
+        {5, 22, 5, 52, "E0256", "cannot interpolate fn() -> i64",
+         types, NULL, NULL},
+        {5, 5, 5, 52, "E0301", "expected i64, got str",
+         "convert the value with `i64.parse(...)`, or change the declared type to `str`", "i64", "str"},
+        {1, 3, 1, 3, "E0161", "expected `:` in map literal",
+         "insert `:`", NULL, NULL},
+        {1, 4, 1, 4, "E0163", "expected an expression",
+         "write a literal, name, call, list, map, or struct literal", NULL, NULL},
+        {1, 1, 1, 6, "E0163", "`match` is a statement, not an expression",
+         "declare a typed mutable binding (e.g. `var n: i64 = 0`) before a standalone "
+         "match, then assign to it in each arm", NULL, NULL},
+        {1, 22, 1, 23, "E0147", "missing type on match payload `value`",
+         "write `Ok(value: Type)`", NULL, NULL},
+        {1, 1, 1, 17, "E0234", "`?` requires the enclosing function to return `!T`",
+         "change the return type to `!void` or another `!T`", NULL, NULL}
+    };
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, valid_interp, CHECK);
+    assert(!c.diagnostics.count);
+    check(&c, "fn main() -> !void { \"{fs.read(\"x\")?}\" }", REPL);
+    assert(!c.diagnostics.count);
+    display(c.last_expr_ty, "str");
+    check(&c, "fn main() -> !void { \"{fs.read(\"x\")}\" }", REPL);
+    assert(c.diagnostics.count == 1);
+    same(c.diagnostics.items[0].message, "cannot interpolate !str");
+    display(c.last_expr_ty, "str");
+    rdc_checker_free(&c);
+    check_diagnostics(invalid_interp, want, COUNT(want));
+}
+
 static void repl_and_unsupported(void) {
     const char source[] =
         "struct Row { id: i64 }\nfn main() -> !void {\n"
@@ -753,10 +834,10 @@ static void repl_and_unsupported(void) {
     assert(rdc_check_program(&c, &recovered, false) == RDC_CHECK_UNIMPLEMENTED);
     assert(c.last_expr_ty == saved && c.diagnostics.count == 1);
     const char *unsupported[] = {
-        "if true {} else if false { task.join(h) }", "while false { print(\"{x}\") }",
+        "if true {} else if false { task.join(h) }", "while false { print(\"{task.join(h)}\") }",
         "for i: i64 in 1..2 where task.join(h) {}", "for x: i64 in [] { [1].sort_by(f) }",
-        "match true { true => task.join(h) }", "match true { _ => { print(\"{x}\") } }",
-        "print(\"{x}\")", "task.spawn(f, 1)", "task.map(xs, f)",
+        "match true { true => task.join(h) }", "match true { _ => { print(\"{task.map(xs, f)}\") } }",
+        "print(\"{}{[1].sort_by(f)}\")", "task.spawn(f, 1)", "task.map(xs, f)",
         "task.join(h)", "[1].sort_by(f)"
     };
     for (size_t i = 0; i < COUNT(unsupported); ++i) {
@@ -885,6 +966,7 @@ int main(void) {
     match_diagnostics();
     matches();
     deep_match();
+    interpolation();
     repl_and_unsupported();
     large_body();
 #ifdef RDC_TEST_ALLOC
@@ -894,6 +976,8 @@ int main(void) {
     body_failures(valid_loops, false, 0);
     body_failures(invalid_match, false, 21);
     body_failures(valid_match, false, 0);
+    body_failures(invalid_interp, false, 16);
+    body_failures(valid_interp, false, 0);
     body_failures("fn only(a: i64) -> ![str] { a = false }", false, 4);
     body_failures("fn main() -> !void {\n"
                   "let xs: [[str]] = []\nvar m: {str: [str]} = {}\n"
