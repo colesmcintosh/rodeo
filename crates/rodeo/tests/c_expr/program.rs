@@ -1,9 +1,18 @@
 use super::{block::block, build, record, ty};
 use rodeo::ast::{Field, Item};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+struct Scratch<'a>(&'a Path);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.0);
+    }
+}
 
 fn fields(out: &mut String, fields: &[Field]) {
     for f in fields {
@@ -34,7 +43,7 @@ pub(super) fn item_record(out: &mut String, item: &Item) {
     }
 }
 
-fn compare(probe: &Path, src: &str) {
+fn compare(probe: &Path, src: &str, want: i32, transcript: &mut String) {
     let lexed = rodeo::lexer::lex("program", src);
     assert!(lexed.diagnostics.is_empty(), "{src:?}");
     let parsed = rodeo::parser::parse("program", lexed.tokens);
@@ -47,19 +56,24 @@ fn compare(probe: &Path, src: &str) {
         let tag = format!("{}\t{}\t{}", d.code, d.message, d.fix);
         record(&mut expected, d.span, &tag);
     }
+    assert_eq!(status, want, "{src:?}");
     check_stdin(probe, src, &expected, status);
+    // Hash the Rust records, independently of the C probe's output.
+    write!(transcript, "{src}\0{status}\0{expected}\0").unwrap();
 }
 
 pub(super) fn check_stdin(probe: &Path, src: &str, expected: &str, status: i32) {
     let mut child = Command::new(probe)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let bytes = src.as_bytes();
     child.stdin.take().unwrap().write_all(bytes).unwrap();
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(status), "{src:?} {output:?}");
+    assert!(output.stderr.is_empty(), "{src:?} {output:?}");
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual, expected, "{src:?}");
 }
@@ -73,6 +87,7 @@ fn c_programs_match_reference() {
         .as_nanos();
     let work = std::env::temp_dir().join(format!("rodeo-program-{}-{now}", std::process::id()));
     fs::create_dir(&work).unwrap();
+    let _cleanup = Scratch(&work);
     let tests = work.join("tests");
     let sources = ["block.c", "program.c", "tests/program.c"];
     build(&root, &sources, &tests);
@@ -81,55 +96,42 @@ fn c_programs_match_reference() {
     let sources = ["block.c", "program.c", "tests/program_dump.c"];
     build(&root, &sources, &probe);
 
+    let mut transcript = String::new();
     for file in super::FILES.lines() {
-        compare(&probe, &fs::read_to_string(root.join(file)).unwrap());
+        let src = fs::read_to_string(root.join(file)).unwrap();
+        compare(&probe, &src, 0, &mut transcript);
     }
-    for src in [
-        "",
-        "\n// 🐴\r\n",
-        "// 🐴\r\nstruct S { x: T y: ![mod.Row<A, B>], z:\n{str: i64} }",
-        "struct Empty {}enum E {}fn f() -> void {}",
-        "enum E { None() One(x: !T) Pair(\na: T,\nb: [{str: U}],\n), }",
-        "fn f(\nx: ![T], y: mod.U<V>,\n) ->\n!T { return x[0] }",
-        "enum E { A B(x: T) }\nfn f(e: E) -> T { match e { B(x: T) => return x, A => f(e) } }",
-        "let x: i64 = 1\nreturn x\nstruct S {}",
-        "struct enum fn",
-        "struct S ( x: T ) enum X {}",
-        "struct S { , }",
-        "struct S { x T } fn kept() -> T {}",
-        "struct S { x: T",
-        "enum E ( X )",
-        "enum E { 1 }",
-        "enum E { X(0: T) }",
-        "enum E { X(v T) }",
-        "enum E { X(v: T w: U) }",
-        "enum E { X(v: T)",
-        "fn f -> void {}",
-        "fn f(1: i64) -> void {}",
-        "fn f(x T) -> void {}",
-        "fn f(x: T y: U) -> void {}",
-        "fn f() T {} fn kept() -> void {}",
-        "fn f() -> Bad. {} struct Next {}",
-        "fn f() -> void\n{ return }\nfn g() -> void {}",
-        "fn f() -> T {let x = 1\nreturn x} bad enum E { A }",
-        "fn f() -> void { if flag { return }",
-        "fn f() -> void { let n: T = match x { _ => 1 } }\nstruct S { z: } enum E {}",
-        "struct S { a: [T } enum E { A(v: {str T}) } fn f() -> void {return}",
-    ] {
-        compare(&probe, src);
+    for line in include_str!("program_cases.txt").lines() {
+        let (status, source) = line.split_once(':').unwrap();
+        let src = source.replace(r"\r", "\r").replace(r"\n", "\n");
+        compare(&probe, &src, status.parse().unwrap(), &mut transcript);
     }
 
-    std::thread::Builder::new()
+    let transcript = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
             let limit = "!".repeat(255);
-            compare(&probe, &format!("fn f() -> {limit}T {{}}"));
+            let valid = format!("fn f() -> {limit}T {{}}");
+            compare(&probe, &valid, 0, &mut transcript);
             let second = format!("fn g() -> {limit}T {{}} struct S {{}}");
             let src = format!("fn f() -> !{limit}T {{}} {second}");
-            compare(&probe, &src);
+            compare(&probe, &src, 1, &mut transcript);
+            transcript
         })
         .unwrap()
         .join()
         .unwrap();
-    fs::remove_dir_all(work).unwrap();
+
+    fs::write(work.join("program.out"), transcript).unwrap();
+    let manifest = root.join("crates/rodeo/tests/c_expr/program.sha256");
+    let verify = |tool: &str, args: &[&str]| {
+        Command::new(tool)
+            .args(args)
+            .arg("-c")
+            .arg(&manifest)
+            .current_dir(&work)
+            .status()
+    };
+    let result = verify("sha256sum", &[]).or_else(|_| verify("shasum", &["-a", "256"]));
+    assert!(result.unwrap().success());
 }
