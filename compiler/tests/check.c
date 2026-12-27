@@ -1,6 +1,6 @@
 /* From the repository root, with CFLAGS="-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror":
  * src="compiler/lexer.c compiler/expr.c compiler/block.c compiler/diagnostic.c"
- * src="$src compiler/types.c compiler/scopes.c compiler/methods.c"
+ * src="$src compiler/types.c compiler/builtins.c compiler/scopes.c compiler/methods.c"
  * cc $CFLAGS $src compiler/check.c compiler/tests/check.c -o check-test
  * cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -c compiler/check.c -o check.o
  * cc $CFLAGS -DRDC_TEST_ALLOC $src check.o compiler/tests/check.c -o check-fail-test
@@ -692,7 +692,7 @@ static void rollback(const char *source, size_t diagnostics, RdcTyKind result) {
         RdcChecker c = {.file = TEXT("a.rd")};
         const RdcTy *saved = check(&c, "[[1], false]", RDC_CHECK_OK);
         assert(c.diagnostics.count == 1);
-        struct RdcCheckText *text = c.storage;
+        struct RdcCheckStorage *text = c.storage;
         struct RdcCheckType *types = c.types;
         const RdcTy *ty = &integer;
         calls = 0;
