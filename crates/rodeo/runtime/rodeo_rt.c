@@ -1223,12 +1223,33 @@ static RdVal entry_of(const char *path) {
     return entry_vals(path, ok && S_ISREG(st.st_mode), ok && S_ISDIR(st.st_mode), ok ? (int64_t)st.st_size : 0);
 }
 
-static void walk_into(RdVal list, const char *path, int known_dir) {
+/* Keep only entry pointers while walking. Growing a boxed list in the
+ * arena would retain every superseded buffer for the rest of the run. */
+typedef struct {
+    RdStruct **items;
+    size_t len, cap;
+} WalkEntries;
+
+static void walk_push(WalkEntries *entries, RdVal entry) {
+    if (entries->len == entries->cap) {
+        /* The final boxed array must fit rd_alloc_unlocked's ~7u mask.
+         * Its elements are larger than the temporary pointers. */
+        if (entries->cap > (size_t)~7u / sizeof(RdVal) / 2) rd_abort("out of memory");
+        size_t cap = entries->cap ? entries->cap * 2 : 4;
+        RdStruct **items = realloc(entries->items, cap * sizeof(*items));
+        if (!items) rd_abort("out of memory");
+        entries->items = items;
+        entries->cap = cap;
+    }
+    entries->items[entries->len++] = entry.as.st;
+}
+
+static void walk_into(WalkEntries *entries, const char *path, int known_dir) {
     struct stat st;
     int have_stat = stat(path, &st) == 0;
     if (!known_dir) {
-        rd_list_push(
-            list,
+        walk_push(
+            entries,
             entry_vals(
                 path,
                 have_stat && S_ISREG(st.st_mode),
@@ -1238,7 +1259,7 @@ static void walk_into(RdVal list, const char *path, int known_dir) {
         );
         if (!have_stat || !S_ISDIR(st.st_mode)) return;
     } else {
-        rd_list_push(list, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
+        walk_push(entries, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
     }
     DIR *d = opendir(path);
     if (!d) return;
@@ -1249,33 +1270,32 @@ static void walk_into(RdVal list, const char *path, int known_dir) {
         snprintf(child, sizeof child, "%s/%s", path, ent->d_name);
 #ifdef DT_DIR
         if (ent->d_type == DT_DIR) {
-            walk_into(list, child, 1);
+            walk_into(entries, child, 1);
             continue;
         }
         if (ent->d_type == DT_REG) {
             struct stat cst;
             int ok = stat(child, &cst) == 0;
-            rd_list_push(list, entry_vals(child, 1, 0, ok ? (int64_t)cst.st_size : 0));
+            walk_push(entries, entry_vals(child, 1, 0, ok ? (int64_t)cst.st_size : 0));
             continue;
         }
         if (ent->d_type != DT_UNKNOWN) {
             struct stat cst;
             int ok = stat(child, &cst) == 0;
-            rd_list_push(list, entry_vals(child, 0, 0, ok ? (int64_t)cst.st_size : 0));
+            walk_push(entries, entry_vals(child, 0, 0, ok ? (int64_t)cst.st_size : 0));
             continue;
         }
 #endif
-        walk_into(list, child, 0);
+        walk_into(entries, child, 0);
     }
     closedir(d);
 }
 
 static int entry_path_cmp(const void *a, const void *b) {
-    const RdVal *x = (const RdVal *)a;
-    const RdVal *y = (const RdVal *)b;
-    RdVal px = rd_struct_get(*x, "path");
-    RdVal py = rd_struct_get(*y, "path");
-    return strcmp(px.as.s.ptr, py.as.s.ptr);
+    const RdStruct *x = *(RdStruct *const *)a;
+    const RdStruct *y = *(RdStruct *const *)b;
+    /* entry_vals always puts the NUL-terminated path first. */
+    return strcmp(x->fields[0].as.s.ptr, y->fields[0].as.s.ptr);
 }
 
 RdVal rd_fs_walk(RdVal path) {
@@ -1283,9 +1303,20 @@ RdVal rd_fs_walk(RdVal path) {
     struct stat st;
     const char *cp = rd_cstr(p);
     if (stat(cp, &st) != 0) return io_err("cannot walk", cp);
+    WalkEntries entries = {0};
+    walk_into(&entries, cp, S_ISDIR(st.st_mode));
+    qsort(entries.items, entries.len, sizeof(*entries.items), entry_path_cmp);
+
     RdVal list = rd_list_new();
-    walk_into(list, cp, S_ISDIR(st.st_mode));
-    qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), entry_path_cmp);
+    RdList *l = list.as.list;
+    l->data = rd_alloc(entries.cap * sizeof(*l->data));
+    l->cap = (int64_t)entries.cap;
+    l->len = (int64_t)entries.len;
+    for (size_t i = 0; i < entries.len; i++) {
+        l->data[i].tag = RD_STRUCT;
+        l->data[i].as.st = entries.items[i];
+    }
+    free(entries.items);
     return rd_ok(list);
 }
 
