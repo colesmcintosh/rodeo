@@ -666,8 +666,8 @@ static void members(void) {
     char source[] = "{\"k\": [make()]}.get_or";
     const RdcTy *method = check(&c, source, RDC_CHECK_OK);
     memset(source, 0, sizeof source);
-    check(&c, "S { bad: !1, xs: task.join(h) }", RDC_CHECK_UNIMPLEMENTED);
-    check(&c, "Pair(other: 1, xs: task.join(h))", RDC_CHECK_UNIMPLEMENTED);
+    check(&c, "S { bad: !1, xs: [1].sort_by(f) }", RDC_CHECK_UNIMPLEMENTED);
+    check(&c, "Pair(other: 1, xs: [1].sort_by(f))", RDC_CHECK_UNIMPLEMENTED);
     assert(!c.diagnostics.count);
     assert(method->kind == RDC_TY_FN && method->as.fn.count == 2);
     assert(method->as.fn.params[0].kind == RDC_TY_STR);
@@ -811,19 +811,75 @@ static void long_interpolation(void) {
     rdc_checker_free(&c);
 }
 
+static void tasks(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    globals(&c);
+    const RdcTy list = {RDC_TY_LIST, .as.inner = &integer};
+    const RdcTy result = {RDC_TY_RESULT, .as.inner = &list};
+    const RdcTy fn = {RDC_TY_FN, .as.fn = {&list, 1, &result}};
+    assert(rdc_scopes_declare(&c.functions, TEXT("worker"), &fn, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("worker"), &integer, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("local"), &fn, false) == RDC_DECLARE_OK);
+    typed(&c, "task.spawn(worker, [])", NULL, "task.Handle<![i64]>");
+    typed(&c, "task.join(task.spawn(worker, []))?", NULL, "[i64]");
+    typed(&c, "task.map([[1], []], worker)", NULL, "[![i64]]");
+    typed(&c, "task.map<Missing>(xs: [[1]], f: worker, n: 1)[0]?[0]", NULL, "i64");
+    typed(&c, "task.spawn(Ok, 1)", NULL, "task.Handle<!unknown>");
+    typed(&c, "task.join(task.spawn(print, \"a\"))", NULL, "void");
+    assert(!c.diagnostics.count);
+    /* The result type survives a known callback's arity error. A bad
+     * callback prevents checking the spawn input or checking list shape. */
+    typed(&c, "task.spawn(make, !1)", NULL, "task.Handle<S>");
+    typed(&c, "task.map([1], make)", NULL, "[S]");
+    typed(&c, "task.spawn(local, !1)", NULL, "task.Handle");
+    typed(&c, "task.map(1, local)", NULL, "unknown");
+    typed(&c, "task.join(task.spawn((worker), !1))", NULL, "unknown");
+    typed(&c, "task.join(!1, !1)", NULL, "unknown");
+    typed(&c, "task.map(!1)", NULL, "unknown");
+    typed(&c, "task.spawn()", NULL, "task.Handle");
+    const char *codes[] = {"E0249", "E0249", "E0221", "E0221", "E0248", "E0242", "E0250", "E0247"};
+    assert(c.diagnostics.count == COUNT(codes));
+    for (size_t i = 0; i < COUNT(codes); ++i) field(c.diagnostics.items[i].code, codes[i]);
+    rdc_checker_free(&c);
+}
+
+static void large_tasks(void) {
+    enum { count = 10000, depth = 60 };
+    static char source[2 * count + 64] = "task.map([";
+    RdcChecker c = {0};
+    const RdcTy fn = {RDC_TY_FN, .as.fn = {&integer, 1, &integer}};
+    assert(rdc_scopes_declare(&c.functions, TEXT("worker"), &fn, false) == RDC_DECLARE_OK);
+    char *p = source + strlen(source);
+    for (size_t i = 0; i < count; ++i) memcpy(p + i * 2, "1,", 2);
+    strcpy(p + 2 * count, "], worker, 8)");
+    typed(&c, source, NULL, "[i64]");
+    const char nest[] = "task.join(task.spawn(worker, ";
+    p = source;
+    for (size_t i = 0; i < depth; ++i) {
+        memcpy(p, nest, sizeof nest - 1);
+        p += sizeof nest - 1;
+    }
+    *p++ = '1';
+    memset(p, ')', 2 * depth);
+    p[2 * depth] = 0;
+    typed(&c, source, NULL, "i64");
+    assert(!c.diagnostics.count);
+    rdc_checker_free(&c);
+}
+
 static void unsupported(void) {
     RdcChecker c = {.file = TEXT("a.rd")};
     check(&c, "1 || 1", RDC_CHECK_OK);
     assert(c.diagnostics.count == 2);
     assert(rdc_scopes_declare(&c.variants, TEXT("Some"), &unknown, false) == RDC_DECLARE_OK);
-    const char *cases[] = {"task.join(h).y", "x[task.join(h).a]", "task.join(h).y?",
-                           "x(Ok(task.join(h).b))", "[[1], [task.join(h).a]]",
-                           "{\"x\": task.join(h).a}", "\"{}{[1]}{task.join(h)}\"",
-                           "\"{[1].sort_by(f)}\"", "(-false) + task.join(h).a",
-                           "Some(x: 1)", "Ok(Some(x: 1))", "Err(task.join(h).b)",
-                           "task.spawn(f, 1)", "task.map(x, f)", "task.join(x)",
-                           "json.parse<[!Bad]>(task.join(h).x)", "[1].sort_by(f)", "(task.join(h).y)()",
-                           "[1].push(a: !1, b: task.join(h))"};
+    const char *cases[] = {"xs.sort_by(f).y", "x[xs.sort_by(f).a]", "xs.sort_by(f).y?",
+                           "x(Ok(xs.sort_by(f).b))", "[[1], [xs.sort_by(f).a]]",
+                           "{\"x\": xs.sort_by(f).a}", "\"{}{[1]}{task.join(xs.sort_by(f))}\"",
+                           "\"{[1].sort_by(f)}\"", "(-false) + xs.sort_by(f).a",
+                           "Some(x: 1)", "Ok(Some(x: 1))", "Err(xs.sort_by(f).b)",
+                           "task.map(xs.sort_by(f), f, !1)", "task.join(xs.sort_by(f))",
+                           "json.parse<[!Bad]>(xs.sort_by(f).x)", "[1].sort_by(f)", "(xs.sort_by(f).y)()",
+                           "[1].push(a: !1, b: xs.sort_by(f))"};
     for (size_t i = 0; i < COUNT(cases); ++i) {
         check(&c, cases[i], RDC_CHECK_UNIMPLEMENTED);
         assert(c.diagnostics.count == 2 && !c.types);
@@ -937,6 +993,8 @@ int main(void) {
     nested_fields();
     interpolation();
     long_interpolation();
+    tasks();
+    large_tasks();
     unsupported();
 #ifdef RDC_TEST_ALLOC
     failures();
@@ -958,6 +1016,11 @@ int main(void) {
     rollback_with("({\"k\": [make()]}.get_or)(\"k\", [])[0].xs.push", 1, RDC_TY_FN, true);
     rollback_with("Error(\"x\").bad", 2, RDC_TY_UNKNOWN, true);
     rollback_with("No.Type { x: [] }", 2, RDC_TY_UNKNOWN, true);
+    rollback_with("task.join(task.spawn(str, [1]))", 1, RDC_TY_STR, true);
+    rollback_with("task.map([1], print, false)", 3, RDC_TY_LIST, true);
+    rollback_with("task.spawn(make, !1)", 2, RDC_TY_HANDLE, true);
+    rollback_with("task.map([], missing, !1)", 5, RDC_TY_UNKNOWN, true);
+    rollback_with("task.join(task.map([1], str))", 2, RDC_TY_UNKNOWN, true);
 #endif
     return 0;
 }
