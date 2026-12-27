@@ -152,7 +152,7 @@ fn compare(probe: &Path, src: &str) {
 }
 
 fn compare_bodies(root: &Path, probe: &Path) {
-    for file in super::FILES {
+    for file in super::FILES.lines() {
         let src = fs::read_to_string(root.join(file)).unwrap();
         let lexed = rodeo::lexer::lex(file, &src);
         assert!(lexed.diagnostics.is_empty(), "{file}");
