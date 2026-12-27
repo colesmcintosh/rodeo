@@ -1509,6 +1509,37 @@ RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { (void)url; (v
 
 typedef RdVal (*RdFn1)(RdVal);
 
+/* Like the main arena, worker blocks live for the process (SPEC §11).
+ * Results, mutated arguments and unjoined children can all refer to them.
+ * Give a new worker exclusive use of one block's unused tail. Never reset
+ * len or touch existing allocations, even for a scalar task result. */
+static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
+static ArenaBlock *worker_blocks;
+
+static void worker_enter(void) {
+    pthread_mutex_lock(&worker_lock);
+    arena_head = worker_blocks;
+    if (arena_head) {
+        worker_blocks = arena_head->next;
+        arena_head->next = NULL;
+    }
+    pthread_mutex_unlock(&worker_lock);
+}
+
+static void worker_leave(void) {
+    if (arena_head) {
+        ArenaBlock *last = arena_head;
+        while (last->next) last = last->next;
+        pthread_mutex_lock(&worker_lock);
+        last->next = worker_blocks;
+        worker_blocks = arena_head;
+        pthread_mutex_unlock(&worker_lock);
+        arena_head = NULL;
+        arena_last = NULL;
+        arena_last_n = 0;
+    }
+}
+
 typedef struct {
     pthread_t thread;
     RdFn1 fn;
@@ -1519,8 +1550,10 @@ typedef struct {
 
 static void *task_trampoline(void *p) {
     RdTask *t = (RdTask *)p;
+    worker_enter();
     t->result = t->fn(t->arg);
     t->done = 1;
+    worker_leave();
     return NULL;
 }
 
@@ -1553,13 +1586,18 @@ typedef struct {
     atomic_llong next;
 } RdMapJob;
 
-static void *map_worker(void *p) {
-    RdMapJob *job = (RdMapJob *)p;
+static void map_items(RdMapJob *job) {
     for (;;) {
         int64_t i = (int64_t)atomic_fetch_add(&job->next, 1);
         if (i >= job->n) break;
         job->out[i] = job->fn(job->in[i]);
     }
+}
+
+static void *map_worker(void *p) {
+    worker_enter();
+    map_items(p);
+    worker_leave();
     return NULL;
 }
 
@@ -1589,12 +1627,9 @@ RdVal rd_task_map(RdVal list, RdFn1 fn, RdVal workers) {
         if (pthread_create(&threads[i], NULL, map_worker, &job) != 0) break;
         started++;
     }
-    if (started == 0) {
-        map_worker(&job);
-    } else {
-        for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
-        map_worker(&job);
-    }
+    for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
+    /* The fallback runs on the caller's existing arena, possibly nested. */
+    map_items(&job);
     for (int64_t i = 0; i < n; i++) rd_list_push(out, results[i]);
     return out;
 }
@@ -2443,7 +2478,7 @@ static void disp_val(FILE *f, RdVal v) {
             fputc('[', f);
             for (int64_t i = 0; i < v.as.list->len; i++) {
                 if (i) fputs(", ", f);
-                disp_val(f, v.as.list->data[i]);
+                disp_val(f, rd_list_get(v, rd_i64(i)));
             }
             fputc(']', f);
             break;

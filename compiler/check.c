@@ -1,4 +1,7 @@
 #include "check.h"
+#include "methods.h"
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,6 +22,29 @@ struct RdcCheckText {
     char bytes[];
 };
 
+struct RdcCheckType {
+    struct RdcCheckType *next;
+    RdcTy ty;
+};
+
+static RdcCheckStatus save_type(RdcChecker *c, RdcTy ty, const RdcTy **out) {
+    struct RdcCheckType *node = malloc(sizeof *node);
+    if (!node) return RDC_CHECK_NO_MEMORY;
+    node->next = c->types;
+    node->ty = ty;
+    c->types = node;
+    *out = &node->ty;
+    return RDC_CHECK_OK;
+}
+
+static void discard_types(RdcChecker *c, struct RdcCheckType *mark) {
+    while (c->types != mark) {
+        struct RdcCheckType *p = c->types;
+        c->types = p->next;
+        free(p);
+    }
+}
+
 static void discard_text(RdcChecker *c, struct RdcCheckText *mark) {
     while (c->storage != mark) {
         struct RdcCheckText *p = c->storage;
@@ -32,6 +58,7 @@ void rdc_checker_free(RdcChecker *c) {
     rdc_scopes_free(&c->variants);
     rdc_scopes_free(&c->functions);
     discard_text(c, NULL);
+    discard_types(c, NULL);
     free(c->diagnostics.items);
     *c = (RdcChecker){0};
 }
@@ -126,9 +153,10 @@ static bool equal(RdcText a, RdcText b) {
     return a.len == b.len && (!a.len || !memcmp(a.data, b.data, a.len));
 }
 
-/* Lexer identifiers are ASCII. The reference keeps only distances below
- * three. Skip equal prefixes and recurse at most twice on edits. */
+/* Lexer identifiers are ASCII. Skip equal prefixes and bound edits by
+ * the reference cutoffs (three for names, eight for stdlib members). */
 static size_t distance(RdcText a, RdcText b, size_t limit) {
+    if ((a.len > b.len ? a.len - b.len : b.len - a.len) >= limit) return limit;
     while (a.len && b.len && *a.data == *b.data) {
         ++a.data;
         ++b.data;
@@ -148,6 +176,12 @@ static size_t distance(RdcText a, RdcText b, size_t limit) {
 static const RdcText modules[] = {
     {"fs", 2}, {"env", 3}, {"proc", 4}, {"time", 4}, {"json", 4}, {"http", 4}, {"task", 4}
 };
+
+static bool is_module(RdcText name) {
+    for (size_t i = 0; i < COUNT(modules); ++i)
+        if (equal(name, modules[i])) return true;
+    return false;
+}
 
 static void consider(RdcText name, RdcText candidate, size_t *limit, RdcText *best) {
     size_t d = distance(name, candidate, *limit);
@@ -188,15 +222,17 @@ static RdcText name_fix(RdcChecker *c, RdcText name) {
 static RdcCheckStatus identifier(RdcChecker *c, const RdcToken *token, const RdcTy **out) {
     RdcText name = token->as.text;
     const RdcBinding *b = rdc_scopes_lookup(&c->scopes, name);
-    if (!b) b = rdc_scopes_lookup(&c->variants, name);
+    if (!b) {
+        const RdcBinding *variant = rdc_scopes_lookup(&c->variants, name);
+        if (variant && variant->ty->kind == RDC_TY_ENUM) b = variant;
+    }
     if (!b) b = rdc_scopes_lookup(&c->functions, name);
     if (b) {
         *out = b->ty;
         return RDC_CHECK_OK;
     }
     *out = &unknown;
-    for (size_t i = 0; i < COUNT(modules); ++i)
-        if (equal(name, modules[i])) return RDC_CHECK_OK;
+    if (is_module(name)) return RDC_CHECK_OK;
     /* len is the only unqualified suggest_stdlib match. */
     bool len = equal(name, TEXT("len"));
     return report(c, (RdcDiagnostic){
@@ -289,15 +325,340 @@ static RdcCheckStatus binary(RdcChecker *c, const RdcExpr *expr, const RdcTy *le
     }
 }
 
-/* The parser bounds nesting but accepts arbitrarily long left-associative
- * chains. Visit children left to right without recursing down those chains. */
+/* Collection entries consume the parser's nesting budget, unlike flat
+ * operator and postfix chains. Only recurse into these bounded children. */
+static RdcCheckStatus collection(RdcChecker *c, const RdcExpr *expr,
+                                 const RdcTy *expected, const RdcTy **out) {
+    bool map = expr->kind == RDC_EXPR_MAP;
+    RdcTyKind kind = map ? RDC_TY_MAP : RDC_TY_LIST;
+    const RdcArg *item = expr->as.sequence.args;
+    const RdcTy *key = &unknown, *value = &unknown;
+    RdcSpan span = rdc_range_span(expr->range);
+    RdcCheckStatus status;
+    if (expected && expected->kind == kind) {
+        if (map) key = expected->as.map.key;
+        value = map ? expected->as.map.value : expected->as.inner;
+    } else if (item) {
+        size_t before = c->diagnostics.count;
+        if (map) {
+            status = rdc_check_expr(c, item->key, &key);
+            if (status != RDC_CHECK_OK) return status;
+        }
+        status = rdc_check_expr(c, item->value, &value);
+        if (status != RDC_CHECK_OK) return status;
+        /* The reference checks the first entry again with its own types.
+         * Replay it if it produced diagnostics (including duplicates).
+         * A clean entry already matches. Rewalking it can double the work
+         * at every level of nested [expr][0]. */
+        if (c->diagnostics.count == before) item = item->next;
+    }
+
+    if (!expr->as.sequence.args && (map ? key : value)->kind == RDC_TY_UNKNOWN) {
+        status = report(c, (RdcDiagnostic){
+            .span = span, .code = map ? TEXT("E0226") : TEXT("E0225"),
+            .message = map ? TEXT("cannot infer the type of an empty map")
+                           : TEXT("cannot infer the type of an empty list"),
+            .fix = map ? TEXT("add a type, for example `let m: {str: i64} = {}`")
+                       : TEXT("add a type, for example `let xs: [i64] = []`")
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    if (map && key->kind != RDC_TY_STR && key->kind != RDC_TY_I64 &&
+        key->kind != RDC_TY_UNKNOWN) {
+        status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0227"),
+            .message = JOIN(c, TEXT("map keys must be str or i64, got "), display(c, key)),
+            .fix = TEXT("use `{str: V}` or `{i64: V}`")
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+
+    for (; item; item = item->next) {
+        struct RdcCheckType *mark = c->types;
+        const RdcTy *kt = NULL, *vt;
+        if (map) {
+            status = rdc_check_expr_expected(c, item->key, key, &kt);
+            if (status != RDC_CHECK_OK) return status;
+        }
+        status = rdc_check_expr_expected(c, item->value, value, &vt);
+        if (status != RDC_CHECK_OK) return status;
+        /* Check both expressions before reporting either mismatch. */
+        if (map) {
+            status = rdc_expect_ty(c, rdc_range_span(item->key->range), key, kt, TEXT("map key"));
+            if (status != RDC_CHECK_OK) return status;
+        }
+        status = rdc_expect_ty(c, rdc_range_span(item->value->range), value, vt,
+                               map ? TEXT("map value") : TEXT("list element"));
+        if (status != RDC_CHECK_OK) return status;
+        discard_types(c, mark); /* Only the inferred or expected children escape. */
+    }
+    if (expected && expected->kind == kind) {
+        *out = expected;
+        return RDC_CHECK_OK;
+    }
+    return save_type(c, map ? (RdcTy){RDC_TY_MAP, .as.map = {key, value}}
+                            : (RdcTy){RDC_TY_LIST, .as.inner = value}, out);
+}
+
+static RdcCheckStatus index_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy *base,
+                                 const RdcTy *index, const RdcTy **out) {
+    RdcSpan span = rdc_range_span(expr->as.pair.right->range);
+    if (base->kind == RDC_TY_LIST) {
+        *out = base->as.inner;
+        return rdc_expect_ty(c, span, &integer, index, TEXT("index"));
+    }
+    if (base->kind == RDC_TY_MAP) {
+        *out = base->as.map.value;
+        return rdc_expect_ty(c, span, base->as.map.key, index, TEXT("map key"));
+    }
+    *out = &unknown;
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(expr->range), .code = TEXT("E0222"),
+        .message = JOIN(c, TEXT("cannot index "), display(c, base)),
+        .fix = TEXT("index a list or map")
+    });
+}
+
+static RdcCheckStatus try_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy *operand,
+                               const RdcTy **out) {
+    RdcSpan span = rdc_range_span(expr->range);
+    if (!rdc_ty_is_result(c->current_ret)) {
+        RdcCheckStatus status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0234"),
+            .message = TEXT("`?` requires the enclosing function to return `!T`"),
+            .fix = TEXT("change the return type to `!void` or another `!T`")
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    *out = rdc_ty_result_inner(operand);
+    if (*out) return RDC_CHECK_OK;
+    *out = &unknown;
+    RdcText actual = display(c, operand);
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0235"), .expected = TEXT("!T"), .actual = actual,
+        .message = JOIN(c, TEXT("`?` needs a `!T` value, got "), actual),
+        .fix = TEXT("use `?` only on a call or value whose type is `!T`")
+    });
+}
+
+static RdcCheckStatus arity(RdcChecker *c, const RdcExpr *call, size_t count) {
+    size_t got = 0;
+    for (const RdcArg *arg = call->as.sequence.args; arg; arg = arg->next) ++got;
+    if (got == count) return RDC_CHECK_OK;
+    char a[sizeof(size_t) * CHAR_BIT + 1], b[sizeof a];
+    snprintf(a, sizeof a, "%zu", count);
+    snprintf(b, sizeof b, "%zu", got);
+    RdcText wanted = {a, strlen(a)}, actual = {b, strlen(b)};
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(call->range), .code = TEXT("E0252"),
+        .message = JOIN(c, TEXT("expected "), wanted, TEXT(" argument(s), got "), actual),
+        .fix = JOIN(c, TEXT("pass "), wanted, TEXT(" argument(s)"))
+    });
+}
+
+/* A missing signature still requires checking all argument expressions. */
+static RdcCheckStatus arguments(RdcChecker *c, const RdcExpr *call, const RdcTy *fn) {
+    if (fn) {
+        if (fn->as.fn.count > SIZE_MAX / sizeof(RdcTy)) return RDC_CHECK_NO_MEMORY;
+        RdcCheckStatus status = arity(c, call, fn->as.fn.count);
+        if (status != RDC_CHECK_OK) return status;
+    }
+    size_t i = 0;
+    for (const RdcArg *arg = call->as.sequence.args; arg; arg = arg->next, ++i) {
+        struct RdcCheckType *mark = c->types;
+        const RdcTy *param = fn && i < fn->as.fn.count ? &fn->as.fn.params[i] : NULL;
+        const RdcTy *actual;
+        RdcCheckStatus status = rdc_check_expr_expected(c, arg->value, param, &actual);
+        if (status != RDC_CHECK_OK) return status;
+        if (param) {
+            /* Labels affect the span, never the choice of parameter. */
+            RdcSpan span = rdc_range_span(arg->value->range);
+            if (arg->name) span.start = arg->name->span.start;
+            status = rdc_expect_ty(c, span, param, actual, TEXT("argument"));
+            if (status != RDC_CHECK_OK) return status;
+        }
+        discard_types(c, mark);
+    }
+    return RDC_CHECK_OK;
+}
+
+static RdcCheckStatus function_call(RdcChecker *c, const RdcExpr *call, const RdcTy *callee,
+                                    const RdcTy **out) {
+    if (callee->kind == RDC_TY_FN) {
+        *out = callee->as.fn.ret;
+        return arguments(c, call, callee);
+    }
+    *out = &unknown;
+    if (callee->kind == RDC_TY_UNKNOWN) return arguments(c, call, NULL);
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(call->range), .code = TEXT("E0246"),
+        .message = JOIN(c, TEXT("cannot call "), display(c, callee)),
+        .fix = TEXT("call a function or method")
+    });
+}
+
+/* The two string-producing special cases precede ordinary name lookup. */
+static RdcCheckStatus string_call(RdcChecker *c, const RdcExpr *call, bool json,
+                                  const RdcTy **out) {
+    const RdcArg *arg = call->as.sequence.args;
+    RdcSpan span = rdc_range_span(call->range);
+    *out = &string;
+    if (!arg || arg->next) {
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = json ? TEXT("E0237") : TEXT("E0238"),
+            .message = json ? TEXT("`json.stringify` takes one argument")
+                            : TEXT("`str` takes one argument"),
+            .fix = json ? TEXT("write `json.stringify(value)`") : TEXT("write `str(value)`")
+        });
+    }
+    const RdcTy *ty;
+    RdcCheckStatus status = rdc_check_expr(c, arg->value, &ty);
+    if (status != RDC_CHECK_OK || json || rdc_ty_is_comparable(ty)) return status;
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0239"),
+        .message = JOIN(c, TEXT("cannot convert "), display(c, ty), TEXT(" with `str(...)`")),
+        .fix = TEXT("convert i64, f64, bool, str, or Duration")
+    });
+}
+
+static bool is_ident(const RdcExpr *expr) {
+    return expr->kind == RDC_EXPR_ATOM && expr->range.first->kind == RDC_IDENT;
+}
+
+/* Resolve syntax-directed calls first. Otherwise schedule the callee or
+ * receiver on the iterative traversal stack. Only json.parse uses type args. */
+static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call,
+                                const RdcExpr **next, const RdcTy **out) {
+    const RdcExpr *callee = call->as.sequence.base;
+    bool field = callee->kind == RDC_EXPR_FIELD;
+    const RdcExpr *base = field ? callee->as.inner : callee;
+    RdcText member = field ? callee->range.last->as.text : TEXT("");
+    if (is_ident(base)) {
+        struct RdcCheckText *mark = c->storage;
+        RdcText name = base->range.first->as.text;
+        if (field) {
+            name = JOIN(c, name, TEXT("."), member);
+            if (!name.data) return RDC_CHECK_NO_MEMORY;
+        }
+        if (equal(name, TEXT("json.parse")) || equal(name, TEXT("Ok")) ||
+            equal(name, TEXT("Err")) || equal(name, TEXT("task.spawn")) ||
+            equal(name, TEXT("task.map")) || equal(name, TEXT("task.join")))
+            return RDC_CHECK_UNIMPLEMENTED;
+        if (equal(name, TEXT("str")) || equal(name, TEXT("json.stringify"))) {
+            discard_text(c, mark);
+            return string_call(c, call, field, out);
+        }
+        const RdcBinding *variant = rdc_scopes_lookup(&c->variants, name);
+        if (variant) {
+            if (variant->ty->kind != RDC_TY_ENUM) return RDC_CHECK_UNIMPLEMENTED;
+            *out = variant->ty;
+            return report(c, (RdcDiagnostic){
+                .span = rdc_range_span(call->range), .code = TEXT("E0245"),
+                .message = JOIN(c, TEXT("variant `"), name, TEXT("` has no payload")),
+                .fix = JOIN(c, TEXT("write `"), name, TEXT("` without parentheses"))
+            });
+        }
+        /* Only a qualified function bypasses lexical lookup of the base. */
+        const RdcBinding *fn = field ? rdc_scopes_lookup(&c->functions, name) : NULL;
+        discard_text(c, mark);
+        if (fn) return function_call(c, call, fn->ty, out);
+    }
+    if (equal(member, TEXT("sort_by"))) return RDC_CHECK_UNIMPLEMENTED;
+    *next = base;
+    return RDC_CHECK_OK;
+}
+
+static RdcText member_fix(RdcChecker *c, RdcText module, RdcText name) {
+    RdcText best = {0};
+    size_t limit = 8;
+    for (size_t i = 0; i < c->functions.count; ++i)
+        consider(name, c->functions.bindings[i].name, &limit, &best);
+    if (best.data) return JOIN(c, TEXT("did you mean `"), best, TEXT("`?"));
+    if (equal(name, TEXT("fs.read_text")) || equal(name, TEXT("fs.read_lines")) ||
+        equal(name, TEXT("fs.read_file"))) return TEXT("use `fs.read(path)`");
+    if (equal(name, TEXT("fs.write_text")) || equal(name, TEXT("fs.write_file")))
+        return TEXT("use `fs.write(path, contents)`");
+    if (equal(name, TEXT("proc.shell")) || equal(name, TEXT("proc.exec")))
+        return TEXT("use `proc.run([\"cmd\", \"arg\"])` with an argument list");
+    if (equal(name, TEXT("http.get_with_timeout"))) return TEXT("use `http.get_timeout(url, 5s)`");
+    if (equal(name, TEXT("time.sleep_secs")) || equal(name, TEXT("time.sleep_ms")))
+        return TEXT("use `time.sleep(1s)` with a duration literal");
+    return JOIN(c, TEXT("use a declared `"), module, TEXT("` function"));
+}
+
+static RdcCheckStatus method_call(RdcChecker *c, const RdcExpr *call, const RdcTy *recv,
+                                  size_t before, const RdcTy **out) {
+    const RdcExpr *field = call->as.sequence.base;
+    const RdcExpr *base = field->as.inner;
+    RdcText name = field->range.last->as.text;
+    RdcMethodSig sig;
+    if (rdc_method_sig(recv, name, &sig)) {
+        RdcTy fn = {RDC_TY_FN, .as.fn = {sig.params, sig.count, &sig.ret}};
+        RdcCheckStatus status = arguments(c, call, &fn);
+        if (status != RDC_CHECK_OK) return status;
+        return save_type(c, sig.ret, out);
+    }
+    *out = &unknown;
+    RdcCheckStatus status = RDC_CHECK_OK;
+    if (recv->kind != RDC_TY_UNKNOWN) {
+        status = report(c, (RdcDiagnostic){
+            .span = rdc_range_span(call->range), .code = TEXT("E0258"),
+            .message = JOIN(c, TEXT("`"), display(c, recv), TEXT("` has no method `"),
+                            name, TEXT("`")),
+            .fix = TEXT("use a method that exists on this type, such as `len()` or `push()`")
+        });
+    } else if (is_ident(base) && is_module(base->range.first->as.text)) {
+        RdcText module = base->range.first->as.text;
+        RdcText q = JOIN(c, module, TEXT("."), name);
+        if (!q.data) return RDC_CHECK_NO_MEMORY;
+        status = report(c, (RdcDiagnostic){
+            .span = rdc_range_span(field->range), .code = TEXT("E0224"),
+            .message = JOIN(c, TEXT("unknown stdlib member `"), q, TEXT("`")),
+            .fix = member_fix(c, module, q)
+        });
+    } else {
+        /* Rust falls back to checking the field, rechecking its unknown
+         * base. Replay that range of diagnostics without recursive descent. */
+        size_t end = c->diagnostics.count;
+        for (size_t i = before; i < end; ++i) {
+            status = report(c, c->diagnostics.items[i]);
+            if (status != RDC_CHECK_OK) return status;
+        }
+    }
+    if (status != RDC_CHECK_OK) return status;
+    return arguments(c, call, NULL);
+}
+
+/* Visit children left to right without recursing down unbounded chains. */
 typedef struct {
     const RdcExpr *expr;
     const RdcTy *left;
+    size_t before;
 } Frame;
 
+/* Each successive method on an unknown result doubles the receiver's
+ * diagnostics. Reject an unrepresentable array before expanding the chain. */
+static bool replay_fits(const Frame *stack, size_t depth, size_t count) {
+    size_t added = count - stack[depth - 1].before;
+    if (!added) return true;
+    while (depth) {
+        const RdcExpr *call = stack[--depth].expr;
+        if (call->kind != RDC_EXPR_CALL || call->as.sequence.base->kind != RDC_EXPR_FIELD)
+            break;
+        if (added > SIZE_MAX / sizeof(RdcDiagnostic) / 2) return false;
+        added *= 2;
+    }
+    return true;
+}
+
 RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **out) {
+    return rdc_check_expr_expected(c, expr, NULL, out);
+}
+
+RdcCheckStatus rdc_check_expr_expected(RdcChecker *c, const RdcExpr *expr,
+                                       const RdcTy *expected, const RdcTy **out) {
     struct RdcCheckText *mark = c->storage;
+    struct RdcCheckType *type_mark = c->types;
     size_t count = c->diagnostics.count;
     Frame *stack = NULL;
     size_t depth = 0, capacity = 0;
@@ -308,7 +669,20 @@ RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **
             expr = expr->as.inner;
             continue;
         }
-        if (expr->kind == RDC_EXPR_UNARY || expr->kind == RDC_EXPR_BINARY) {
+        bool single = expr->kind == RDC_EXPR_UNARY || expr->kind == RDC_EXPR_TRY;
+        const RdcExpr *next = NULL;
+        if (single) next = expr->as.inner;
+        else if (expr->kind == RDC_EXPR_BINARY || expr->kind == RDC_EXPR_INDEX)
+            next = expr->as.pair.left;
+        else if (expr->kind == RDC_EXPR_CALL)
+            status = begin_call(c, expr, &next, &ty);
+        else if (expr->kind == RDC_EXPR_ATOM)
+            status = atom(c, expr->range.first, &ty);
+        else if (expr->kind == RDC_EXPR_LIST || expr->kind == RDC_EXPR_MAP)
+            status = collection(c, expr, expected, &ty);
+        else status = RDC_CHECK_UNIMPLEMENTED;
+        if (status != RDC_CHECK_OK) break;
+        if (next) {
             if (depth == capacity) {
                 Frame *p = grow(stack, &capacity, sizeof *p);
                 if (!p) {
@@ -317,23 +691,31 @@ RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **
                 }
                 stack = p;
             }
-            stack[depth++] = (Frame){expr, NULL};
-            expr = expr->kind == RDC_EXPR_UNARY ? expr->as.inner : expr->as.pair.left;
+            stack[depth++] = (Frame){expr, NULL, c->diagnostics.count};
+            expr = next;
+            expected = NULL;
             continue;
         }
-        if (expr->kind != RDC_EXPR_ATOM) {
-            status = RDC_CHECK_UNIMPLEMENTED;
-            break;
-        }
-        status = atom(c, expr->range.first, &ty);
         while (status == RDC_CHECK_OK && depth) {
             Frame *frame = &stack[depth - 1];
             if (frame->expr->kind == RDC_EXPR_UNARY) {
                 status = unary(c, frame->expr, ty, &ty);
+            } else if (frame->expr->kind == RDC_EXPR_TRY) {
+                status = try_expr(c, frame->expr, ty, &ty);
+            } else if (frame->expr->kind == RDC_EXPR_CALL) {
+                if (frame->expr->as.sequence.base->kind != RDC_EXPR_FIELD)
+                    status = function_call(c, frame->expr, ty, &ty);
+                else if (ty->kind == RDC_TY_UNKNOWN && !replay_fits(stack, depth, c->diagnostics.count))
+                    status = RDC_CHECK_NO_MEMORY;
+                else
+                    status = method_call(c, frame->expr, ty, frame->before, &ty);
             } else if (!frame->left) {
                 frame->left = ty;
                 expr = frame->expr->as.pair.right;
+                expected = frame->expr->kind == RDC_EXPR_BINARY ? ty : NULL;
                 break;
+            } else if (frame->expr->kind == RDC_EXPR_INDEX) {
+                status = index_expr(c, frame->expr, frame->left, ty, &ty);
             } else {
                 status = binary(c, frame->expr, frame->left, ty, &ty);
             }
@@ -345,6 +727,7 @@ RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **
     if (status != RDC_CHECK_OK) {
         c->diagnostics.count = count;
         discard_text(c, mark);
+        discard_types(c, type_mark);
         ty = NULL;
     }
     *out = ty;
