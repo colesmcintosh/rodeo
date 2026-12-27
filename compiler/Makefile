@@ -8,10 +8,12 @@ runtime = ../crates/rodeo/runtime
 # Register each suite here. Helpers have their own build and run rules below.
 components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
-helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
 components += fmt
-helpers += fmt_alloc.c fmt_probe.c
+helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
+components += optimizer_native
+helpers += native_probe.c
 sources := $(addsuffix .c,$(components))
+helpers += fmt_alloc.c fmt_probe.c
 registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
               $(addprefix tests/,$(sources) $(helpers))
 unregistered := $(filter-out $(registered),$(wildcard *.c *.h tests/*.c))
@@ -109,6 +111,20 @@ $(out)/snap-oom: snap.c snap.h tests/snap.c | $(out)
 	$(compile) -Dmalloc=fail_alloc -c snap.c -o $(out)/snap-oom.o
 	$(compile) -DFAIL_ALLOC tests/snap.c $(out)/snap-oom.o $(LDFLAGS) $(LDLIBS) -o $@
 
+$(out)/test-fmt: $(block_parser) program.c
+
+.PHONY: test-formatting
+test: test-formatting
+test-formatting: fmt.c fmt.h tests/fmt_probe.c tests/fmt_alloc.c $(block_parser) program.c | $(out)
+	$(compile) $(filter %.c,$(block_parser)) program.c fmt.c tests/fmt_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/fmt
+	$(out)/fmt < ../examples/json_repo.rodeo > $(out)/fmt.out
+	cmp ../examples/json_repo.rodeo $(out)/fmt.out
+	$(out)/fmt < $(out)/fmt.out > $(out)/fmt-again.out
+	cmp $(out)/fmt.out $(out)/fmt-again.out
+	$(compile) -Drealloc=rdc_test_realloc -c fmt.c -o $(out)/fmt-alloc.o
+	$(compile) $(filter %.c,$(block_parser)) program.c tests/fmt_alloc.c $(out)/fmt-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/fmt-alloc
+	$(out)/fmt-alloc
+
 # Binary stdout from tests/diagnostic.rs and the decoded snap_writer.c fixture.
 diagnostic_sha256 := 44eea9517085d16021ab45b4ebc82d3bc9e00181d7b76d0a8ecd573b45d72edd
 snapshot_sha256 := 2596b1c80c01cdf4e76e30273bdb71a9e6a0b47d4e8a2eab6b39c6ac87c067de
@@ -124,16 +140,14 @@ $(tests): test-%: $(out)/test-%
 $(out):
 	mkdir -p $@
 
-$(out)/test-fmt: $(block_parser) program.c
+$(out)/test-optimizer_native: $(block_parser) program.c
 
-.PHONY: test-formatting
-test: test-formatting
-test-formatting: fmt.c fmt.h tests/fmt_probe.c tests/fmt_alloc.c $(block_parser) program.c | $(out)
-	$(compile) $(filter %.c,$(block_parser)) program.c fmt.c tests/fmt_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/fmt
-	$(out)/fmt < ../examples/json_repo.rodeo > $(out)/fmt.out
-	cmp ../examples/json_repo.rodeo $(out)/fmt.out
-	$(out)/fmt < $(out)/fmt.out > $(out)/fmt-again.out
-	cmp $(out)/fmt.out $(out)/fmt-again.out
-	$(compile) -Drealloc=rdc_test_realloc -c fmt.c -o $(out)/fmt-alloc.o
-	$(compile) $(filter %.c,$(block_parser)) program.c tests/fmt_alloc.c $(out)/fmt-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/fmt-alloc
-	$(out)/fmt-alloc
+.PHONY: test-optimizer_native-extras
+test: test-optimizer_native-extras
+test-optimizer_native-extras: $(block_parser) program.c optimizer_native.c optimizer_native.h tests/optimizer_native.c tests/native_probe.c | $(out)
+	$(compile) $(filter %.c,$(block_parser)) program.c optimizer_native.c tests/native_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/native_probe
+	$(out)/native_probe 'fn key(x: i64) -> i64 { return x }' > $(out)/native.out
+	printf 'fn key int64_t 0 0 x int64_t as.i\n' | cmp - $(out)/native.out
+	$(compile) -Dmalloc=native_test_malloc -c optimizer_native.c -o $(out)/native-alloc.o
+	$(compile) -DRDC_NATIVE_ALLOC_TEST $(filter %.c,$(block_parser)) program.c tests/optimizer_native.c $(out)/native-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/native-alloc
+	$(out)/native-alloc
