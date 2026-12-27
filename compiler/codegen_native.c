@@ -20,6 +20,44 @@ static void truncate_code(RdcCode *out, size_t length) {
     if (out->data) out->data[length] = '\0';
 }
 
+static RdcEmitStatus boxed(RdcEmitter *g, const RdcScalarContext *ctx,
+                           const RdcExpr *expr, RdcCode *value) {
+    if (!ctx || !ctx->boxed) return RDC_EMIT_UNSUPPORTED;
+    size_t start = value->len;
+    TRY(ctx->boxed(ctx->data, g, expr, value));
+    return value->len > start ? RDC_EMIT_OK : RDC_EMIT_INVALID_ARGUMENT;
+}
+
+static bool identifier(const RdcToken *t) {
+    return t && t->kind == RDC_IDENT && t->as.text.data && t->as.text.len;
+}
+
+static RdcEmitStatus member(RdcEmitter *g, const RdcScalarContext *ctx,
+                            const RdcExpr *expr, RdcCode *value, RdcNativeKind *kind) {
+    if (!ctx || !ctx->field || !ctx->boxed) return RDC_EMIT_UNSUPPORTED;
+    const RdcExpr *base = expr->as.inner;
+    const RdcToken *name = expr->range.last;
+    if (!identifier(name)) return RDC_EMIT_INVALID_ARGUMENT;
+    /* expr_struct_name only follows fields and groups rooted in a local.
+     * Calls, struct literals and indexing never supply a native layout. */
+    const RdcExpr *root = base;
+    while (root && (root->kind == RDC_EXPR_FIELD || root->kind == RDC_EXPR_GROUP))
+        root = root->as.inner;
+    if (!root) return RDC_EMIT_INVALID_ARGUMENT;
+    if (root->kind != RDC_EXPR_ATOM || !identifier(root->range.first))
+        return RDC_EMIT_UNSUPPORTED;
+    size_t offset = SIZE_MAX;
+    *kind = ctx->field(ctx->data, base, name->as.text, &offset);
+    if (*kind == RDC_NATIVE_NONE) return RDC_EMIT_UNSUPPORTED;
+    const char *field = rdc_native_field(*kind);
+    if (!field || offset == SIZE_MAX) return RDC_EMIT_INVALID_ARGUMENT;
+    TRY(boxed(g, ctx, base, value));
+    char suffix[sizeof ".as.st->fields[].as.i" + 3 * sizeof(size_t)];
+    int n = snprintf(suffix, sizeof suffix, ".as.st->fields[%zu].%s", offset, field);
+    if (n < 0 || (size_t)n >= sizeof suffix) return RDC_EMIT_INVALID_ARGUMENT;
+    return put(value, suffix);
+}
+
 static RdcEmitStatus leaf(const RdcScalarContext *ctx, const RdcExpr *expr,
                           RdcCode *value, RdcNativeKind *kind) {
     const RdcToken *t = expr->range.first;
@@ -51,8 +89,17 @@ static RdcEmitStatus leaf(const RdcScalarContext *ctx, const RdcExpr *expr,
  * never pointers into the growing value buffer, across child emission. */
 typedef struct {
     const RdcExpr *expr;
-    size_t start, operands, middle;
-    RdcNativeKind left;
+    union {
+        struct {
+            size_t start, operands, middle;
+            RdcNativeKind left;
+        };
+        struct {
+            const RdcNativeSig *sig;
+            const RdcArg *arg;
+            size_t index;
+        };
+    };
 } Frame;
 
 typedef struct {
@@ -70,6 +117,42 @@ static const char *comparison(RdcTokenKind op) {
     case RDC_GTEQ: return " >= ";
     default: return NULL;
     }
+}
+
+static RdcEmitStatus push(Stack *stack, Frame f) {
+    if (stack->len == stack->capacity) {
+        if (stack->capacity > SIZE_MAX / sizeof(Frame) / 2) return RDC_EMIT_NO_MEMORY;
+        size_t cap = stack->capacity ? 2 * stack->capacity : 32;
+        Frame *items = realloc(stack->items, cap * sizeof *items);
+        if (!items) return RDC_EMIT_NO_MEMORY;
+        stack->items = items;
+        stack->capacity = cap;
+    }
+    stack->items[stack->len++] = f;
+    return RDC_EMIT_OK;
+}
+
+static RdcEmitStatus call(Stack *stack, const RdcScalarContext *ctx,
+                          const RdcExpr *e, RdcCode *value, RdcNativeKind *kind) {
+    if (!ctx || !ctx->function) return RDC_EMIT_UNSUPPORTED;
+    const RdcExpr *base = e->as.sequence.base;
+    if (!base) return RDC_EMIT_INVALID_ARGUMENT;
+    /* Only bare identifiers can name declared user functions. */
+    if (base->kind != RDC_EXPR_ATOM || !identifier(base->range.first))
+        return RDC_EMIT_UNSUPPORTED;
+    RdcText name = base->range.first->as.text;
+    const RdcNativeSig *sig = ctx->function(ctx->data, name);
+    if (!sig || !sig->native_abi || sig->ret_result || sig->ret_void ||
+        !rdc_native_c_type(sig->ret_native)) return RDC_EMIT_UNSUPPORTED;
+    if (sig->count && !sig->params) return RDC_EMIT_INVALID_ARGUMENT;
+    const RdcArg *arg = e->as.sequence.args;
+    if ((arg != NULL) != (sig->count != 0)) return RDC_EMIT_UNSUPPORTED;
+    TRY(put(value, "rd_impl_"));
+    TRY(rdc_emit_identifier(value, name));
+    TRY(put(value, "("));
+    if (arg) return push(stack, (Frame){.expr = e, .sig = sig, .arg = arg});
+    *kind = sig->ret_native;
+    return put(value, ")");
 }
 
 static RdcEmitStatus enter(Stack *stack, const RdcExpr *e, RdcCode *value) {
@@ -93,16 +176,7 @@ static RdcEmitStatus enter(Stack *stack, const RdcExpr *e, RdcCode *value) {
         }
     }
     f.operands = value->len;
-    if (stack->len == stack->capacity) {
-        if (stack->capacity > SIZE_MAX / sizeof(Frame) / 2) return RDC_EMIT_NO_MEMORY;
-        size_t cap = stack->capacity ? 2 * stack->capacity : 32;
-        Frame *items = realloc(stack->items, cap * sizeof *items);
-        if (!items) return RDC_EMIT_NO_MEMORY;
-        stack->items = items;
-        stack->capacity = cap;
-    }
-    stack->items[stack->len++] = f;
-    return RDC_EMIT_OK;
+    return push(stack, f);
 }
 
 /* Floating-point expressions can stay inline. Integer arithmetic moves the
@@ -124,12 +198,37 @@ static RdcEmitStatus between(Frame *f, RdcCode *value, RdcNativeKind kind) {
     }
 }
 
-static RdcEmitStatus integer(RdcEmitter *g, const Frame *f, RdcCode *value) {
-    if (g->tmp == UINT32_MAX) return RDC_EMIT_NO_MEMORY;
-    char tmp[sizeof "_n4294967295"];
-    int n = snprintf(tmp, sizeof tmp, "_n%" PRIu32, ++g->tmp);
-    if (n < 0 || (size_t)n >= sizeof tmp) return RDC_EMIT_INVALID_ARGUMENT;
+typedef char TempName[sizeof "_n4294967295"];
 
+static RdcEmitStatus fresh(RdcEmitter *g, TempName tmp) {
+    if (g->tmp == UINT32_MAX) return RDC_EMIT_NO_MEMORY;
+    int n = snprintf(tmp, sizeof(TempName), "_n%" PRIu32, ++g->tmp);
+    return n < 0 || (size_t)n >= sizeof(TempName) ? RDC_EMIT_INVALID_ARGUMENT : RDC_EMIT_OK;
+}
+
+static bool is_call(const RdcExpr *e) {
+    while (e->kind == RDC_EXPR_GROUP) e = e->as.inner;
+    return e->kind == RDC_EXPR_CALL;
+}
+
+static RdcEmitStatus capture(RdcEmitter *g, TempName name, RdcText *operand) {
+    TRY(fresh(g, name));
+    TRY(put(&g->statements, "    int64_t "));
+    TRY(put(&g->statements, name));
+    TRY(put(&g->statements, " = "));
+    TRY(rdc_code_append(&g->statements, *operand));
+    TRY(put(&g->statements, ";\n"));
+    *operand = (RdcText){name, strlen(name)};
+    return RDC_EMIT_OK;
+}
+
+static RdcEmitStatus check_zero(RdcCode *s, RdcText b) {
+    TRY(put(s, "    if (("));
+    TRY(rdc_code_append(s, b));
+    return put(s, ") == 0) rd_abort(\"division by zero\");\n");
+}
+
+static RdcEmitStatus integer(RdcEmitter *g, const Frame *f, RdcCode *value) {
     RdcCode *s = &g->statements;
     bool unary = f->expr->kind == RDC_EXPR_UNARY;
     size_t split = unary ? value->len : f->middle;
@@ -137,15 +236,19 @@ static RdcEmitStatus integer(RdcEmitter *g, const Frame *f, RdcCode *value) {
     RdcText b = {value->data + split, value->len - split};
     RdcTokenKind op = unary ? RDC_MINUS : f->expr->as.pair.op->kind;
     bool divide = op == RDC_SLASH || op == RDC_PERCENT;
-    if (divide) {
-        TRY(put(s, "    if (("));
-        TRY(rdc_code_append(s, b));
-        TRY(put(s, ") == 0) rd_abort(\"division by zero\");\n"));
-    }
+    if (divide) TRY(check_zero(s, b));
+    TempName left, right, tmp;
     /* C11 6.5.5 also requires a representable quotient for remainder.
-     * All integer operands here are literals, locals or prior temporaries.
-     * Check before evaluating the operator, including unary negation. */
+     * Capture inline calls so extra guards never repeat their effects.
+     * The reference evaluates a divisor call at the zero check and again
+     * at the operation. Its second result must also be safe to divide by. */
     if (unary || divide) {
+        if (is_call(unary ? f->expr->as.inner : f->expr->as.pair.left))
+            TRY(capture(g, left, &a));
+        if (divide && is_call(f->expr->as.pair.right)) {
+            TRY(capture(g, right, &b));
+            TRY(check_zero(s, b));
+        }
         TRY(put(s, "    if (("));
         TRY(rdc_code_append(s, a));
         TRY(put(s, ") == INT64_MIN"));
@@ -156,6 +259,7 @@ static RdcEmitStatus integer(RdcEmitter *g, const Frame *f, RdcCode *value) {
         }
         TRY(put(s, ") rd_abort(\"integer overflow\");\n"));
     }
+    TRY(fresh(g, tmp));
     TRY(put(s, "    int64_t "));
     TRY(put(s, tmp));
     if (unary || divide) {
@@ -213,11 +317,37 @@ static RdcEmitStatus walk(RdcEmitter *g, const RdcScalarContext *ctx,
         case RDC_EXPR_ATOM:
             TRY(leaf(ctx, e, value, kind));
             break;
+        case RDC_EXPR_FIELD:
+            TRY(member(g, ctx, e, value, kind));
+            break;
+        case RDC_EXPR_CALL:
+            TRY(call(stack, ctx, e, value, kind));
+            if (e->as.sequence.args) {
+                e = e->as.sequence.args->value;
+                continue;
+            }
+            break;
         default: return RDC_EMIT_UNSUPPORTED;
         }
         for (;;) {
             if (!stack->len) return RDC_EMIT_OK;
             Frame *f = &stack->items[stack->len - 1];
+            if (f->expr->kind == RDC_EXPR_CALL) {
+                if (*kind != f->sig->params[f->index]) return RDC_EMIT_UNSUPPORTED;
+                ++f->index;
+                f->arg = f->arg->next;
+                if (f->arg) {
+                    if (f->index >= f->sig->count) return RDC_EMIT_UNSUPPORTED;
+                    TRY(put(value, ", "));
+                    e = f->arg->value;
+                    break;
+                }
+                if (f->index != f->sig->count) return RDC_EMIT_UNSUPPORTED;
+                TRY(put(value, ")"));
+                *kind = f->sig->ret_native;
+                stack->len--;
+                continue;
+            }
             if (f->expr->kind == RDC_EXPR_BINARY && f->left == RDC_NATIVE_NONE) {
                 TRY(between(f, value, *kind));
                 e = f->expr->as.pair.right;
@@ -229,9 +359,9 @@ static RdcEmitStatus walk(RdcEmitter *g, const RdcScalarContext *ctx,
     }
 }
 
-RdcEmitStatus rdc_emit_native_scalar(RdcEmitter *g, const RdcScalarContext *ctx,
-                                     const RdcExpr *expr, RdcCode *value,
-                                     RdcNativeKind *kind) {
+static RdcEmitStatus emit_scalar(RdcEmitter *g, const RdcScalarContext *ctx,
+                                 const RdcExpr *expr, RdcCode *value,
+                                 RdcNativeKind *kind, bool fallback) {
     if (!kind) return RDC_EMIT_INVALID_ARGUMENT;
     *kind = RDC_NATIVE_NONE;
     if (!g || !value || value == &g->statements) return RDC_EMIT_INVALID_ARGUMENT;
@@ -240,11 +370,26 @@ RdcEmitStatus rdc_emit_native_scalar(RdcEmitter *g, const RdcScalarContext *ctx,
     Stack stack = {0};
     RdcEmitStatus status = walk(g, ctx, expr, value, kind, &stack);
     free(stack.items);
-    if (status != RDC_EMIT_OK) {
+    while (status != RDC_EMIT_OK) {
         truncate_code(value, start);
         truncate_code(&g->statements, statements);
         g->tmp = tmp;
         *kind = RDC_NATIVE_NONE;
+        if (!fallback || status != RDC_EMIT_UNSUPPORTED) break;
+        fallback = false;
+        status = boxed(g, ctx, expr, value);
     }
     return status;
+}
+
+RdcEmitStatus rdc_emit_native_scalar(RdcEmitter *g, const RdcScalarContext *ctx,
+                                     const RdcExpr *expr, RdcCode *value,
+                                     RdcNativeKind *kind) {
+    return emit_scalar(g, ctx, expr, value, kind, false);
+}
+
+RdcEmitStatus rdc_emit_scalar_or_boxed(RdcEmitter *g, const RdcScalarContext *ctx,
+                                      const RdcExpr *expr, RdcCode *value,
+                                      RdcNativeKind *kind) {
+    return emit_scalar(g, ctx, expr, value, kind, true);
 }

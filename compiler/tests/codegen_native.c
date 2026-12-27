@@ -55,16 +55,22 @@ static void equal(const RdcCode *code, const char *expected) {
     else assert(!code->len);
 }
 
-static RdcEmitStatus emit(const char *src) {
+static RdcEmitStatus emit_in(const char *src, const RdcScalarContext *context, bool either) {
     RdcLexed l;
     RdcParsedExpr parsed;
     assert(rdc_lex(src, strlen(src), &l) == RDC_LEX_OK && !l.error_count);
     assert(rdc_parse_expression(&l, &parsed) == RDC_PARSE_OK);
     assert(!parsed.error.code.data && parsed.root);
-    RdcEmitStatus status = rdc_emit_native_scalar(&g, &ctx, parsed.root, &value, &kind);
+    RdcEmitStatus status = either
+        ? rdc_emit_scalar_or_boxed(&g, context, parsed.root, &value, &kind)
+        : rdc_emit_native_scalar(&g, context, parsed.root, &value, &kind);
     rdc_expr_free(&parsed);
     rdc_lex_free(&l);
     return status;
+}
+
+static RdcEmitStatus emit(const char *src) {
+    return emit_in(src, &ctx, false);
 }
 
 static void simple(const char *src, RdcNativeKind want, const char *expected) {
@@ -203,6 +209,126 @@ static void sibling_scopes(void) {
     rdc_lex_free(&l);
 }
 
+typedef struct {
+    bool shadowed;
+    size_t fallbacks;
+    RdcEmitStatus failure;
+} Fixture;
+
+static bool named(RdcText name, const char *s) {
+    return name.len == strlen(s) && !memcmp(name.data, s, name.len);
+}
+
+static const RdcNativeSig *signature(void *data, RdcText name) {
+    const Fixture *fixture = data;
+    static RdcNativeKind params[] = {RDC_NATIVE_I64, RDC_NATIVE_BOOL};
+    static const RdcNativeSig id = {.params = params, .count = 1,
+        .ret_native = RDC_NATIVE_I64, .native_abi = true};
+    static const RdcNativeSig pick = {.params = params, .count = 2,
+        .ret_native = RDC_NATIVE_I64, .native_abi = true};
+    static const RdcNativeSig zero = {.ret_native = RDC_NATIVE_I64, .native_abi = true};
+    static const RdcNativeSig boxed = {.ret_native = RDC_NATIVE_I64};
+    static const RdcNativeSig result = {.ret_result = true};
+    static const RdcNativeSig nothing = {.native_abi = true, .ret_void = true};
+    if (named(name, "id")) return fixture->shadowed ? NULL : &id;
+    if (named(name, "pick")) return &pick;
+    if (named(name, "zero")) return &zero;
+    if (named(name, "boxed")) return &boxed;
+    if (named(name, "result")) return &result;
+    if (named(name, "nothing")) return &nothing;
+    return NULL;
+}
+
+static RdcNativeKind field(void *data, const RdcExpr *base, RdcText member, size_t *offset) {
+    (void)data;
+    if (!named(base->range.first->as.text, "row")) return RDC_NATIVE_NONE;
+    if (named(member, "n")) { *offset = 10; return RDC_NATIVE_I64; }
+    if (named(member, "score")) { *offset = 1; return RDC_NATIVE_F64; }
+    if (named(member, "flag")) { *offset = 2; return RDC_NATIVE_BOOL; }
+    return RDC_NATIVE_NONE;
+}
+
+static RdcEmitStatus fallback_value(void *data, RdcEmitter *emitter,
+                                    const RdcExpr *expr, RdcCode *out) {
+    Fixture *fixture = data;
+    if (expr->kind == RDC_EXPR_ATOM && named(expr->range.first->as.text, "row"))
+        return rdc_emit_boxed(emitter, expr, out);
+    /* Sentinel for an external boxed emitter. Check that a failed attempt
+     * cannot leak its prelude or temporary number into this callback. */
+    fixture->fallbacks++;
+    assert(emitter->tmp == 7);
+    equal(&emitter->statements, "pre");
+    equal(out, "out");
+    emitter->tmp++;
+    TRY(literal(&emitter->statements, " boxed;"));
+    TRY(literal(out, "result"));
+    return fixture->failure;
+}
+
+static void calls(void) {
+    Fixture fixture = {0};
+    RdcScalarContext c = {.scope = &scope, .floating = floating, .data = &fixture,
+                          .function = signature, .field = field, .boxed = fallback_value};
+    assert(emit_in("pick(id(zero()), row.flag)", &c, true) == RDC_EMIT_OK);
+    assert(!fixture.fallbacks && kind == RDC_NATIVE_I64);
+    equal(&value, "rd_impl_pick(rd_impl_id(rd_impl_zero()), row.as.st->fields[2].as.b)");
+    clear();
+    assert(emit_in("row.n", &c, false) == RDC_EMIT_OK && kind == RDC_NATIVE_I64);
+    equal(&value, "row.as.st->fields[10].as.i");
+    clear();
+    assert(emit_in("row.score", &c, false) == RDC_EMIT_OK && kind == RDC_NATIVE_F64);
+    equal(&value, "row.as.st->fields[1].as.f");
+    clear();
+    const char *decline[] = {
+        "unknown()", "main()", "id()", "zero(1)", "id(x, 2)", "pick(x)", "id(f)",
+        "nothing()", "result()", "boxed()", "(id)(x)", "row.id(x)", "xs[id(1)]",
+        "id(xs[x])", "row.text", "id(x).n", "row[0].n", "flag && id(x) == 0",
+        "pick(x + 1, unknown())", "pick(id(x + 1), id(1))", "id(result()?)"
+    };
+    prefix();
+    for (size_t i = 0; i < sizeof decline / sizeof *decline; i++) {
+        assert(emit_in(decline[i], &c, false) == RDC_EMIT_UNSUPPORTED);
+        unchanged();
+    }
+    fixture.shadowed = true; /* a local named rd_impl_id blocks this helper */
+    assert(emit_in("id(x)", &c, false) == RDC_EMIT_UNSUPPORTED);
+    fixture.shadowed = false;
+    scope.unbox = false;
+    Binding saved = {{"v", 1}, RDC_NATIVE_NONE, &flag};
+    scope.data = &saved;
+    assert(emit_in("id(v)", &c, false) == RDC_EMIT_UNSUPPORTED);
+    assert(!fixture.fallbacks);
+    fixture.failure = RDC_EMIT_NO_MEMORY;
+    assert(emit_in("pick(x + 1, v)", &c, true) == RDC_EMIT_NO_MEMORY);
+    unchanged();
+    fixture.failure = RDC_EMIT_OK;
+    assert(emit_in("pick(x + 1, v)", &c, true) == RDC_EMIT_OK);
+    assert(kind == RDC_NATIVE_NONE && fixture.fallbacks == 2 && g.tmp == 8);
+    equal(&g.statements, "pre boxed;");
+    equal(&value, "outresult");
+    clear();
+    assert(emit_in("id(x)", &c, false) == RDC_EMIT_OK); /* retained local, native param */
+    equal(&value, "rd_impl_id(_nv_x)");
+    clear();
+    scope.data = &flag;
+    scope.unbox = true;
+    g.tmp = UINT32_MAX - 2;
+    assert(emit_in("id(x) / id(x)", &c, true) == RDC_EMIT_NO_MEMORY);
+    assert(!g.statements.len && !value.len && !kind && g.tmp == UINT32_MAX - 2);
+    clear();
+
+    /* Stack growth while a call is awaiting its child. */
+    char src[1000] = "x";
+    for (int i = 0; i < 80; i++) {
+        memmove(src + 3, src, strlen(src) + 1);
+        memcpy(src, "id(", 3);
+        strcat(src, ")");
+    }
+    assert(emit_in(src, &c, false) == RDC_EMIT_OK);
+    assert(value.len == 80 * strlen("rd_impl_id()") + strlen("_nv_x"));
+    clear();
+}
+
 static void chains(void) {
     enum { COUNT = 20000 };
     static char src[2 * COUNT + 2];
@@ -224,6 +350,30 @@ static void chains(void) {
 
 #ifdef RDC_SCALAR_ALLOC_TEST
 static void failures(void) {
+    Fixture fixture = {0};
+    RdcScalarContext c = {.scope = &scope, .data = &fixture, .function = signature,
+                          .field = field, .boxed = fallback_value};
+    const char *calls_src =
+        "pick(-id(row.n) / id(x + 1), id(id(id(id(id(id(id(id(id(id(id(id(id(id(id(x"
+        "))))))))))))))) > 0)";
+    for (size_t i = 1; ; i++) {
+        prefix();
+        attempts = 0;
+        fail_at = i;
+        RdcEmitStatus status = emit_in(calls_src, &c, true);
+        fail_at = 0;
+        assert(!fixture.fallbacks);
+        if (status == RDC_EMIT_OK) {
+            assert(attempts == i - 1 && attempts >= 4 && kind == RDC_NATIVE_I64);
+            printf("%zu call allocation failures verified\n", attempts);
+            clear();
+            break;
+        }
+        assert(status == RDC_EMIT_NO_MEMORY);
+        unchanged();
+        assert(emit_in(calls_src, &c, true) == RDC_EMIT_OK && kind == RDC_NATIVE_I64);
+        clear();
+    }
     const char *src = "(x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x+x > 0)"
                       " == (f+f+f+f+f+f+f+f+f+f+f+f+f+f+f+0.5 > 1.0)";
     for (size_t i = 1; ; i++) {
@@ -251,6 +401,7 @@ int main(void) {
     exact();
     fallback();
     sibling_scopes();
+    calls();
     chains();
 #ifdef RDC_SCALAR_ALLOC_TEST
     failures();
