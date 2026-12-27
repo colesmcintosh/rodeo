@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "cache.h"
+#include "internal/cache.h"
 #include "internal/sha256.h"
 
 #include <errno.h>
@@ -22,14 +22,17 @@ static int close_error(int fd, int error) {
     return fail(error);
 }
 
-static int check(int fd, bool directory) {
-    struct stat st;
-    if (fstat(fd, &st) < 0) return -1;
+static int validate(const struct stat *st, bool directory) {
     mode_t unsafe = S_ISUID | S_ISGID | S_IRWXG | S_IRWXO;
-    if (st.st_uid != geteuid() || (st.st_mode & unsafe)) return fail(EPERM);
-    if (directory ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode) || st.st_nlink != 1)
+    if (st->st_uid != geteuid() || (st->st_mode & unsafe)) return fail(EPERM);
+    if (directory ? !S_ISDIR(st->st_mode) : !S_ISREG(st->st_mode) || st->st_nlink != 1)
         return fail(EPERM);
     return 0;
+}
+
+static int check(int fd, bool directory) {
+    struct stat st;
+    return fstat(fd, &st) < 0 ? -1 : validate(&st, directory);
 }
 
 static int checked(int fd, bool directory) {
@@ -65,16 +68,11 @@ static int write_all(int fd, const char *p, size_t n) {
     return 0;
 }
 
-/* Bind the exact artifact bytes to the requested fixed-width key. Read
- * through the same descriptor we return, without changing its offset. */
-static int checksum(const RdcCacheKey *key, int src, int dst, char hex[65]) {
+static int transfer(int src, int dst, bool executable, Sha256 *digest) {
     struct stat st;
     if (fstat(src, &st) < 0) return -1;
-    if (!S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        (key->text[3] == 'b' && !(st.st_mode & S_IXUSR)))
+    if (!S_ISREG(st.st_mode) || st.st_size <= 0 || (executable && !(st.st_mode & S_IXUSR)))
         return fail(dst < 0 ? ENOENT : EINVAL);
-    Sha256 s = initial;
-    update(&s, key->text, sizeof key->text - 1);
     char buf[16384];
     off_t pos = 0;
     for (;;) {
@@ -83,11 +81,19 @@ static int checksum(const RdcCacheKey *key, int src, int dst, char hex[65]) {
         if (n < 0) return -1;
         if (!n) break;
         if (n > st.st_size - pos) return fail(EIO);
-        if (!update(&s, buf, (size_t)n)) return fail(EOVERFLOW);
+        if (digest && !update(digest, buf, (size_t)n)) return fail(EOVERFLOW);
         if (dst >= 0 && write_all(dst, buf, (size_t)n) < 0) return -1;
         pos += n;
     }
-    if (pos != st.st_size) return fail(EIO);
+    return pos == st.st_size ? 0 : fail(EIO);
+}
+
+/* Bind the exact artifact bytes to the requested fixed-width key. Read
+ * through the same descriptor we return, without changing its offset. */
+static int checksum(const RdcCacheKey *key, int src, int dst, char hex[65]) {
+    Sha256 s = initial;
+    update(&s, key->text, sizeof key->text - 1);
+    if (transfer(src, dst, key->text[3] == 'b', &s) < 0) return -1;
     finish(&s, hex);
     return 0;
 }
@@ -214,4 +220,87 @@ int rdc_cache_publish(int root, const RdcCacheKey *key, int source) {
     close(lock);
     errno = error;
     return fd;
+}
+
+int rdc_build_lock(int root, const RdcCacheKey *key) {
+    if (!artifact(key)) return fail(EINVAL);
+    if (check(root, true) < 0) return -1;
+    return lock_key(root, key);
+}
+
+static int read_exact(int fd, unsigned char *p, size_t len) {
+    while (len) {
+        ssize_t n = read(fd, p, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return (int)n;
+        p += n;
+        len -= (size_t)n;
+    }
+    return 1;
+}
+
+/* A hint contains the provisional key followed by a self-checking
+ * toolchain record. Only validated program entries are executable. */
+int rdc_hint_read(int root, const RdcCacheKey *index, unsigned char *data, size_t capacity) {
+    if (!artifact(index)) return fail(EINVAL);
+    if (check(root, true) < 0) return -1;
+    char path[sizeof index->text + 5];
+    snprintf(path, sizeof path, "%s.hint", index->text);
+    int fd = openat(root, path, O_RDONLY | FILE_FLAGS);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0) return close_error(fd, errno);
+    /* A concurrent rename can unlink our open version. Retry as a miss. */
+    if (!st.st_nlink) {
+        close(fd);
+        return 0;
+    }
+    if (validate(&st, false) < 0) return close_error(fd, errno);
+    unsigned char stored[sizeof index->text];
+    int result = 0;
+    if (st.st_size > (off_t)sizeof stored && st.st_size - (off_t)sizeof stored <= (off_t)capacity) {
+        size_t len = (size_t)st.st_size - sizeof stored;
+        int ok = read_exact(fd, stored, sizeof stored);
+        if (ok < 0) return close_error(fd, errno);
+        if (ok && !memcmp(stored, index->text, sizeof stored)) {
+            ok = read_exact(fd, data, len);
+            if (ok < 0) return close_error(fd, errno);
+            if (ok) result = (int)len;
+        }
+    }
+    close(fd);
+    return result;
+}
+
+int rdc_hint_write(int root, const RdcCacheKey *index, const unsigned char *data, size_t len) {
+    if (!artifact(index)) return fail(EINVAL);
+    if (check(root, true) < 0) return -1;
+    char path[sizeof index->text + 5], tmp[sizeof index->text + 5];
+    snprintf(path, sizeof path, "%s.hint", index->text);
+    snprintf(tmp, sizeof tmp, "%s.next", index->text);
+    /* A killed writer can leave its private temporary file behind. */
+    int fd = checked(openat(root, tmp, O_RDONLY | FILE_FLAGS), false);
+    if (fd >= 0) {
+        close(fd);
+        if (unlinkat(root, tmp, 0) < 0) return -1;
+    } else if (errno != ENOENT) return -1;
+    fd = openat(root, tmp, O_WRONLY | O_CREAT | O_EXCL | FILE_FLAGS, 0600);
+    if (fd < 0) return -1;
+    int error = 0;
+    if (write_all(fd, index->text, sizeof index->text) < 0 ||
+        write_all(fd, (const char *)data, len) < 0 || fsync(fd) < 0) error = errno;
+    if (close(fd) < 0 && !error) error = errno;
+    if (!error && renameat(root, tmp, root, path) < 0) error = errno;
+    if (!error) return 0;
+    unlinkat(root, tmp, 0);
+    return fail(error);
+}
+
+/* Portable descriptor handoff to a linker or spawn implementation that
+ * needs a pathname. The destination lives in a new private directory. */
+int rdc_copy_fd(int fd, const char *dest, mode_t mode) {
+    int out = open(dest, O_WRONLY | O_CREAT | O_EXCL | FILE_FLAGS, mode);
+    if (out < 0) return -1;
+    if (transfer(fd, out, mode & S_IXUSR, NULL) < 0) return close_error(out, errno);
+    return close(out);
 }
