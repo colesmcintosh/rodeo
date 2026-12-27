@@ -1,4 +1,4 @@
-#include "fmt_internal.h"
+#include "internal/fmt.h"
 
 #include <float.h>
 #include <inttypes.h>

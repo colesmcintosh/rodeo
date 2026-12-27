@@ -1,7 +1,7 @@
 #ifndef RODEO_COMPILER_FMT_INTERNAL_H
 #define RODEO_COMPILER_FMT_INTERNAL_H
 
-#include "fmt.h"
+#include "../fmt.h"
 #include <stdbool.h>
 
 typedef struct {

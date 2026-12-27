@@ -1,5 +1,5 @@
 #include "literal.h"
-#include "fmt_internal.h"
+#include "internal/fmt.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -283,6 +283,9 @@ static bool literal(Literal *l, const RdcSnapVal *v, const RdcTy *ty, unsigned d
         case RDC_TY_F64:
             if (v->kind == RDC_SNAP_F64) {
                 if (isnan(v->as.floating)) return put(l, "NaN.0");
+                /* Snapshot values have no source token. Keep the reference spelling. */
+                if (isinf(v->as.floating))
+                    return put(l, signbit(v->as.floating) ? "-inf.0" : "inf.0");
                 return rdc_fmt_floating(&l->fmt, v->as.floating);
             }
             break;
