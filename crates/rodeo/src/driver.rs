@@ -413,7 +413,7 @@ fn ensure_runtime_object(
         .arg("-pthread");
     if uses_http {
         compile.arg("-DRD_WITH_CURL");
-        compile.arg(format!("-DRODEO_VERSION=\"{}\"", env!("CARGO_PKG_VERSION")));
+        compile.arg(format!("-DRD_VERSION=\"{}\"", env!("CARGO_PKG_VERSION")));
     }
     let status = compile.status().map_err(|err| {
         let _ = fs::remove_dir_all(&tmp);

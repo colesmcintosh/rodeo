@@ -22,7 +22,7 @@
 #endif
 
 #ifndef RD_VERSION
-#define RD_VERSION "0.1.1"
+#define RD_VERSION "0.1.0"
 #endif
 #define RD_USER_AGENT "rodeo/" RD_VERSION
 
