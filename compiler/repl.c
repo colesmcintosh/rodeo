@@ -219,30 +219,51 @@ static bool flush(FILE *stream) {
     return fflush(stream) == 0 && !ferror(stream);
 }
 
-RdcReplStatus rdc_repl_run(FILE *in, const RdcRepl *r) {
+static RdcReplStatus stream_line(FILE *in, Pending *p, RdcEditEvent *event) {
+    size_t start = p->len;
+    int c;
+    while ((c = fgetc(in)) != EOF && c != '\n') {
+        if (!append(p, (char)c)) return RDC_REPL_NO_MEMORY;
+    }
+    if (ferror(in)) return RDC_REPL_IO_ERROR;
+    if (c == EOF && p->len == start) *event = RDC_EDIT_EOF;
+    if (c == '\n' && p->len > start && p->data[p->len - 1] == '\r') --p->len;
+    return RDC_REPL_OK;
+}
+
+static RdcReplStatus loop(FILE *in, const RdcRepl *r, RdcReadLine read_line, void *editor) {
     Pending p = {0};
     RdcReplStatus status = RDC_REPL_OK;
     bool quit = false;
     while (!quit && status == RDC_REPL_OK) {
-        if (r->mode == RDC_REPL_PROMPTS) {
-            fputs(p.len ? "...... " : "saddle> ", r->out);
-            if (!flush(r->out)) {
-                status = RDC_REPL_IO_ERROR;
-                break;
-            }
-        }
-
+        const char *prompt = p.len ? "...... " : "saddle> ";
         size_t start = p.len;
-        int c;
-        while ((c = fgetc(in)) != EOF && c != '\n') {
-            if (!append(&p, (char)c)) {
-                status = RDC_REPL_NO_MEMORY;
-                break;
+        RdcEditEvent event = RDC_EDIT_LINE;
+        if (read_line) {
+            RdcText text = {0};
+            status = read_line(editor, prompt, &event, &text);
+            if (status != RDC_REPL_OK || event == RDC_EDIT_EOF) break;
+            if (event == RDC_EDIT_INTERRUPT) {
+                p.len = 0;
+                continue;
             }
+            for (size_t i = 0; i < text.len; ++i) {
+                if (!append(&p, text.data[i])) {
+                    status = RDC_REPL_NO_MEMORY;
+                    break;
+                }
+            }
+        } else {
+            if (r->mode == RDC_REPL_PROMPTS) {
+                fputs(prompt, r->out);
+                if (!flush(r->out)) {
+                    status = RDC_REPL_IO_ERROR;
+                    break;
+                }
+            }
+            status = stream_line(in, &p, &event);
         }
-        if (ferror(in)) status = RDC_REPL_IO_ERROR;
-        if (status != RDC_REPL_OK || (c == EOF && p.len == start)) break;
-        if (c == '\n' && p.len > start && p.data[p.len - 1] == '\r') --p.len;
+        if (status != RDC_REPL_OK || event == RDC_EDIT_EOF) break;
         RdcText line = {p.data ? p.data + start : "", p.len - start};
         if (!valid(line)) break;
         if (r->mode == RDC_REPL_PROMPTS && r->history) r->history(r->context, line);
@@ -258,4 +279,13 @@ RdcReplStatus rdc_repl_run(FILE *in, const RdcRepl *r) {
     }
     free(p.data);
     return status;
+}
+
+RdcReplStatus rdc_repl_run(FILE *in, const RdcRepl *r) {
+    return loop(in, r, NULL, NULL);
+}
+
+RdcReplStatus rdc_repl_edit(const RdcRepl *r, RdcReadLine read_line, void *editor) {
+    if (!read_line || r->mode != RDC_REPL_PROMPTS) return RDC_REPL_UNAVAILABLE;
+    return loop(NULL, r, read_line, editor);
 }

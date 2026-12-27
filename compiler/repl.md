@@ -9,10 +9,10 @@ CLI still uses the Rust REPL.
   operators and unmatched delimiters outside strings and line comments.
   EOF discards unfinished input. An invalid UTF-8 line ends the session.
 * `RDC_REPL_PROMPTS` adds the primary and continuation prompts and offers
-  each physical line to the editor's history hook. The future terminal
-  adapter must check both streams for a TTY, handle editing, history recall,
-  Ctrl-C cancellation of pending input, Ctrl-D and fallback on editor errors.
-  The loop installs no signal handlers and changes no terminal settings.
+  each physical line to the editor's history hook. The optional
+  [terminal adapter](terminal/README.md) handles foreground terminal
+  detection, editing, history recall, Ctrl-C cancellation and Ctrl-D.
+  The stream loop itself leaves terminal and signal settings unchanged.
 * `RDC_REPL_JSON` processes each nonblank physical line separately. The
   permissive `input` string extraction and escapes match the frozen REPL.
   Bare `:quit` exits silently. `:exit` and `:quit` with arguments acknowledge

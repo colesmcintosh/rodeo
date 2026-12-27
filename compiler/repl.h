@@ -31,4 +31,11 @@ struct RdcRepl {
  * end the session quietly, discarding unfinished input. No terminal setup. */
 RdcReplStatus rdc_repl_run(FILE *in, const RdcRepl *repl);
 
+/* An editor owns its returned bytes until the next read. Interrupt discards
+ * all pending lines. Restore terminal settings before returning to the loop. */
+typedef enum { RDC_EDIT_LINE, RDC_EDIT_INTERRUPT, RDC_EDIT_EOF } RdcEditEvent;
+typedef RdcReplStatus (*RdcReadLine)(void *editor, const char *prompt,
+                                     RdcEditEvent *event, RdcText *line);
+RdcReplStatus rdc_repl_edit(const RdcRepl *repl, RdcReadLine read_line, void *editor);
+
 #endif
