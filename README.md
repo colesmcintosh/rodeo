@@ -80,7 +80,7 @@ Rodeo's performance target is to beat Rust on speed and memory for automation wo
 
 ## Quickstart
 
-Download [Linux x86-64](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-x86_64-unknown-linux-musl.tar.gz) or [macOS for Apple silicon](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-aarch64-apple-darwin.tar.gz). Both archives include the compiler and `hello.rodeo`. No Rust or Cargo required.
+Download [Linux x86-64](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.1/rodeo-x86_64-unknown-linux-musl.tar.gz) or [macOS for Apple silicon](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.1/rodeo-aarch64-apple-darwin.tar.gz). Both archives include the compiler and `hello.rodeo`. No Rust or Cargo required.
 
 The [installer](docs/install.sh) verifies the download and puts `rodeo` in `~/.local/bin`.
 
