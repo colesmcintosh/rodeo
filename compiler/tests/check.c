@@ -2,8 +2,11 @@
  * src="compiler/lexer.c compiler/expr.c compiler/block.c compiler/program.c compiler/diagnostic.c"
  * src="$src compiler/types.c compiler/builtins.c compiler/scopes.c compiler/methods.c"
  * cc $CFLAGS $src compiler/check.c compiler/tests/check.c -o check-test
- * cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -c compiler/check.c -o check.o
- * cc $CFLAGS -DRDC_TEST_ALLOC $src check.o compiler/tests/check.c -o check-fail-test
+ * for f in lexer expr block check; do
+ *   cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -c compiler/$f.c -o $f.o
+ * done
+ * src="compiler/program.c compiler/diagnostic.c compiler/types.c compiler/builtins.c compiler/scopes.c compiler/methods.c"
+ * cc $CFLAGS -DRDC_TEST_ALLOC $src lexer.o expr.o block.o check.o compiler/tests/check.c -o check-fail-test
  * Oracle: crates/rodeo/src/check.rs at e7d86308cdbdfdaebd032302244830ae95ac5271.
  */
 #include "../block.h"
@@ -765,6 +768,49 @@ static void nested_fields(void) {
     rdc_checker_free(&c);
 }
 
+static void interpolation(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    assert(rdc_scopes_declare(&c.scopes, TEXT("x"), &integer, false) == RDC_DECLARE_OK);
+    typed(&c, "\"{x + 1} {true} {1.25} {5s} {fs} \\{ignored\\} }\"", NULL, "str");
+    typed(&c, "\"{[x, 1][0]} {\"abc\".trim()} {true\\nfalse}\"", NULL, "str");
+    assert(!c.diagnostics.count);
+
+    /* A source string with an unmatched opener is normally rejected by
+     * the outer lexer. Exercise the checker on an already decoded token. */
+    RdcToken token = {.kind = RDC_STR, .span = line(5, 21), .as.text = TEXT("a\0{}{}{missing")};
+    RdcExpr expr = {.kind = RDC_EXPR_ATOM, .range = {&token, &token}};
+    const RdcTy *ty;
+    assert(rdc_check_expr(&c, &expr, &ty) == RDC_CHECK_OK && ty->kind == RDC_TY_STR);
+    assert(c.diagnostics.count == 3);
+    for (size_t i = 0; i < 2; ++i)
+        diagnostic(&c, i, token.span, "E0254", "empty interpolation `{}`",
+                   "put a name or field inside `{}`, or write `\\{\\}`", NULL, NULL);
+    diagnostic(&c, 2, token.span, "E0253", "unterminated interpolation in string",
+               "close `{` with `}` or write `\\{` for a literal brace", NULL, NULL);
+    rdc_checker_free(&c);
+}
+
+static void long_interpolation(void) {
+    enum { count = 10000 };
+    static char source[3 * count + 8];
+    RdcChecker c = {0};
+    source[0] = '"';
+    for (size_t i = 0; i < count; ++i) memcpy(source + 1 + 3 * i, "{1}", 3);
+    strcpy(source + 1 + 3 * count, "\"");
+    typed(&c, source, NULL, "str");
+    assert(!c.diagnostics.count);
+    source[1] = '{';
+    memset(source + 2, '(', count);
+    source[2 + count] = '1';
+    memset(source + 3 + count, ')', count);
+    strcpy(source + 3 + 2 * count, "}{}\"");
+    typed(&c, source, NULL, "str");
+    assert(c.diagnostics.count == 2);
+    field(c.diagnostics.items[0].code, "E0166");
+    field(c.diagnostics.items[1].code, "E0254");
+    rdc_checker_free(&c);
+}
+
 static void unsupported(void) {
     RdcChecker c = {.file = TEXT("a.rd")};
     check(&c, "1 || 1", RDC_CHECK_OK);
@@ -772,7 +818,8 @@ static void unsupported(void) {
     assert(rdc_scopes_declare(&c.variants, TEXT("Some"), &unknown, false) == RDC_DECLARE_OK);
     const char *cases[] = {"task.join(h).y", "x[task.join(h).a]", "task.join(h).y?",
                            "x(Ok(task.join(h).b))", "[[1], [task.join(h).a]]",
-                           "{\"x\": task.join(h).a}", "\"{x}\"", "(-false) + task.join(h).a",
+                           "{\"x\": task.join(h).a}", "\"{}{[1]}{task.join(h)}\"",
+                           "\"{[1].sort_by(f)}\"", "(-false) + task.join(h).a",
                            "Some(x: 1)", "Ok(Some(x: 1))", "Err(task.join(h).b)",
                            "task.spawn(f, 1)", "task.map(x, f)", "task.join(x)",
                            "json.parse<[!Bad]>(task.join(h).x)", "[1].sort_by(f)", "(task.join(h).y)()",
@@ -888,9 +935,13 @@ int main(void) {
     members();
     constructors();
     nested_fields();
+    interpolation();
+    long_interpolation();
     unsupported();
 #ifdef RDC_TEST_ALLOC
     failures();
+    rollback("\"{[1]}{}{@}{1+}{match i}{\"abc\".len()}\"", 7, RDC_TY_STR);
+    rollback("\"{[1, 2, 3][0]} {1.2 + 3.4}\"", 1, RDC_TY_STR);
     rollback("[{true: []}, {1: 2}][false]?", 12, RDC_TY_UNKNOWN);
     rollback("[[1]].get(missing: false, !1, fs.read_text(1))", 5, RDC_TY_RESULT);
     rollback("missing.bad(!1)", 4, RDC_TY_UNKNOWN);

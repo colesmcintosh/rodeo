@@ -87,4 +87,16 @@ typedef struct {
 RdcParseStatus rdc_parse_block(const RdcLexed *lexed, RdcParsedBlock *out);
 void rdc_block_free(RdcParsedBlock *out);
 
+typedef struct {
+    RdcExpr *root;
+    RdcBlockError *errors;
+    struct RdcBlockStorage *storage;
+} RdcParsedInterpolation;
+
+/* Parse one standalone expression with full match recovery and ordered
+ * diagnostics. Keep the input and tokens alive until rdc_interpolation_free.
+ * Use root only on RDC_PARSE_OK with no errors. */
+RdcParseStatus rdc_parse_interpolation(const RdcLexed *lexed, RdcParsedInterpolation *out);
+void rdc_interpolation_free(RdcParsedInterpolation *out);
+
 #endif

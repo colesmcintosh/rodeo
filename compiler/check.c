@@ -117,7 +117,7 @@ static void *grow(void *items, size_t *capacity, size_t size) {
 }
 
 static RdcCheckStatus report(RdcChecker *c, RdcDiagnostic d) {
-    if (!d.message.data || !d.fix.data) return RDC_CHECK_NO_MEMORY;
+    if (!d.code.data || !d.message.data || !d.fix.data) return RDC_CHECK_NO_MEMORY;
     RdcDiagnostics *ds = &c->diagnostics;
     if (ds->count == c->capacity) {
         RdcDiagnostic *p = grow(ds->items, &c->capacity, sizeof *p);
@@ -298,6 +298,81 @@ static RdcCheckStatus identifier(RdcChecker *c, const RdcToken *token, const Rdc
     });
 }
 
+static RdcCheckStatus invalid_interpolation(RdcChecker *c, RdcText expr, RdcSpan span) {
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0255"),
+        .message = JOIN(c, TEXT("invalid interpolation `{"), expr, TEXT("}`")),
+        .fix = TEXT("use `{name}`, `{name.field}`, `{xs[0]}`, `{s.trim()}`, or `{f(x)}`")
+    });
+}
+
+static RdcCheckStatus check_interp_expr(RdcChecker *c, RdcText expr, RdcSpan span) {
+    RdcLexed lex;
+    RdcLexStatus ls = rdc_lex(expr.data, expr.len, &lex);
+    if (ls == RDC_LEX_NO_MEMORY) return RDC_CHECK_NO_MEMORY;
+    RdcParsedInterpolation parsed = {0};
+    RdcCheckStatus status = RDC_CHECK_OK;
+    if (ls != RDC_LEX_OK || lex.error_count) {
+        status = invalid_interpolation(c, expr, span);
+    } else if (rdc_parse_interpolation(&lex, &parsed) != RDC_PARSE_OK) {
+        status = RDC_CHECK_NO_MEMORY; /* rdc_lex always supplied an EOF token */
+    } else if (parsed.errors) {
+        /* Parser and semantic diagnostics are relative to the embedded
+         * expression. Copy parser text before releasing its arena. */
+        for (const RdcBlockError *e = parsed.errors; e; e = e->next) {
+            RdcExprError d = e->diagnostic;
+            status = report(c, (RdcDiagnostic){
+                .span = d.span, .code = JOIN(c, d.code),
+                .message = JOIN(c, d.message), .fix = JOIN(c, d.fix)
+            });
+            if (status != RDC_CHECK_OK) break;
+        }
+    } else if (!parsed.root) {
+        status = invalid_interpolation(c, expr, span);
+    } else {
+        const RdcTy *ty;
+        status = rdc_check_expr(c, parsed.root, &ty);
+        if (status == RDC_CHECK_OK && ty->kind != RDC_TY_I64 && ty->kind != RDC_TY_F64 &&
+            ty->kind != RDC_TY_BOOL && ty->kind != RDC_TY_STR && ty->kind != RDC_TY_DURATION &&
+            ty->kind != RDC_TY_UNKNOWN) {
+            status = report(c, (RdcDiagnostic){
+                .span = span, .code = TEXT("E0256"),
+                .message = JOIN(c, TEXT("cannot interpolate "), display(c, ty)),
+                .fix = TEXT("interpolate i64, f64, bool, str, Duration, or a field of those types")
+            });
+        }
+    }
+    rdc_interpolation_free(&parsed);
+    rdc_lex_free(&lex);
+    return status;
+}
+
+static RdcCheckStatus check_interpolation(RdcChecker *c, RdcText text, RdcSpan span) {
+    /* The lexer has already replaced escaped braces. The reference stops
+     * at the first closing brace, even for a nested opener or quoted text. */
+    for (size_t i = 0; i < text.len; ++i) {
+        if (text.data[i] != '{') continue;
+        size_t start = ++i;
+        while (i < text.len && text.data[i] != '}') ++i;
+        if (i == text.len) return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0253"),
+            .message = TEXT("unterminated interpolation in string"),
+            .fix = TEXT("close `{` with `}` or write `\\{` for a literal brace")
+        });
+        RdcCheckStatus status;
+        if (i == start) {
+            status = report(c, (RdcDiagnostic){
+                .span = span, .code = TEXT("E0254"), .message = TEXT("empty interpolation `{}`"),
+                .fix = TEXT("put a name or field inside `{}`, or write `\\{\\}`")
+            });
+        } else {
+            status = check_interp_expr(c, (RdcText){text.data + start, i - start}, span);
+        }
+        if (status != RDC_CHECK_OK) return status;
+    }
+    return RDC_CHECK_OK;
+}
+
 static RdcCheckStatus atom(RdcChecker *c, const RdcToken *token, const RdcTy **out) {
     switch (token->kind) {
     case RDC_INT: *out = &integer; break;
@@ -305,10 +380,8 @@ static RdcCheckStatus atom(RdcChecker *c, const RdcToken *token, const RdcTy **o
     case RDC_TRUE: case RDC_FALSE: *out = &boolean; break;
     case RDC_DURATION: *out = &duration; break;
     case RDC_STR:
-        if (token->as.text.len && memchr(token->as.text.data, '{', token->as.text.len))
-            return RDC_CHECK_UNIMPLEMENTED;
         *out = &string;
-        break;
+        return check_interpolation(c, token->as.text, token->span);
     case RDC_IDENT: return identifier(c, token, out);
     default: return RDC_CHECK_UNIMPLEMENTED;
     }

@@ -303,19 +303,26 @@ RdcExpr *rdc_condition(Parser *p, unsigned depth) {
     return expr;
 }
 
+/* Both expression entry points stop at a newline or the end of input.
+ * Interpolation additionally uses the block parser's recovery callbacks. */
+RdcExpr *rdc_consume_standalone(Parser *p) {
+    RdcExpr *root = rdc_consume_expr(p, 0);
+    if (root && p->at->kind != RDC_EOF && p->at->kind != RDC_NEWLINE) {
+        report(p, p->at->span, "E0163", "expected the end of the interpolation expression",
+               "use a single expression inside `{...}`");
+    }
+    return root;
+}
+
 RdcParseStatus rdc_parse_expression(const RdcLexed *lexed, RdcParsedExpr *out) {
     *out = (RdcParsedExpr){0};
     if (!lexed->token_count || !lexed->tokens ||
         lexed->tokens[lexed->token_count - 1].kind != RDC_EOF) return RDC_PARSE_INVALID_TOKENS;
     Parser p = {.at = lexed->tokens, .out = out};
-    out->root = rdc_consume_expr(&p, 0);
+    out->root = rdc_consume_standalone(&p);
     if (p.oom) {
         rdc_expr_free(out);
         return RDC_PARSE_NO_MEMORY;
-    }
-    if (out->root && p.at->kind != RDC_EOF && p.at->kind != RDC_NEWLINE) {
-        report(&p, p.at->span, "E0163", "expected the end of the interpolation expression",
-               "use a single expression inside `{...}`");
     }
     return RDC_PARSE_OK;
 }
