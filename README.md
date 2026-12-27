@@ -82,7 +82,7 @@ Rodeo's performance target is to beat Rust on speed and memory for automation wo
 
 Download [Linux x86-64](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.1/rodeo-x86_64-unknown-linux-musl.tar.gz) or [macOS for Apple silicon](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.1/rodeo-aarch64-apple-darwin.tar.gz). Both archives include the compiler and `hello.rodeo`. No Rust or Cargo required.
 
-The [installer](docs/install.sh) verifies the download and puts `rodeo` in `~/.local/bin`.
+The [live installer](https://colesmcintosh.github.io/rodeo/install.sh) tracks the current published release and installs the verified compiler in `~/.local/bin`. The download links above and [installer snapshot](docs/install.sh) can predate a source tag. For a specific version, [verify the tagged release](INSTALL.md#verify-a-tagged-release).
 
 ```sh
 curl -fsSL https://colesmcintosh.github.io/rodeo/install.sh | sh
@@ -128,7 +128,7 @@ Compiled scripts are cached in a private user directory (`$XDG_CACHE_HOME/rodeo`
 
 ## For agents
 
-Give your agent [**`llms.txt`**](llms.txt) ([raw text](https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt)). Everything it needs to get started is in one compact reference.
+Give your agent [**`llms.txt`**](llms.txt) from the same tag as the compiler. The [development copy](https://raw.githubusercontent.com/colesmcintosh/rodeo/main/llms.txt) follows `main`.
 
 Generate a `.rodeo` file, run `rodeo rope --json`, repair any diagnostics, then run `rodeo ride`. An agent can also maintain an interactive session with a line-delimited JSON interface:
 

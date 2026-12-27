@@ -53,24 +53,27 @@
             <svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
               <path d="M2 1h7l5 5v11H2zM9 1v5h5M5 10h6M5 13h4"/>
             </svg>
-            scan.rodeo
+            retry.rodeo
           </span>
           <button type="button" data-copy="sample-code" aria-label="Copy Rodeo example" hidden>Copy</button>
         </figcaption>
-        <pre class="source"><code id="sample-code"><span class="kw">fn</span> main() -&gt; !<span class="ty">void</span> {
-    <span class="kw">let</span> log: <span class="ty">str</span> = <span class="str">"OK<span class="escape">\n</span>WARN retry"</span>
-
-    <span class="kw">for</span> line: <span class="ty">str</span> <span class="kw">in</span> log.lines() {
-        <span class="kw">if</span> line.contains(<span class="str">"WARN"</span>) {
-            print(line)
-        }
-    }
+        <pre class="source"><code id="sample-code"><span class="kw">struct</span> <span class="ty">Job</span> { name: <span class="ty">str</span>, ok: <span class="ty">bool</span> }
+<span class="kw">fn</span> main() -&gt; <span class="ty">void</span> {
+  <span class="kw">let</span> run: [<span class="ty">Job</span>] = [
+    <span class="ty">Job</span> { name: <span class="str">"build"</span>, ok: <span class="kw">true</span> },
+    <span class="ty">Job</span> { name: <span class="str">"deploy"</span>, ok: <span class="kw">false</span> }
+  ]
+  <span class="kw">let</span> retry: [<span class="ty">str</span>] = []
+  <span class="kw">for</span> job: <span class="ty">Job</span> <span class="kw">in</span> run <span class="kw">where</span> !job.ok {
+    retry.push(job.name)
+  }
+  print(json.stringify&lt;[<span class="ty">str</span>]&gt;(retry))
 }</code></pre>
         <div class="terminal">
-          <div><span aria-hidden="true">$</span> rodeo ride scan.rodeo</div>
-          <samp>WARN retry</samp>
+          <div><span aria-hidden="true">$</span> rodeo ride retry.rodeo</div>
+          <samp>["deploy"]</samp>
         </div>
-        <p class="hint">Read a file with <code>fs.read("<a href="https://github.com/colesmcintosh/rodeo/blob/main/cookbook/03-log-scan/app.log">app.log</a>")?</code></p>
+        <p class="hint">Set both <code>ok</code> flags to <code>true</code> to get <code>[]</code>.</p>
       </figure>
     </section>
     <section id="quickstart" aria-labelledby="install">
