@@ -666,8 +666,9 @@ static void members(void) {
     char source[] = "{\"k\": [make()]}.get_or";
     const RdcTy *method = check(&c, source, RDC_CHECK_OK);
     memset(source, 0, sizeof source);
-    check(&c, "S { bad: !1, xs: [1].sort_by(f) }", RDC_CHECK_UNIMPLEMENTED);
-    check(&c, "Pair(other: 1, xs: [1].sort_by(f))", RDC_CHECK_UNIMPLEMENTED);
+    assert(rdc_scopes_declare(&c.variants, TEXT("Some"), &unknown, false) == RDC_DECLARE_OK);
+    check(&c, "S { bad: !1, xs: Some(1) }", RDC_CHECK_UNIMPLEMENTED);
+    check(&c, "Pair(other: 1, xs: Some(1))", RDC_CHECK_UNIMPLEMENTED);
     assert(!c.diagnostics.count);
     assert(method->kind == RDC_TY_FN && method->as.fn.count == 2);
     assert(method->as.fn.params[0].kind == RDC_TY_STR);
@@ -867,19 +868,79 @@ static void large_tasks(void) {
     rdc_checker_free(&c);
 }
 
+static void sorting(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy key = {RDC_TY_FN, .as.fn = {&integer, 1, &unknown}};
+    const RdcTy ordinary = {RDC_TY_FN, .as.fn = {&integer, 1, &string}};
+    const RdcTy list = {RDC_TY_LIST, .as.inner = &integer};
+    const RdcTy nested = {RDC_TY_FN, .as.fn = {&list, 1, &integer}};
+    assert(rdc_scopes_declare(&c.functions, TEXT("key"), &key, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.functions, TEXT("nested"), &nested, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.functions, TEXT("pkg.sort_by"), &ordinary, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("key"), &string, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("local"), &ordinary, false) == RDC_DECLARE_OK);
+    /* Unknown return types are comparable, but the parameter must be exact.
+     * An ordinary qualified function still precedes method dispatch. */
+    typed(&c, "[1].sort_by(key)", &integer, "void");
+    typed(&c, "[[1]].sort_by<Missing>(label: nested)", NULL, "void");
+    typed(&c, "pkg.sort_by(1)", NULL, "str");
+    assert(!c.diagnostics.count);
+    typed(&c, "[1].sort_by(local)", NULL, "void");
+    typed(&c, "[1].sort_by(!1)", NULL, "void");
+    typed(&c, "[1].sort_by(!1, !1)", NULL, "void");
+    typed(&c, "true.sort_by(!1)", NULL, "unknown");
+    typed(&c, "fs.sort_by(!1)", NULL, "unknown");
+    typed(&c, "never_defined.sort_by()", NULL, "unknown");
+    typed(&c, "[1].sort_by", NULL, "unknown");
+    const char *codes[] = {"E0221", "E0248", "E0244", "E0258", "E0258", "E0221", "E0258", "E0258"};
+    assert(c.diagnostics.count == COUNT(codes));
+    for (size_t i = 0; i < COUNT(codes); ++i) field(c.diagnostics.items[i].code, codes[i]);
+    field(c.diagnostics.items[7].message, "`[i64]` has no field `sort_by`");
+    rdc_checker_free(&c);
+}
+
+static void large_sort(void) {
+    enum { count = 10000 };
+    const char suffix[] = ".sort_by(key)";
+    static char source[32 + count * (sizeof suffix - 1)] = "[";
+    RdcChecker c = {0};
+    const RdcTy key = {RDC_TY_FN, .as.fn = {&integer, 1, &integer}};
+    assert(rdc_scopes_declare(&c.functions, TEXT("key"), &key, false) == RDC_DECLARE_OK);
+    for (size_t i = 0; i < count; ++i) memcpy(source + 1 + 2 * i, "1,", 2);
+    strcpy(source + 1 + 2 * count, "].sort_by(key)");
+    typed(&c, source, NULL, "void");
+    assert(!c.diagnostics.count);
+    /* sort_by consumes its receiver once, including when the receiver is
+     * unknown. A long chain must not trigger exponential diagnostic replay. */
+    strcpy(source, "missing_receiver.bad()");
+    char *p = source + strlen(source);
+    for (size_t i = 0; i < count; ++i) {
+        memcpy(p, suffix, sizeof suffix - 1);
+        p += sizeof suffix - 1;
+    }
+    *p = 0;
+    typed(&c, source, NULL, "unknown");
+    assert(c.diagnostics.count == count + 2);
+    field(c.diagnostics.items[0].code, "E0221");
+    field(c.diagnostics.items[1].code, "E0221");
+    for (size_t i = 2; i < c.diagnostics.count; ++i)
+        field(c.diagnostics.items[i].message, "`unknown` has no method `sort_by`");
+    rdc_checker_free(&c);
+}
+
 static void unsupported(void) {
     RdcChecker c = {.file = TEXT("a.rd")};
     check(&c, "1 || 1", RDC_CHECK_OK);
     assert(c.diagnostics.count == 2);
     assert(rdc_scopes_declare(&c.variants, TEXT("Some"), &unknown, false) == RDC_DECLARE_OK);
-    const char *cases[] = {"xs.sort_by(f).y", "x[xs.sort_by(f).a]", "xs.sort_by(f).y?",
-                           "x(Ok(xs.sort_by(f).b))", "[[1], [xs.sort_by(f).a]]",
-                           "{\"x\": xs.sort_by(f).a}", "\"{}{[1]}{task.join(xs.sort_by(f))}\"",
-                           "\"{[1].sort_by(f)}\"", "(-false) + xs.sort_by(f).a",
-                           "Some(x: 1)", "Ok(Some(x: 1))", "Err(xs.sort_by(f).b)",
-                           "task.map(xs.sort_by(f), f, !1)", "task.join(xs.sort_by(f))",
-                           "json.parse<[!Bad]>(xs.sort_by(f).x)", "[1].sort_by(f)", "(xs.sort_by(f).y)()",
-                           "[1].push(a: !1, b: xs.sort_by(f))"};
+    const char *cases[] = {"Some(1).y", "x[Some(1).a]", "Some(1).y?",
+                           "x(Ok(Some(1).b))", "[[1], [Some(1).a]]",
+                           "{\"x\": Some(1).a}", "\"{}{[1]}{task.join(Some(1))}\"",
+                           "\"{Some(1)}\"", "(-false) + Some(1).a",
+                           "Some(x: 1)", "Ok(Some(x: 1))", "Err(Some(1).b)",
+                           "task.map(Some(1), f, !1)", "task.join(Some(1))",
+                           "json.parse<[!Bad]>(Some(1).x)", "Some(1).sort_by(f)", "(Some(1).y)()",
+                           "[1].push(a: !1, b: Some(1))"};
     for (size_t i = 0; i < COUNT(cases); ++i) {
         check(&c, cases[i], RDC_CHECK_UNIMPLEMENTED);
         assert(c.diagnostics.count == 2 && !c.types);
@@ -995,6 +1056,8 @@ int main(void) {
     long_interpolation();
     tasks();
     large_tasks();
+    sorting();
+    large_sort();
     unsupported();
 #ifdef RDC_TEST_ALLOC
     failures();
@@ -1021,6 +1084,10 @@ int main(void) {
     rollback_with("task.spawn(make, !1)", 2, RDC_TY_HANDLE, true);
     rollback_with("task.map([], missing, !1)", 5, RDC_TY_UNKNOWN, true);
     rollback_with("task.join(task.map([1], str))", 2, RDC_TY_UNKNOWN, true);
+    rollback_with("[1].sort_by(make)", 3, RDC_TY_VOID, true);
+    rollback_with("[make()].sort_by(key: missing)", 2, RDC_TY_VOID, true);
+    rollback_with("never_defined.sort_by(!1)", 3, RDC_TY_UNKNOWN, true);
+    rollback_with("task.map([1], str).sort_by(print)", 2, RDC_TY_VOID, true);
 #endif
     return 0;
 }

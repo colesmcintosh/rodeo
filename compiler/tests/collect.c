@@ -74,10 +74,8 @@ static void expr(RdcChecker *c, const char *source, const char *want) {
     RdcCheckStatus status = rdc_check_expr(c, parsed.root, &out);
     rdc_expr_free(&parsed);
     rdc_lex_free(&lex);
-    if (want) {
-        assert(status == RDC_CHECK_OK);
-        display(out, want);
-    } else assert(status == RDC_CHECK_UNIMPLEMENTED && !out);
+    assert(status == RDC_CHECK_OK);
+    display(out, want);
 }
 
 static void builtins(void) {
@@ -106,7 +104,6 @@ static void builtins(void) {
     expr(&c, "task.spawn(print, \"x\")", "task.Handle<void>");
     expr(&c, "task.map([1], str)", "[str]");
     expr(&c, "task.join(task.spawn(Error, \"x\"))", "Error");
-    expr(&c, "[1].sort_by(f)", NULL);
     assert(!c.diagnostics.count);
 
     collect(&c, "struct Error { replacement: bool } fn Error() -> !Error {} "
@@ -926,7 +923,94 @@ static void tasks(void) {
     check_diagnostics(invalid_tasks, want, COUNT(want));
 }
 
-static void repl_and_unsupported(void) {
+static const char valid_sort[] =
+    "struct Row { name: str, id: i64 }\n"
+    "fn by_name(x: Row) -> str { return x.name }\n"
+    "fn by_id(x: Row) -> i64 { return x.id }\n"
+    "fn by_size(x: [Row]) -> i64 { return x.len() }\n"
+    "fn by_time(x: Row) -> Duration { return 5ms }\n"
+    "fn by_ratio(x: Row) -> f64 { return 0.5 }\n"
+    "fn by_flag(x: Row) -> bool { return x.id > 0 }\n"
+    "fn main() -> void {\n"
+    "    let rows: [Row] = [Row { name: \"a\", id: 1 }]\n"
+    "    rows.sort_by(by_name)\n"
+    "    rows.sort_by(key: by_id)\n"
+    "    rows.sort_by<Missing>(by_time)\n"
+    "    [rows].sort_by(by_size)\n"
+    "    if true {\n"
+    "        let by_flag: str = \"\"\n"
+    "        rows.sort_by(by_flag)\n"
+    "    }\n"
+    "    rows.sort_by(by_ratio)\n"
+    "}\n";
+
+static const char invalid_sort[] =
+    "// 🐴\n"
+    "fn wrong(x: str) -> [str] { return [x] }\n"
+    "fn zero() -> i64 { return 0 }\n"
+    "fn key(n: i64) -> bool { return n > 0 }\n"
+    "fn main() -> void {\n"
+    "    let xs: [i64] = [1]\n"
+    "    false.sort_by(!1, !2)\n"
+    "    never_receiver.sort_by(missing_key)\n"
+    "    xs.sort_by()\n"
+    "    xs.sort_by(missing_key, !1)\n"
+    "    xs.sort_by(by: (key))\n"
+    "    xs.sort_by(never_defined)\n"
+    "    xs.sort_by(by: wrong)\n"
+    "    xs.sort_by(zero)\n"
+    "    [].sort_by(key)\n"
+    "    let bad: bool = xs.sort_by(str)\n"
+    "    [\"x\"].sort_by(print)\n"
+    "}\n";
+
+static void sorting(void) {
+    static const ExpectedDiagnostic want[] = {
+        {7, 5, 7, 26, "E0258", "`bool` has no method `sort_by`",
+         "use `sort_by` on a list", NULL, NULL},
+        {8, 5, 8, 19, "E0221", "unknown name `never_receiver`",
+         "declare it before use, or check the spelling", NULL, NULL},
+        {8, 5, 8, 40, "E0258", "`unknown` has no method `sort_by`",
+         "use `sort_by` on a list", NULL, NULL},
+        {9, 5, 9, 17, "E0244", "`sort_by` takes one named function",
+         "write `xs.sort_by(key)`", NULL, NULL},
+        {10, 5, 10, 32, "E0244", "`sort_by` takes one named function",
+         "write `xs.sort_by(key)`", NULL, NULL},
+        {11, 16, 11, 25, "E0248", "`sort_by` needs a named function",
+         "pass a function name, not a closure", NULL, NULL},
+        {12, 16, 12, 29, "E0221", "unknown name `never_defined`",
+         "declare the key function before sorting", NULL, NULL},
+        {13, 16, 13, 25, "E0301", "`wrong` must take one i64",
+         "write `fn wrong(x: i64) -> ...`", NULL, NULL},
+        {13, 16, 13, 25, "E0301", "sort key `wrong` must return an orderable type",
+         "return i64, f64, bool, str, or Duration", NULL, NULL},
+        {14, 16, 14, 20, "E0301", "`zero` must take one i64",
+         "write `fn zero(x: i64) -> ...`", NULL, NULL},
+        {15, 5, 15, 7, "E0225", "cannot infer the type of an empty list",
+         "add a type, for example `let xs: [i64] = []`", NULL, NULL},
+        {15, 16, 15, 19, "E0301", "`key` must take one unknown",
+         "write `fn key(x: unknown) -> ...`", NULL, NULL},
+        {16, 32, 16, 35, "E0301", "`str` must take one i64",
+         "write `fn str(x: i64) -> ...`", NULL, NULL},
+        {16, 5, 16, 36, "E0301", "expected bool, got void",
+         "change the declared type to `void`, or convert the binding to `bool`", "bool", "void"},
+        {17, 19, 17, 24, "E0301", "sort key `print` must return an orderable type",
+         "return i64, f64, bool, str, or Duration", NULL, NULL}
+    };
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, valid_sort, CHECK);
+    assert(!c.diagnostics.count);
+    expr(&c, "[Row { name: \"x\", id: 1 }].sort_by(by_name)", "void");
+    assert(!c.diagnostics.count);
+    check(&c, "fn key(i: i64) -> str { return str(i) }\n"
+              "fn main() -> void { [1].sort_by(key) }", REPL);
+    assert(!c.diagnostics.count);
+    display(c.last_expr_ty, "void");
+    rdc_checker_free(&c);
+    check_diagnostics(invalid_sort, want, COUNT(want));
+}
+
+static void repl_and_recovery(void) {
     const char source[] =
         "struct Row { id: i64 }\nfn main() -> !void {\n"
         "fs.read(\"a\")\nlet rows: [Row] = []\nrows.get(0)\nvar later: i64 = 2\n}\n"
@@ -943,24 +1027,8 @@ static void repl_and_unsupported(void) {
     RdcParsedProgram recovered = {.errors = &error};
     assert(rdc_check_program(&c, &recovered, false) == RDC_CHECK_UNIMPLEMENTED);
     assert(c.last_expr_ty == saved && c.diagnostics.count == 1);
-    const char *unsupported[] = {
-        "if true {} else if false { [1].sort_by(f) }", "while false { print(\"{xs.sort_by(f)}\") }",
-        "for i: i64 in 1..2 where [1].sort_by(f) {}", "for x: i64 in [] { [1].sort_by(f) }",
-        "match true { true => [1].sort_by(f) }", "match true { _ => { print(\"{xs.sort_by(f)}\") } }",
-        "print(\"{}{[1].sort_by(f)}\")", "task.spawn(str, [1].sort_by(f))",
-        "task.map([1].sort_by(f), str)", "task.map([1], str, [1].sort_by(f))",
-        "task.join([1].sort_by(f))", "[1].sort_by(f)"
-    };
-    for (size_t i = 0; i < COUNT(unsupported); ++i) {
-        char buf[256];
-        int n = snprintf(buf, sizeof buf, "fn main() -> void { let x: str = 1\nreturn\n%s }",
-                         unsupported[i]);
-        assert(n > 0 && (size_t)n < sizeof buf);
-        assert(run(&c, buf, CHECK) == RDC_CHECK_UNIMPLEMENTED);
-        assert(c.last_expr_ty == saved && c.diagnostics.count == 1);
-        same(c.diagnostics.items[0].message, "unused `!str` value");
-        display(saved, "!Row");
-    }
+    same(c.diagnostics.items[0].message, "unused `!str` value");
+    display(saved, "!Row");
     check(&c, "fn main() -> !void { let xs: [[i64]] = []\nxs.get }", REPL);
     display(c.last_expr_ty, "fn(i64) -> ![i64]");
     check(&c, "fn main() -> !void { let xs: [i64] = [] }", REPL);
@@ -1079,7 +1147,8 @@ int main(void) {
     deep_match();
     interpolation();
     tasks();
-    repl_and_unsupported();
+    sorting();
+    repl_and_recovery();
     large_body();
 #ifdef RDC_TEST_ALLOC
     failures();
@@ -1092,6 +1161,8 @@ int main(void) {
     body_failures(valid_interp, false, 0);
     body_failures(invalid_tasks, false, 21);
     body_failures(valid_tasks, false, 0);
+    body_failures(invalid_sort, false, 15);
+    body_failures(valid_sort, false, 0);
     body_failures("fn only(a: i64) -> ![str] { a = false }", false, 4);
     body_failures("fn main() -> !void {\n"
                   "let xs: [[str]] = []\nvar m: {str: [str]} = {}\n"
