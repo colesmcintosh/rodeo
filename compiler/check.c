@@ -186,17 +186,27 @@ static const RdcTy *named_type(RdcChecker *c, RdcText name) {
 /* Bare names skip payload variants. A call sees the first matching
  * variant, even if a later variant of the same enum has no payload.
  * Across enums, use declaration order for Rust's HashMap iteration ties. */
-static const RdcTy *variant_type(const RdcChecker *c, RdcText name, bool bare) {
+static const RdcTy *variant_type(const RdcChecker *c, RdcText name,
+                                 const RdcCheckedVariant **constructor) {
+    if (constructor) *constructor = NULL;
     for (size_t i = 0; i < c->enum_count; ++i) {
         const RdcCheckedEnum *e = &c->enums[i];
         for (size_t j = 0; j < e->variant_count; ++j) {
             const RdcCheckedVariant *v = &e->variants[j];
-            if (equal(v->name, name) && !(bare && v->payload_count))
-                return v->payload_count ? &unknown : &e->ty;
+            if (!equal(v->name, name) || (!constructor && v->payload_count)) continue;
+            if (constructor) *constructor = v;
+            return &e->ty;
         }
     }
     const RdcBinding *b = rdc_scopes_lookup(&c->variants, name);
-    return b && (!bare || b->ty->kind == RDC_TY_ENUM) ? b->ty : NULL;
+    return b && (constructor || b->ty->kind == RDC_TY_ENUM) ? b->ty : NULL;
+}
+
+static const RdcBuiltinField *find_field(const RdcBuiltinField *fields, size_t count,
+                                         RdcText name) {
+    for (size_t i = 0; i < count; ++i)
+        if (equal(fields[i].name, name)) return &fields[i];
+    return NULL;
 }
 
 /* Lexer identifiers are ASCII. Skip equal prefixes and bound edits by
@@ -269,7 +279,7 @@ static RdcCheckStatus identifier(RdcChecker *c, const RdcToken *token, const Rdc
     RdcText name = token->as.text;
     const RdcBinding *b = rdc_scopes_lookup(&c->scopes, name);
     if (!b) {
-        *out = variant_type(c, name, true);
+        *out = variant_type(c, name, NULL);
         if (*out) return RDC_CHECK_OK;
         b = rdc_scopes_lookup(&c->functions, name);
     }
@@ -487,9 +497,14 @@ static RdcCheckStatus try_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy *
     });
 }
 
-static RdcCheckStatus arity(RdcChecker *c, const RdcExpr *call, size_t count) {
+static size_t argument_count(const RdcExpr *call) {
     size_t got = 0;
     for (const RdcArg *arg = call->as.sequence.args; arg; arg = arg->next) ++got;
+    return got;
+}
+
+static RdcCheckStatus arity(RdcChecker *c, const RdcExpr *call, size_t count) {
+    size_t got = argument_count(call);
     if (got == count) return RDC_CHECK_OK;
     char a[sizeof(size_t) * CHAR_BIT + 1], b[sizeof a];
     snprintf(a, sizeof a, "%zu", count);
@@ -502,22 +517,26 @@ static RdcCheckStatus arity(RdcChecker *c, const RdcExpr *call, size_t count) {
     });
 }
 
-/* Labels affect the span, never the choice of parameter. */
 static RdcSpan argument_span(const RdcArg *arg) {
     RdcSpan span = rdc_range_span(arg->value->range);
     if (arg->name) span.start = arg->name->span.start;
     return span;
 }
 
-static RdcCheckStatus check_argument(RdcChecker *c, const RdcArg *arg,
-                                     const RdcTy *param, RdcText what) {
+static RdcCheckStatus check_value(RdcChecker *c, const RdcExpr *value, RdcSpan span,
+                                 const RdcTy *param, RdcText what) {
     struct RdcCheckType *mark = c->types;
     const RdcTy *actual;
-    RdcCheckStatus status = rdc_check_expr_expected(c, arg->value, param, &actual);
+    RdcCheckStatus status = rdc_check_expr_expected(c, value, param, &actual);
     if (status == RDC_CHECK_OK && param)
-        status = rdc_expect_ty(c, argument_span(arg), param, actual, what);
+        status = rdc_expect_ty(c, span, param, actual, what);
     discard_types(c, mark);
     return status;
+}
+
+static RdcCheckStatus check_argument(RdcChecker *c, const RdcArg *arg,
+                                     const RdcTy *param, RdcText what) {
+    return check_value(c, arg->value, argument_span(arg), param, what);
 }
 
 /* A missing signature still requires checking all argument expressions. */
@@ -577,6 +596,64 @@ static RdcCheckStatus string_call(RdcChecker *c, const RdcExpr *call, bool json,
 
 static bool is_ident(const RdcExpr *expr) {
     return expr->kind == RDC_EXPR_ATOM && expr->range.first->kind == RDC_IDENT;
+}
+
+/* The parser restricts struct literal names to Ident or Ident.Ident.
+ * Callers checking a field expression first test for an identifier base. */
+static RdcText qualified_name(RdcChecker *c, const RdcExpr *field) {
+    return JOIN(c, field->range.first->as.text, TEXT("."), field->range.last->as.text);
+}
+
+static RdcCheckStatus struct_literal(RdcChecker *c, const RdcExpr *expr, const RdcTy **out) {
+    const RdcExpr *base = expr->as.sequence.base;
+    struct RdcCheckStorage *mark = c->storage;
+    RdcText name = is_ident(base) ? base->range.first->as.text : qualified_name(c, base);
+    if (!name.data) return RDC_CHECK_NO_MEMORY;
+    const RdcCheckedStruct *s = find_struct(c, name);
+    RdcSpan span = rdc_range_span(expr->range);
+    if (!s) {
+        *out = &unknown;
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0228"),
+            .message = JOIN(c, TEXT("unknown struct `"), name, TEXT("`")),
+            .fix = TEXT("declare the struct or fix the type name")
+        });
+    }
+    discard_storage(c, mark);
+    name = s->ty.as.name;
+    *out = equal(name, TEXT("Error")) ? &error_type : &s->ty;
+    /* Repeated names are legal here. Check every value against the first
+     * matching declaration, with the value's span excluding its label. */
+    const RdcArg *args = expr->as.sequence.args;
+    for (const RdcArg *a = args; a; a = a->next) {
+        RdcText key = a->name->as.text;
+        RdcSpan value = rdc_range_span(a->value->range);
+        const RdcBuiltinField *f = find_field(s->fields, s->field_count, key);
+        if (!f) {
+            RdcCheckStatus status = report(c, (RdcDiagnostic){
+                .span = value, .code = TEXT("E0229"),
+                .message = JOIN(c, TEXT("struct `"), name, TEXT("` has no field `"), key, TEXT("`")),
+                .fix = TEXT("remove this field or use a declared field name")
+            });
+            if (status != RDC_CHECK_OK) return status;
+        }
+        RdcCheckStatus status = check_value(c, a->value, value, f ? f->ty : NULL,
+                                           TEXT("struct field"));
+        if (status != RDC_CHECK_OK) return status;
+    }
+    for (size_t i = 0; i < s->field_count; ++i) {
+        RdcText key = s->fields[i].name;
+        const RdcArg *a = args;
+        while (a && !equal(key, a->name->as.text)) a = a->next;
+        if (a) continue;
+        RdcCheckStatus status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0230"),
+            .message = JOIN(c, TEXT("missing field `"), key, TEXT("` in `"), name, TEXT("` literal")),
+            .fix = JOIN(c, TEXT("add `"), key, TEXT(": ...`"))
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    return RDC_CHECK_OK;
 }
 
 /* Neither constructor infers T from its payload or its own type arguments. */
@@ -687,6 +764,64 @@ static RdcCheckStatus json_parse(RdcChecker *c, const RdcExpr *call, const RdcTy
     return arguments(c, call, &fn);
 }
 
+static RdcText payload_fix(RdcChecker *c, const RdcCheckedVariant *v) {
+    size_t count = v->payload_count;
+    if (count > (SIZE_MAX / sizeof(RdcText) - 3) / 2) return (RdcText){0};
+    size_t n = 3 + count * 2;
+    RdcText *parts = malloc(n * sizeof *parts);
+    if (!parts) return (RdcText){0};
+    parts[0] = TEXT("write `");
+    parts[1] = v->name;
+    parts[2] = TEXT("(");
+    for (size_t i = 0; i < count; ++i) {
+        parts[3 + i * 2] = v->payload[i].name;
+        parts[4 + i * 2] = i + 1 < count ? TEXT(": value, ") : TEXT(": value)`");
+    }
+    RdcText fix = join(c, parts, n);
+    free(parts);
+    return fix;
+}
+
+static RdcCheckStatus variant_call(RdcChecker *c, const RdcExpr *call, RdcText name,
+                                   const RdcCheckedVariant *v) {
+    RdcSpan span = rdc_range_span(call->range);
+    if (!v || !v->payload_count)
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0245"),
+            .message = JOIN(c, TEXT("variant `"), name, TEXT("` has no payload")),
+            .fix = JOIN(c, TEXT("write `"), name, TEXT("` without parentheses"))
+        });
+    /* Wrong arity skips all arguments. A wrong label still checks its
+     * value against the type at that position. */
+    if (argument_count(call) != v->payload_count) {
+        char digits[sizeof(size_t) * CHAR_BIT + 1];
+        snprintf(digits, sizeof digits, "%zu", v->payload_count);
+        RdcText number = {digits, strlen(digits)};
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0244"),
+            .message = JOIN(c, TEXT("variant `"), name, TEXT("` takes "), number,
+                            v->payload_count == 1 ? TEXT(" payload field") : TEXT(" payload fields")),
+            .fix = payload_fix(c, v)
+        });
+    }
+    size_t i = 0;
+    for (const RdcArg *arg = call->as.sequence.args; arg; arg = arg->next, ++i) {
+        const RdcBuiltinField *f = &v->payload[i];
+        if (!arg->name || !equal(arg->name->as.text, f->name)) {
+            RdcCheckStatus status = report(c, (RdcDiagnostic){
+                .span = argument_span(arg), .code = TEXT("E0244"),
+                .message = JOIN(c, TEXT("variant `"), name, TEXT("` expects field `"),
+                                f->name, TEXT("`")),
+                .fix = JOIN(c, TEXT("write `"), f->name, TEXT(": ...`"))
+            });
+            if (status != RDC_CHECK_OK) return status;
+        }
+        RdcCheckStatus status = check_argument(c, arg, f->ty, TEXT("variant payload"));
+        if (status != RDC_CHECK_OK) return status;
+    }
+    return RDC_CHECK_OK;
+}
+
 /* Resolve syntax-directed calls first. Otherwise schedule the callee or
  * receiver on the iterative traversal stack. Only json.parse uses type args. */
 static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy *expected,
@@ -699,7 +834,7 @@ static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy
         struct RdcCheckStorage *mark = c->storage;
         RdcText name = base->range.first->as.text;
         if (field) {
-            name = JOIN(c, name, TEXT("."), member);
+            name = qualified_name(c, callee);
             if (!name.data) return RDC_CHECK_NO_MEMORY;
         }
         if (equal(name, TEXT("json.parse"))) {
@@ -715,15 +850,12 @@ static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy
             discard_storage(c, mark);
             return string_call(c, call, field, out);
         }
-        const RdcTy *variant = variant_type(c, name, false);
+        const RdcCheckedVariant *constructor;
+        const RdcTy *variant = variant_type(c, name, &constructor);
         if (variant) {
             if (variant->kind != RDC_TY_ENUM) return RDC_CHECK_UNIMPLEMENTED;
             *out = variant;
-            return report(c, (RdcDiagnostic){
-                .span = rdc_range_span(call->range), .code = TEXT("E0245"),
-                .message = JOIN(c, TEXT("variant `"), name, TEXT("` has no payload")),
-                .fix = JOIN(c, TEXT("write `"), name, TEXT("` without parentheses"))
-            });
+            return variant_call(c, call, name, constructor);
         }
         /* Only a qualified function bypasses lexical lookup of the base. */
         const RdcBinding *fn = field ? rdc_scopes_lookup(&c->functions, name) : NULL;
@@ -753,6 +885,73 @@ static RdcText member_fix(RdcChecker *c, RdcText module, RdcText name) {
     return JOIN(c, TEXT("use a declared `"), module, TEXT("` function"));
 }
 
+static RdcCheckStatus unknown_member(RdcChecker *c, const RdcExpr *field, RdcText name) {
+    if (!name.data) return RDC_CHECK_NO_MEMORY;
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(field->range), .code = TEXT("E0224"),
+        .message = JOIN(c, TEXT("unknown stdlib member `"), name, TEXT("`")),
+        .fix = member_fix(c, field->range.first->as.text, name)
+    });
+}
+
+/* A standalone qualified function or module name takes precedence over
+ * lexical bindings. Only other fields need to evaluate their receiver. */
+static RdcCheckStatus begin_field(RdcChecker *c, const RdcExpr *field,
+                                  const RdcExpr **next, const RdcTy **out) {
+    const RdcExpr *base = field->as.inner;
+    if (is_ident(base)) {
+        struct RdcCheckStorage *mark = c->storage;
+        RdcText name = qualified_name(c, field);
+        if (!name.data) return RDC_CHECK_NO_MEMORY;
+        const RdcBinding *fn = rdc_scopes_lookup(&c->functions, name);
+        if (!fn && is_module(base->range.first->as.text)) {
+            *out = &unknown;
+            return unknown_member(c, field, name);
+        }
+        discard_storage(c, mark);
+        if (fn) {
+            *out = fn->ty;
+            return RDC_CHECK_OK;
+        }
+    }
+    *next = base;
+    return RDC_CHECK_OK;
+}
+
+static RdcCheckStatus field_type(RdcChecker *c, const RdcExpr *field, const RdcTy *recv,
+                                 const RdcTy **out) {
+    RdcText name = field->range.last->as.text;
+    RdcMethodSig sig;
+    if (rdc_method_sig(recv, name, &sig)) {
+        /* Unlike a direct method call, the function value escapes this frame. */
+        RdcMethodSig *saved = reserve(c, 1, sizeof *saved);
+        if (!saved) return RDC_CHECK_NO_MEMORY;
+        *saved = sig;
+        return save_type(c, (RdcTy){
+            RDC_TY_FN, .as.fn = {saved->params, saved->count, &saved->ret}
+        }, out);
+    }
+    *out = &unknown;
+    if (recv->kind == RDC_TY_UNKNOWN) return RDC_CHECK_OK;
+    bool error = recv->kind == RDC_TY_ERROR;
+    bool structure = error || recv->kind == RDC_TY_STRUCT;
+    if (structure) {
+        const RdcCheckedStruct *s = find_struct(c, error ? TEXT("Error") : recv->as.name);
+        const RdcBuiltinField *f = s ? find_field(s->fields, s->field_count, name) : NULL;
+        if (f) {
+            *out = f->ty;
+            return RDC_CHECK_OK;
+        }
+    }
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(field->range), .code = structure ? TEXT("E0257") : TEXT("E0258"),
+        .message = JOIN(c, TEXT("`"), display(c, recv), TEXT("` has no field `"), name, TEXT("`")),
+        .fix = error ? TEXT("use `error.msg` or `error.code`")
+             : structure ? TEXT("use a declared field name")
+             : TEXT("use a method call like `value.len()` or a struct field")
+    });
+}
+
 static RdcCheckStatus method_call(RdcChecker *c, const RdcExpr *call, const RdcTy *recv,
                                   size_t before, const RdcTy **out) {
     const RdcExpr *field = call->as.sequence.base;
@@ -775,14 +974,7 @@ static RdcCheckStatus method_call(RdcChecker *c, const RdcExpr *call, const RdcT
             .fix = TEXT("use a method that exists on this type, such as `len()` or `push()`")
         });
     } else if (is_ident(base) && is_module(base->range.first->as.text)) {
-        RdcText module = base->range.first->as.text;
-        RdcText q = JOIN(c, module, TEXT("."), name);
-        if (!q.data) return RDC_CHECK_NO_MEMORY;
-        status = report(c, (RdcDiagnostic){
-            .span = rdc_range_span(field->range), .code = TEXT("E0224"),
-            .message = JOIN(c, TEXT("unknown stdlib member `"), q, TEXT("`")),
-            .fix = member_fix(c, module, q)
-        });
+        status = unknown_member(c, field, qualified_name(c, field));
     } else {
         /* Rust falls back to checking the field, rechecking its unknown
          * base. Replay that range of diagnostics without recursive descent. */
@@ -810,6 +1002,7 @@ static bool replay_fits(const Frame *stack, size_t depth, size_t count) {
     if (!added) return true;
     while (depth) {
         const RdcExpr *call = stack[--depth].expr;
+        if (call->kind == RDC_EXPR_FIELD) continue; /* unknown stays unknown */
         if (call->kind != RDC_EXPR_CALL || call->as.sequence.base->kind != RDC_EXPR_FIELD)
             break;
         if (added > SIZE_MAX / sizeof(RdcDiagnostic) / 2) return false;
@@ -843,6 +1036,10 @@ RdcCheckStatus rdc_check_expr_expected(RdcChecker *c, const RdcExpr *expr,
             next = expr->as.pair.left;
         else if (expr->kind == RDC_EXPR_CALL)
             status = begin_call(c, expr, expected, &next, &ty);
+        else if (expr->kind == RDC_EXPR_FIELD)
+            status = begin_field(c, expr, &next, &ty);
+        else if (expr->kind == RDC_EXPR_STRUCT)
+            status = struct_literal(c, expr, &ty);
         else if (expr->kind == RDC_EXPR_ATOM)
             status = atom(c, expr->range.first, &ty);
         else if (expr->kind == RDC_EXPR_LIST || expr->kind == RDC_EXPR_MAP)
@@ -869,6 +1066,8 @@ RdcCheckStatus rdc_check_expr_expected(RdcChecker *c, const RdcExpr *expr,
                 status = unary(c, frame->expr, ty, &ty);
             } else if (frame->expr->kind == RDC_EXPR_TRY) {
                 status = try_expr(c, frame->expr, ty, &ty);
+            } else if (frame->expr->kind == RDC_EXPR_FIELD) {
+                status = field_type(c, frame->expr, ty, &ty);
             } else if (frame->expr->kind == RDC_EXPR_CALL) {
                 if (frame->expr->as.sequence.base->kind != RDC_EXPR_FIELD)
                     status = function_call(c, frame->expr, ty, &ty);
@@ -954,12 +1153,6 @@ static size_t field_count(const RdcField *fields) {
     return count;
 }
 
-static bool has_field(const RdcBuiltinField *fields, size_t count, RdcText name) {
-    for (size_t i = 0; i < count; ++i)
-        if (equal(fields[i].name, name)) return true;
-    return false;
-}
-
 static RdcCheckStatus collect_fields(RdcChecker *c, const RdcField *fields, bool payload,
                                      const RdcBuiltinField **out, size_t *count) {
     *count = field_count(fields);
@@ -969,7 +1162,7 @@ static RdcCheckStatus collect_fields(RdcChecker *c, const RdcField *fields, bool
     for (const RdcField *f = fields; f; f = f->next, ++i) {
         RdcText name = JOIN(c, f->name->as.text);
         if (!name.data) return RDC_CHECK_NO_MEMORY;
-        if (!payload && has_field(result, i, name)) {
+        if (!payload && find_field(result, i, name)) {
             RdcCheckStatus status = report(c, (RdcDiagnostic){
                 .span = f->name->span, .code = TEXT("E0202"),
                 .message = JOIN(c, TEXT("duplicate field `"), name, TEXT("`")),

@@ -59,8 +59,8 @@ RdcCheckStatus rdc_checker_collect(RdcChecker *checker, const RdcParsedProgram *
  * until the next successful collection or rdc_checker_free. Results may
  * also borrow declared and expected type graphs. Keep those immutable
  * and alive while using the result.
- * Unported calls (task helpers, sort_by, payload constructors), standalone
- * fields, struct literals, interpolation and allocation failures leave
+ * Unported calls (task helpers, sort_by), standalone payload markers
+ * without declarations, interpolation and allocation failures leave
  * out NULL and roll back diagnostics from this call. */
 RdcCheckStatus rdc_check_expr(RdcChecker *checker, const RdcExpr *expr, const RdcTy **out);
 
