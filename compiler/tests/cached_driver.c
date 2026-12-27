@@ -16,6 +16,10 @@
 
 #define BYTES(s) {s, sizeof(s) - 1}
 
+#ifndef RDC_CACHED_DRIVER_ROUNDS
+#define RDC_CACHED_DRIVER_ROUNDS 1
+#endif
+
 static const char program[] =
     "#include \"rodeo_rt.h\"\n#include <signal.h>\n"
     "RdVal rd_fn_main(void) { rd_print(rd_str_static(\"hello\", 5)); return rd_ok(rd_void()); }\n"
@@ -101,7 +105,23 @@ static void concurrent(int root, const RdcCachedInput *in) {
             char c;
             assert(read(gate[0], &c, 1) == 0);
             int fd;
-            assert(rdc_compile_cached(root, in, NULL, &fd).status == RDC_DRIVER_OK);
+            RdcDriverResult result = rdc_compile_cached(root, in, NULL, &fd);
+            if (result.status != RDC_DRIVER_OK) {
+                const char *stage = "unknown";
+                switch (result.status) {
+                    case RDC_DRIVER_IO: stage = "I/O"; break;
+                    case RDC_DRIVER_INVOKE: stage = "invoke"; break;
+                    case RDC_DRIVER_CURL: stage = "curl probe"; break;
+                    case RDC_DRIVER_RUNTIME: stage = "runtime"; break;
+                    case RDC_DRIVER_LINK: stage = "link"; break;
+                    default: break;
+                }
+                int sys = result.status == RDC_DRIVER_IO || result.status == RDC_DRIVER_INVOKE;
+                fprintf(stderr, "concurrent child %zu: %s failed, %s=%d (%s)\n", i, stage,
+                        sys ? "errno" : "detail", result.detail,
+                        sys ? strerror(result.detail) : "exit code or negative signal");
+            }
+            assert(result.status == RDC_DRIVER_OK);
             run(fd, NULL, 0, "hello\n");
             _exit(0);
         }
@@ -166,7 +186,16 @@ int main(int argc, char **argv) {
     assert(setenv("CC", "./count cc", 1) == 0);
     int root = rdc_cache_open_at(AT_FDCWD, "cache");
     assert(root >= 0);
-    concurrent(root, &in);
+    for (int round = 1; ; ++round) {
+        fprintf(stderr, "cached driver: concurrent cold build %d/%d\n",
+                round, RDC_CACHED_DRIVER_ROUNDS);
+        concurrent(root, &in);
+        if (round >= RDC_CACHED_DRIVER_ROUNDS) break;
+        assert(close(root) == 0);
+        assert(nftw("cache", cleanup, 8, FTW_DEPTH | FTW_PHYS) == 0);
+        root = rdc_cache_open_at(AT_FDCWD, "cache");
+        assert(root >= 0);
+    }
     int fd = compile(root, &in, "");
     run(fd, "two words ; false", 23, "");
     run(fd, "fail", 1, "error: bad\n");
