@@ -5,18 +5,28 @@ compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(strict)
 out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
-# Register each suite here. Helpers have their own build and run rules below.
+.DEFAULT_GOAL := all
+
+block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
+checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
+stream_deps := $(block_parser) program.c
+
+# Core suites and their explicitly registered test helpers.
 components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
-components += repl_parse
-helpers += repl_dump.c repl_alloc.c
+components += optimizer_native
+helpers += native_probe.c
+
+# Load component rules before deriving the test targets and checking coverage.
+include $(sort $(wildcard components/*.mk))
+
 sources := $(addsuffix .c,$(components))
 registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
               $(addprefix tests/,$(sources) $(helpers))
 unregistered := $(filter-out $(registered),$(wildcard *.c *.h tests/*.c))
 ifneq ($(unregistered),)
-$(error Register these files in compiler/Makefile: $(unregistered))
+$(error Register these files in compiler/components/NAME.mk or compiler/Makefile: $(unregistered))
 endif
 tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
@@ -76,9 +86,6 @@ expr_users := $(block_targets) test-codegen codegen-dump
 $(addprefix $(out)/,$(expr_users)): expr.c expr.h
 $(addprefix $(out)/,$(expr_users) test-expr expr-dump): lexer.c lexer.h parser_internal.h
 
-block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
-checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
-stream_deps := $(block_parser) program.c
 $(out)/test-check: $(checker_deps)
 $(out)/test-optimizer_stream: $(stream_deps)
 
@@ -124,17 +131,14 @@ $(tests): test-%: $(out)/test-%
 $(out):
 	mkdir -p $@
 
-$(out)/test-repl_parse: $(block_parser) program.c
-$(out)/program-dump: tests/program_dump.h
+$(out)/test-optimizer_native: $(block_parser) program.c
 
-.PHONY: test-repl-parser
-test: test-repl-parser
-test-repl-parser: $(block_parser) program.c repl_parse.c repl_parse.h tests/repl_dump.c tests/repl_alloc.c tests/program_dump.h tests/block_dump.h tests/ast_dump.h | $(out)
-	$(compile) $(filter %.c,$(block_parser)) program.c repl_parse.c tests/repl_dump.c $(LDFLAGS) $(LDLIBS) -o $(out)/repl-dump
-	printf '1 + 2\n' | $(out)/repl-dump > $(out)/repl-parse.out
-	grep -qx '0 0 Stmt' $(out)/repl-parse.out
-	set -e; for unit in expr block program repl_parse; do \
-		$(compile) -Dmalloc=rdc_test_malloc -c $$unit.c -o $(out)/repl-$$unit.o; \
-	done
-	$(compile) lexer.c tests/repl_alloc.c $(addprefix $(out)/repl-,expr.o block.o program.o repl_parse.o) $(LDFLAGS) $(LDLIBS) -o $(out)/repl-alloc
-	$(out)/repl-alloc
+.PHONY: test-optimizer_native-extras
+test: test-optimizer_native-extras
+test-optimizer_native-extras: $(block_parser) program.c optimizer_native.c optimizer_native.h tests/optimizer_native.c tests/native_probe.c | $(out)
+	$(compile) $(filter %.c,$(block_parser)) program.c optimizer_native.c tests/native_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/native_probe
+	$(out)/native_probe 'fn key(x: i64) -> i64 { return x }' > $(out)/native.out
+	printf 'fn key int64_t 0 0 x int64_t as.i\n' | cmp - $(out)/native.out
+	$(compile) -Dmalloc=native_test_malloc -c optimizer_native.c -o $(out)/native-alloc.o
+	$(compile) -DRDC_NATIVE_ALLOC_TEST $(filter %.c,$(block_parser)) program.c tests/optimizer_native.c $(out)/native-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/native-alloc
+	$(out)/native-alloc
