@@ -99,4 +99,8 @@ task.map(xs, f)                           // parallel map; f is a named function
 Methods: `xs.push(x)`, `xs.len()`, `xs.sort()`, `xs.sort_by(key)`, `xs.join(sep)`, `n.fmt(2)`, `s.lines()`, `s.split(sep)`, `m.keys()`, `m.get_or(k, default)`.
 Parse numbers with `i64.parse(s)` and `f64.parse(s)`. Print with `print(s)`.
 
+For fields that allow surrounding spaces, use `i64.parse(s.trim())` and handle the `!i64` result. String lengths and slice offsets count bytes. Slice at UTF-8 code point boundaries.
+
+For a recursive file listing, filter `fs.walk` entries with `entry.is_file`. The walk includes directories and its starting path.
+
 Tools: `rodeo ride` (`run`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo rope` (`check`), `rodeo saddle` (`repl`), `rodeo corral` (`pkg`).
