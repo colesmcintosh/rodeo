@@ -42,5 +42,5 @@ The standalone expression entry point stops at the first diagnostic for
 `match` in expression position. The [block parser](blocks.md) handles
 statement recovery and conditions with struct literals disabled. The
 [whole-file parser](programs.md) shares this expression and type grammar.
-REPL entries, interpolation extraction, rendering and formatting are
-separate stages. The production CLI is unchanged.
+The [REPL parser](repl_parse.md) treats a bare expression as a statement.
+The production CLI is unchanged.

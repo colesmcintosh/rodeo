@@ -21,10 +21,21 @@ file. Build outputs stay under `target/c11`. Diagnostics and decoded
 snapshots use `sha256sum` or `shasum`. Builtin and generated program output
 use `cmp`. The Rust differential tests remain separate.
 
-Register new suites in the Makefile’s `components` list. Each `test-NAME`
-requires `NAME.c`, `NAME.h` and `tests/NAME.c`. Add extra link dependencies
-to `$(out)/test-NAME`. Register standalone probes in `helpers` and add their
-build and run rules in the same change. The build flags unregistered component and test files.
+Register a new suite in its own `compiler/components/NAME.mk`. GNU Make
+includes these files in sorted order. Each file is build code and must
+explicitly append its suite to `components`. For example, a suite that
+uses the whole-file parser would declare
+
+```make
+components += NAME
+$(out)/test-NAME: $(block_parser) program.c
+```
+
+The shared rules require `NAME.c`, `NAME.h` and `tests/NAME.c`. For extra
+probes, append their filenames to `helpers` (relative to `compiler/tests/`)
+and add explicit build and run rules in the same file. Attach extra checks
+to `test` with a unique phony prerequisite. Unregistered component and test
+files still fail the build.
 
 ## Run the lexer
 

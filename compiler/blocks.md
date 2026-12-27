@@ -49,4 +49,4 @@ reference parser's integer placeholder. Recovered trees must never enter
 code generation.
 
 The [whole-file parser](programs.md) uses this parser for function bodies.
-REPL parsing, checking, formatting and CLI integration remain separate work.
+The [REPL parser](repl_parse.md) also accepts single statements.

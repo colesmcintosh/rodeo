@@ -5,20 +5,28 @@ compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(strict)
 out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
-# Register each suite here. Helpers have their own build and run rules below.
+.DEFAULT_GOAL := all
+
+block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
+checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
+stream_deps := $(block_parser) program.c
+
+# Core suites and their explicitly registered test helpers.
 components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
-components += fmt
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
 components += optimizer_native
 helpers += native_probe.c
+
+# Load component rules before deriving the test targets and checking coverage.
+include $(sort $(wildcard components/*.mk))
+
 sources := $(addsuffix .c,$(components))
-helpers += fmt_alloc.c fmt_probe.c
 registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
               $(addprefix tests/,$(sources) $(helpers))
 unregistered := $(filter-out $(registered),$(wildcard *.c *.h tests/*.c))
 ifneq ($(unregistered),)
-$(error Register these files in compiler/Makefile: $(unregistered))
+$(error Register these files in compiler/components/NAME.mk or compiler/Makefile: $(unregistered))
 endif
 tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
@@ -78,9 +86,6 @@ expr_users := $(block_targets) test-codegen codegen-dump
 $(addprefix $(out)/,$(expr_users)): expr.c expr.h
 $(addprefix $(out)/,$(expr_users) test-expr expr-dump): lexer.c lexer.h parser_internal.h
 
-block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
-checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
-stream_deps := $(block_parser) program.c
 $(out)/test-check: $(checker_deps)
 $(out)/test-optimizer_stream: $(stream_deps)
 
@@ -110,20 +115,6 @@ $(out)/scopes-oom: scopes.c scopes.h tests/scopes.c | $(out)
 $(out)/snap-oom: snap.c snap.h tests/snap.c | $(out)
 	$(compile) -Dmalloc=fail_alloc -c snap.c -o $(out)/snap-oom.o
 	$(compile) -DFAIL_ALLOC tests/snap.c $(out)/snap-oom.o $(LDFLAGS) $(LDLIBS) -o $@
-
-$(out)/test-fmt: $(block_parser) program.c
-
-.PHONY: test-formatting
-test: test-formatting
-test-formatting: fmt.c fmt.h tests/fmt_probe.c tests/fmt_alloc.c $(block_parser) program.c | $(out)
-	$(compile) $(filter %.c,$(block_parser)) program.c fmt.c tests/fmt_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/fmt
-	$(out)/fmt < ../examples/json_repo.rodeo > $(out)/fmt.out
-	cmp ../examples/json_repo.rodeo $(out)/fmt.out
-	$(out)/fmt < $(out)/fmt.out > $(out)/fmt-again.out
-	cmp $(out)/fmt.out $(out)/fmt-again.out
-	$(compile) -Drealloc=rdc_test_realloc -c fmt.c -o $(out)/fmt-alloc.o
-	$(compile) $(filter %.c,$(block_parser)) program.c tests/fmt_alloc.c $(out)/fmt-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/fmt-alloc
-	$(out)/fmt-alloc
 
 # Binary stdout from tests/diagnostic.rs and the decoded snap_writer.c fixture.
 diagnostic_sha256 := 44eea9517085d16021ab45b4ebc82d3bc9e00181d7b76d0a8ecd573b45d72edd
