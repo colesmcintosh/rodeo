@@ -17,21 +17,7 @@ mod repl;
 #[path = "c_expr/repl_input.rs"]
 mod repl_input;
 
-const FILES: [&str; 13] = [
-    "benchmarks/rodeo/hello.rodeo",
-    "benchmarks/rodeo/http.rodeo",
-    "benchmarks/rodeo/workloads.rodeo",
-    "cookbook/01-github-repos/main.rodeo",
-    "cookbook/02-csv-report/main.rodeo",
-    "cookbook/03-log-scan/main.rodeo",
-    "cookbook/04-uptime-check/main.rodeo",
-    "cookbook/05-dupe-finder/main.rodeo",
-    "cookbook/06-git-stats/main.rodeo",
-    "examples/git_head.rodeo",
-    "examples/hello.rodeo",
-    "examples/json_repo.rodeo",
-    "examples/wordcount.rodeo",
-];
+const FILES: &str = include_str!("c_expr/files.txt");
 
 fn record(out: &mut String, s: Span, tag: &str) {
     writeln!(

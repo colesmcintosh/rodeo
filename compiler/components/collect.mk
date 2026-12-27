@@ -12,3 +12,11 @@ test-collect: $(checker_deps) check.c check.h tests/collect.c | $(out)
 	$(compile) -DRDC_TEST_ALLOC $(filter-out scopes.c check.c,$(filter %.c,$^)) \
 		$(out)/collect-scopes.o $(out)/collect-check.o $(LDFLAGS) $(LDLIBS) -o $(out)/collect-oom
 	$(out)/collect-oom
+
+# Frozen e7d86308 checker output, including the raw diagnostic stream.
+checker_sha256 := e235136ec223f3756a4f6a3558e4884e71ae51a4540aafea5cf6785c8d8393ae
+.PHONY: test-check-corpus
+test: test-check-corpus
+test-check-corpus: $(checker_deps) check.c check.h tests/check_dump.c | $(out)
+	$(compile) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $(out)/check-dump
+	sh tests/check_corpus.sh $(out)/check-dump $(checker_sha256) $(sha256)

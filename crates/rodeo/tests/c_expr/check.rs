@@ -64,7 +64,7 @@ fn c_checker_matches_reference() {
         &probe,
     );
 
-    for file in super::FILES {
+    for file in super::FILES.lines() {
         let source = fs::read_to_string(root.join(file)).unwrap();
         compare(&probe, file, &source, true);
     }

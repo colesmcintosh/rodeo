@@ -81,7 +81,7 @@ fn c_programs_match_reference() {
     let sources = ["block.c", "program.c", "tests/program_dump.c"];
     build(&root, &sources, &probe);
 
-    for file in super::FILES {
+    for file in super::FILES.lines() {
         compare(&probe, &fs::read_to_string(root.join(file)).unwrap());
     }
     for src in [
