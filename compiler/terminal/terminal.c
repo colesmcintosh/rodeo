@@ -243,6 +243,30 @@ static size_t previous(const Line *l, size_t pos) {
     return pos;
 }
 
+static void reverse_bytes(char *data, size_t start, size_t end) {
+    while (start < end) {
+        char tmp = data[start];
+        data[start] = data[--end];
+        data[end] = tmp;
+        ++start;
+    }
+}
+
+/* Ctrl-T exchanges the two characters around the cursor, or the last
+ * two at end of line. Use the same character boundaries as Backspace.
+ * Three reversals rotate the byte ranges without a scratch allocation. */
+static bool transpose(Line *l) {
+    size_t middle = l->pos == l->len ? previous(l, l->pos) : l->pos;
+    if (!middle) return false;
+    size_t start = previous(l, middle);
+    size_t end = next(l, middle);
+    reverse_bytes(l->data, start, middle);
+    reverse_bytes(l->data, middle, end);
+    reverse_bytes(l->data, start, end);
+    l->pos = end;
+    return true;
+}
+
 static bool shift(size_t n, char direction) {
     if (!n) return true;
     char buf[32];
@@ -428,6 +452,9 @@ static RdcReplStatus edit(Editor *e, RdcEditEvent *event) {
         case 11: /* Ctrl-K */
             if (l->pos == l->len) continue;
             erase(l, l->pos, l->len);
+            break;
+        case 20: /* Ctrl-T */
+            if (!transpose(l)) continue;
             break;
         case 21: /* Ctrl-U */
             if (!l->pos) continue;

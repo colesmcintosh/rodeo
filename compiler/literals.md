@@ -29,9 +29,22 @@ failures leave the output empty. A nested error discards any partial literal.
 - Snapshot strings escape braces directly. Lexer tokens instead use bytes
   1 and 2 for escaped braces. The formatter shares the output buffer,
   decimal conversion and escaping logic while keeping those inputs distinct.
-- The reference can emit text that will not parse back, including `NaN.0`,
-  `inf.0` and `-9223372036854775808`. The last case exceeds the lexer's
-  positive integer range before unary negation. Preserve those spellings.
+- For `i64` values and map keys, restore the minimum as
+  `(-9223372036854775807 - 1)`. The reference writes `-9223372036854775808`.
+  Its positive magnitude exceeds the lexer's range before unary negation.
+  The frozen REPL can silently restore zero or reject an enclosing list
+  with `E0301`. The grouped subtraction is a single expression of type
+  `i64` in every enclosing context. Binary snapshot bytes are unchanged.
+- The frozen REPL can accept `f64.parse("inf")?` and `f64.parse("nan")?`,
+  then fail with `E0301` on the next input because `inf.0` and `NaN.0`
+  cannot be reparsed. Restore nonfinite values with the existing
+  `f64.parse(...)?` expression in the REPL's synthetic `!void` main.
+  The local runtime uses `strtod`. Check its result byte for byte before
+  returning an expression, including the sign and NaN payload. Only use
+  a tagged NaN spelling when this host reproduces the original bits.
+  Signaling NaNs and unsupported encodings return `RDC_LITERAL_REJECTED`.
+  Treat that message as a restoration error. The driver must collect all
+  successful replacements before committing any binding or session change.
 - The decoder's 256-tag safety limit also bounds literal recursion. The
   implicit error struct adds no wire tag. Type traversal is separately
   limited to 256 nodes on a path.
@@ -57,8 +70,13 @@ The probe expects a declaration string and a binding name. It wraps the
 binding as `Fixture.value` so that the C and Rust tests use the same field
 type resolver inputs. It accepts up to 64 KiB on stdin. The example prints
 `Fixture { value: Ok(value: Some(n: 1.5)) }`.
-`cargo test --locked -p rodeo --test c_literal` compares exact bytes with
-Rust, including mismatches and malformed snapshot errors.
+`cargo test --locked -p rodeo --test c_literal` compares the shared cases
+with Rust, including mismatches and malformed snapshot errors. For the
+nonfinite correction, set `RODEO_REFERENCE` to a trusted build of the
+frozen CLI and run
+`python3 compiler/tests/literal_nonfinite.py "$out/probe" "$RODEO_REFERENCE"`.
+This Unix test uses single-input REPL snapshots to verify binary identity,
+then compiles a continuation with the restored expressions.
 
 Use the same shell variables for fault injection. Redirect allocations
 only in the literal and formatter implementations. To run under ASan and

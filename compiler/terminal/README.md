@@ -24,6 +24,9 @@ Ctrl-D deletes at the cursor or exits on an empty line.
   support cursor movement, deletion and recall. History holds the last 100
   nonempty physical lines in memory, skipping consecutive duplicates.
   Up then Down restores a draft and its cursor. History ends with the REPL.
+* Ctrl-T swaps the characters on either side of the cursor and places it
+  after the pair. At the end of a line it swaps the last two characters.
+  It does nothing at the start or when fewer than two characters exist.
 * UTF-8 movement groups zero-width marks with the preceding character and
   uses the system's `wcwidth`. The display scrolls horizontally on long
   lines. Single-line printable bracketed paste inserts without submission.
