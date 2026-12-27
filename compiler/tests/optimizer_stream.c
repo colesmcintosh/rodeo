@@ -162,7 +162,7 @@ static void names(void) {
 }
 
 #ifdef RDC_STREAM_ALLOC_TEST
-/* Rename realloc only when compiling optimizer_stream.c for this test. */
+/* Rename realloc only when compiling optimizer_uses.c for this test. */
 static size_t fail_at, calls;
 void *rdc_test_realloc(void *ptr, size_t size) {
     if (++calls == fail_at) return NULL;

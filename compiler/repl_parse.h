@@ -19,6 +19,9 @@ typedef struct {
     struct RdcBlockStorage *storage;
 } RdcParsedRepl;
 
+/* True only for empty input or entirely Unicode White_Space. */
+bool rdc_repl_blank(const char *source, size_t len);
+
 /* Inspect the pending UTF-8 input without lexing or allocating. */
 bool rdc_repl_needs_more(const char *source, size_t len);
 

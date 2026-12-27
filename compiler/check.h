@@ -12,9 +12,11 @@
 typedef struct {
     RdcText file;
     RdcScopes scopes, variants, functions;
+    const RdcTy *current_ret; /* Borrowed enclosing return type. NULL means void. */
     RdcDiagnostics diagnostics;
     size_t capacity;
     struct RdcCheckText *storage;
+    struct RdcCheckType *types;
 } RdcChecker;
 
 typedef enum {
@@ -22,17 +24,24 @@ typedef enum {
 } RdcCheckStatus;
 
 /* Check a parsed expression. OK includes semantic errors, in traversal
- * order, without deduplication. The result borrows a declared or static type.
+ * order, without deduplication. The checker owns inferred collection nodes
+ * until rdc_checker_free. Results may also borrow declared and expected type
+ * graphs. Keep those immutable and alive while using the result.
  * Unsupported nodes (including interpolation) and allocation failures leave
  * out NULL and roll back diagnostics from this call. */
 RdcCheckStatus rdc_check_expr(RdcChecker *checker, const RdcExpr *expr, const RdcTy **out);
+
+/* An optional hint for inference, not a request to report a mismatch.
+ * rdc_check_expr is equivalent to passing NULL for expected. */
+RdcCheckStatus rdc_check_expr_expected(RdcChecker *checker, const RdcExpr *expr,
+                                       const RdcTy *expected, const RdcTy **out);
 
 /* Like check.rs::expect_ty, use the caller's span and description (e.g.
  * "binding"). A mismatch appends E0301 and returns OK. */
 RdcCheckStatus rdc_expect_ty(RdcChecker *checker, RdcSpan span, const RdcTy *expected,
                              const RdcTy *actual, RdcText what);
 
-/* Frees all three scope tables and the diagnostic array and text. */
+/* Frees the scope tables, inferred types and diagnostic array and text. */
 void rdc_checker_free(RdcChecker *checker);
 
 #endif
