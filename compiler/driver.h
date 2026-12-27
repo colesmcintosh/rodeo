@@ -7,7 +7,8 @@ typedef enum {
     RDC_DRIVER_INVOKE,      /* Could not start CC */
     RDC_DRIVER_CURL,        /* curl/curl.h probe failed */
     RDC_DRIVER_RUNTIME,     /* Compiling rodeo_rt.c failed */
-    RDC_DRIVER_LINK         /* Compiling and linking the program failed */
+    RDC_DRIVER_LINK,        /* Compiling and linking the program failed */
+    RDC_DRIVER_RUN          /* Program exited nonzero or received a signal */
 } RdcDriverStatus;
 
 typedef struct {
