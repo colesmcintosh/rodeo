@@ -1,5 +1,6 @@
 /* From the repository root, with CFLAGS="-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror":
- * src="compiler/lexer.c compiler/expr.c compiler/block.c compiler/diagnostic.c compiler/types.c compiler/scopes.c"
+ * src="compiler/lexer.c compiler/expr.c compiler/block.c compiler/diagnostic.c"
+ * src="$src compiler/types.c compiler/scopes.c compiler/methods.c"
  * cc $CFLAGS $src compiler/check.c compiler/tests/check.c -o check-test
  * cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -c compiler/check.c -o check.o
  * cc $CFLAGS -DRDC_TEST_ALLOC $src check.o compiler/tests/check.c -o check-fail-test
@@ -335,12 +336,173 @@ static void long_chains(void) {
     rdc_checker_free(&c);
 }
 
+static void functions(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy params[] = {integer, string};
+    const RdcTy fn = {RDC_TY_FN, .as.fn = {params, 2, &string}};
+    const RdcTy factory = {RDC_TY_FN, .as.fn = {NULL, 0, &fn}};
+    const RdcTy list = {RDC_TY_LIST, .as.inner = &integer};
+    const RdcTy take = {RDC_TY_FN, .as.fn = {&list, 1, &integer}};
+    assert(rdc_scopes_declare(&c.functions, TEXT("f"), &fn, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.functions, TEXT("make"), &factory, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.functions, TEXT("take"), &take, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.functions, TEXT("fs.read"), &fn, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("fs"), &integer, false) == RDC_DECLARE_OK);
+    typed(&c, "fs.read(1, \"a\")", NULL, "str");
+    typed(&c, "f(second: 1, first: \"a\")", NULL, "str");
+    typed(&c, "make()(1, \"a\").len()", NULL, "i64");
+    typed(&c, "[f][0](1, \"a\")", NULL, "str");
+    typed(&c, "(f)(1, \"a\")", NULL, "str");
+    typed(&c, "take<Unused>(items: [])", NULL, "i64");
+    assert(c.diagnostics.count == 0);
+
+    typed(&c, "f(b: false, 2, [])", NULL, "str");
+    diagnostic(&c, 0, line(0, 18), "E0252", "expected 2 argument(s), got 3",
+               "pass 2 argument(s)", NULL, NULL);
+    diagnostic(&c, 1, line(2, 10), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the argument to `i64`",
+               "i64", "bool");
+    diagnostic(&c, 2, line(12, 13), "E0301", "expected str, got i64",
+               "convert the value with `str(...)`, or change the declared type to `i64`",
+               "str", "i64");
+    diagnostic(&c, 3, line(15, 17), "E0225", "cannot infer the type of an empty list",
+               "add a type, for example `let xs: [i64] = []`", NULL, NULL);
+    typed(&c, "f()", NULL, "str");
+    diagnostic(&c, 4, line(0, 3), "E0252", "expected 2 argument(s), got 0",
+               "pass 2 argument(s)", NULL, NULL);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("f"), &integer, false) == RDC_DECLARE_OK);
+    typed(&c, "f(missing)", NULL, "unknown"); /* noncallable skips its arguments */
+    diagnostic(&c, 5, line(0, 10), "E0246", "cannot call i64",
+               "call a function or method", NULL, NULL);
+    assert(c.diagnostics.count == 6);
+    rdc_checker_free(&c);
+}
+
+static void methods(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy result = {RDC_TY_RESULT, .as.inner = &integer};
+    c.current_ret = &result;
+    typed(&c, "\"x\".split(\",\").get(0)?.trim().to_i64()?", NULL, "i64");
+    typed(&c, "[1].slice(0, 1).contains(1)", NULL, "bool");
+    typed(&c, "[[1]].push([])", NULL, "void");
+    typed(&c, "{\"a\":[1]}.set(\"b\", [])", NULL, "void");
+    typed(&c, "{\"a\":[1]}.get_or(\"b\", [])", NULL, "[i64]");
+    typed(&c, "{1:true}.keys().get(0)", NULL, "!i64");
+    typed(&c, "(1.5).fmt(2)", NULL, "str");
+    const RdcTy *saved = check(&c, "[{\"x\":[1]}].get(0)", RDC_CHECK_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("item"), saved, false) == RDC_DECLARE_OK);
+    typed(&c, "item?.keys().join(\",\")", NULL, "str");
+    typed(&c, "item?.get_or(\"x\", []).get(0)?", NULL, "i64");
+    assert(!c.diagnostics.count);
+
+    typed(&c, "[1].push(value: false)", NULL, "void");
+    diagnostic(&c, 0, line(9, 21), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the argument to `i64`",
+               "i64", "bool");
+    typed(&c, "[1].get()", NULL, "!i64");
+    diagnostic(&c, 1, line(0, 9), "E0252", "expected 1 argument(s), got 0",
+               "pass 1 argument(s)", NULL, NULL);
+    typed(&c, "[1].len(!1)", NULL, "i64");
+    diagnostic(&c, 2, line(0, 11), "E0252", "expected 0 argument(s), got 1",
+               "pass 0 argument(s)", NULL, NULL);
+    diagnostic(&c, 3, line(8, 10), "E0301", "expected bool, got i64",
+               "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64");
+    typed(&c, "[true].join(\"\")", NULL, "unknown");
+    diagnostic(&c, 4, line(0, 15), "E0258", "`[bool]` has no method `join`",
+               "use a method that exists on this type, such as `len()` or `push()`", NULL, NULL);
+    typed(&c, "item", NULL, "!{str: [i64]}");
+    assert(c.diagnostics.count == 5);
+    rdc_checker_free(&c);
+}
+
+static void call_fallbacks(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy fn = {RDC_TY_FN, .as.fn = {&string, 1, &string}};
+    assert(rdc_scopes_declare(&c.functions, TEXT("fs.read"), &fn, false) == RDC_DECLARE_OK);
+    typed(&c, "missing(!1)", NULL, "unknown");
+    typed(&c, "missing.bad(!1)", NULL, "unknown");
+    typed(&c, "true.bad(!1)", NULL, "unknown");
+    typed(&c, "fs.reed(!1)", NULL, "unknown");
+    assert(c.diagnostics.count == 9);
+    for (size_t i = 0; i < 4; ++i)
+        if (i != 1) diagnostic(&c, i, line(0, 7), "E0221", "unknown name `missing`",
+                               "declare it before use, or check the spelling", NULL, NULL);
+    diagnostic(&c, 5, line(0, 12), "E0258", "`bool` has no method `bad`",
+               "use a method that exists on this type, such as `len()` or `push()`", NULL, NULL);
+    diagnostic(&c, 7, line(0, 7), "E0224", "unknown stdlib member `fs.reed`",
+               "did you mean `fs.read`?", NULL, NULL);
+    const size_t positions[] = {1, 4, 6, 8}, starts[] = {8, 12, 9, 8};
+    for (size_t i = 0; i < COUNT(positions); ++i)
+        diagnostic(&c, positions[i], line(starts[i], starts[i] + 2),
+                   "E0301", "expected bool, got i64",
+                   "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64");
+    rdc_checker_free(&c);
+}
+
+static void special_calls(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy en = {RDC_TY_ENUM, .as.name = {"Color", 5}};
+    assert(rdc_scopes_declare(&c.variants, TEXT("Red"), &en, false) == RDC_DECLARE_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("Red"), &integer, false) == RDC_DECLARE_OK);
+    typed(&c, "Red(missing)", NULL, "Color");
+    diagnostic(&c, 0, line(0, 12), "E0245", "variant `Red` has no payload",
+               "write `Red` without parentheses", NULL, NULL);
+    typed(&c, "str(1s)", NULL, "str");
+    typed(&c, "json.stringify([1])", NULL, "str");
+    typed(&c, "json.stringify()", NULL, "str");
+    diagnostic(&c, 1, line(0, 16), "E0237", "`json.stringify` takes one argument",
+               "write `json.stringify(value)`", NULL, NULL);
+    typed(&c, "str()", NULL, "str");
+    diagnostic(&c, 2, line(0, 5), "E0238", "`str` takes one argument", "write `str(value)`",
+               NULL, NULL);
+    typed(&c, "str([1])", NULL, "str");
+    diagnostic(&c, 3, line(0, 8), "E0239", "cannot convert [i64] with `str(...)`",
+               "convert i64, f64, bool, str, or Duration", NULL, NULL);
+    assert(c.diagnostics.count == 4);
+    rdc_checker_free(&c);
+}
+
+static void long_calls(void) {
+    enum { count = 10000 };
+    RdcChecker c = {.file = TEXT("a.rd")};
+    static char chain[7 * count + 4] = "\"x\"";
+    for (size_t i = 0; i < count; ++i) memcpy(chain + 3 + i * 7, ".trim()", 7);
+    typed(&c, chain, NULL, "str");
+    memcpy(chain, "xyz", 3);
+    check(&c, chain, RDC_CHECK_NO_MEMORY);
+    assert(!c.diagnostics.count && !c.storage);
+    static RdcTy nodes[count];
+    const RdcTy *ty = &integer;
+    for (size_t i = 0; i < count; ++i) {
+        nodes[i] = (RdcTy){RDC_TY_FN, .as.fn = {NULL, 0, ty}};
+        ty = &nodes[i];
+        memcpy(chain + 1 + 2 * i, "()", 2);
+    }
+    chain[0] = 'f';
+    chain[1 + 2 * count] = 0;
+    assert(rdc_scopes_declare(&c.functions, TEXT("f"), ty, false) == RDC_DECLARE_OK);
+    typed(&c, chain, NULL, "i64");
+    assert(!c.diagnostics.count);
+    for (size_t i = 0; i < count; ++i) memcpy(chain + 2 + 2 * i, "1,", 2);
+    chain[1 + 2 * count] = ')';
+    chain[2 + 2 * count] = 0;
+    assert(check(&c, chain, RDC_CHECK_OK) == ty->as.fn.ret);
+    assert(c.diagnostics.count == 1);
+    diagnostic(&c, 0, line(0, 2 + 2 * count), "E0252", "expected 0 argument(s), got 10000",
+               "pass 0 argument(s)", NULL, NULL);
+    rdc_checker_free(&c);
+}
+
 static void unsupported(void) {
     RdcChecker c = {.file = TEXT("a.rd")};
     check(&c, "1 || 1", RDC_CHECK_OK);
     assert(c.diagnostics.count == 2);
-    const char *cases[] = {"x.y", "x[f()]", "x.y?", "x()", "[[1], [f()]]", "{\"x\": f()}",
-                           "Point {x: 1}", "\"{x}\"", "(-false) + foo()"};
+    assert(rdc_scopes_declare(&c.variants, TEXT("Some"), &unknown, false) == RDC_DECLARE_OK);
+    const char *cases[] = {"x.y", "x[f().a]", "x.y?", "x(Ok(1))", "[[1], [f().a]]",
+                           "{\"x\": f().a}", "Point {x: 1}", "\"{x}\"", "(-false) + foo().a",
+                           "Some(x: 1)", "Ok(1)", "Err(1)", "task.spawn(f, 1)", "task.map(x, f)",
+                           "task.join(x)", "json.parse<i64>(s)", "[1].sort_by(f)", "(x.y)()",
+                           "[1].push(a: !1, b: task.join(h))"};
     for (size_t i = 0; i < COUNT(cases); ++i) {
         check(&c, cases[i], RDC_CHECK_UNIMPLEMENTED);
         assert(c.diagnostics.count == 2 && !c.types);
@@ -393,8 +555,7 @@ static void failures(void) {
     rdc_lex_free(&lex);
 }
 
-static void collection_failures(void) {
-    const char *source = "[{true: []}, {1: 2}][false]?";
+static void rollback(const char *source, size_t diagnostics, RdcTyKind result) {
     RdcLexed lex;
     RdcParsedExpr parsed;
     assert(rdc_lex(source, strlen(source), &lex) == RDC_LEX_OK && !lex.error_count);
@@ -411,7 +572,7 @@ static void collection_failures(void) {
         RdcCheckStatus status = rdc_check_expr(&c, parsed.root, &ty);
         fail_at = SIZE_MAX;
         if (status == RDC_CHECK_OK) {
-            assert(calls == i && ty->kind == RDC_TY_UNKNOWN && c.diagnostics.count == 12);
+            assert(calls == i && ty->kind == result && c.diagnostics.count == diagnostics);
             rdc_checker_free(&c);
             break;
         }
@@ -420,7 +581,7 @@ static void collection_failures(void) {
         field(c.diagnostics.items[0].message, "expected [i64], got bool");
         typed(&c, "[[]]", saved, "[[i64]]");
         assert(rdc_check_expr(&c, parsed.root, &ty) == RDC_CHECK_OK);
-        assert(c.diagnostics.count == 12);
+        assert(ty->kind == result && c.diagnostics.count == diagnostics);
         rdc_checker_free(&c);
     }
     rdc_expr_free(&parsed);
@@ -437,10 +598,17 @@ int main(void) {
     indexing();
     propagation();
     long_chains();
+    functions();
+    methods();
+    call_fallbacks();
+    special_calls();
+    long_calls();
     unsupported();
 #ifdef RDC_TEST_ALLOC
     failures();
-    collection_failures();
+    rollback("[{true: []}, {1: 2}][false]?", 12, RDC_TY_UNKNOWN);
+    rollback("[[1]].get(missing: false, !1, fs.read_text(1))", 5, RDC_TY_RESULT);
+    rollback("missing.bad(!1)", 4, RDC_TY_UNKNOWN);
 #endif
     return 0;
 }
