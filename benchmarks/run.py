@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reproducible Linux benchmark; all outputs checked against independent expected values."""
-import argparse, collections, datetime, hashlib, json, os, pathlib, platform, random, shutil, signal, statistics, subprocess, sys, time
+import argparse, collections, datetime, hashlib, json, os, pathlib, platform, random, shutil, signal, statistics, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -67,10 +67,11 @@ def make_fixtures(folder):
     return expected,info
 
 
-def build(out,env):
+def build(out,env,rodeo=None):
     out.mkdir(parents=True,exist_ok=True)
-    command(['cargo','build','--locked','--release','--manifest-path',ROOT/'Cargo.toml'],env=env)
-    rodeo=ROOT/'target/release/rodeo'
+    if rodeo is None:
+        command(['cargo','build','--locked','--release','--manifest-path',ROOT/'Cargo.toml'],env=env)
+        rodeo=ROOT/'target/release/rodeo'
     for n,source in [('rodeo-hello','hello'),('rodeo-workloads','workloads'),('rodeo-http','http')]:
         command([rodeo,'brand',HERE/'rodeo'/f'{source}.rodeo','-o',out/n],env=env)
     command(['rustc','-C','opt-level=3',HERE/'rust/hello.rs','-o',out/'rust-hello'],env=env)
@@ -115,14 +116,41 @@ def ucmd(cmd): return subprocess.check_output(cmd,text=True).strip()
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--workdir',type=pathlib.Path,required=True,help='new or dedicated scratch directory, outside source tree');parser.add_argument('--output',type=pathlib.Path,required=True);parser.add_argument('--trials',type=int,default=10);parser.add_argument('--startup-trials',type=int,default=20);parser.add_argument('--warmups',type=int,default=1);parser.add_argument('--modes',nargs='+',choices=MODES,default=MODES);a=parser.parse_args();assert a.trials>0 and a.startup_trials>0 and a.warmups>=0
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--workdir',type=pathlib.Path,required=True,help='new or dedicated scratch directory, outside source tree');parser.add_argument('--output',type=pathlib.Path,required=True);parser.add_argument('--trials',type=int,default=10);parser.add_argument('--startup-trials',type=int,default=20);parser.add_argument('--warmups',type=int,default=1);parser.add_argument('--modes',nargs='+',choices=MODES,default=MODES)
+    parser.add_argument('--rodeo-bin', type=pathlib.Path, help='prebuilt compiler for all three Rodeo programs')
+    parser.add_argument('--rodeo-source', help='user-supplied compiler origin')
+    parser.add_argument('--rodeo-tree', help='user-supplied compiler Git tree ID')
+    a=parser.parse_args();assert a.trials>0 and a.startup_trials>0 and a.warmups>=0
     work=a.workdir.resolve();work.mkdir(parents=True,exist_ok=True);out=work/'bin';folder=work/'fixtures';env=os.environ.copy();env.update(RODEO_CACHE=str(work/'cache'),GOCACHE=str(work/'gocache'),CGO_ENABLED='0',LC_ALL='C',PYTHONHASHSEED='0');
-    build(out,env)
+    compiler = None
+    if a.rodeo_bin is None:
+        if a.rodeo_source is not None or a.rodeo_tree is not None:
+            parser.error('--rodeo-source and --rodeo-tree require --rodeo-bin')
+    else:
+        if not a.rodeo_bin.is_file() or not os.access(a.rodeo_bin, os.X_OK):
+            parser.error('--rodeo-bin must name an executable file')
+        if a.rodeo_tree is not None and (len(a.rodeo_tree) not in (40, 64) or
+                                         any(c not in '0123456789abcdef' for c in a.rodeo_tree)):
+            parser.error('--rodeo-tree requires a full lowercase hexadecimal Git tree ID')
+        a.rodeo_bin = a.rodeo_bin.resolve(strict=True)
+        scratch = pathlib.Path(tempfile.mkdtemp(prefix='candidate-', dir=work))
+        out, folder = scratch/'bin', scratch/'fixtures'
+        env['RODEO_CACHE'] = str(scratch/'cache')
+        compiler = {'path': str(a.rodeo_bin), 'sha256': sha_file(a.rodeo_bin),
+                    'version': command([a.rodeo_bin, '--version'], env=env,
+                                       capture_output=True, text=True).stdout.strip(),
+                    'source_label': a.rodeo_source, 'source_tree': a.rodeo_tree}
+    build(out,env,a.rodeo_bin)
+    if compiler and sha_file(a.rodeo_bin) != compiler['sha256']:
+        raise RuntimeError('Compiler changed during build')
     expected,info=make_fixtures(folder)
     server=subprocess.Popen([str(out/'server')],stdout=subprocess.PIPE,text=True);url=server.stdout.readline().strip();assert url.startswith('http://127.0.0.1:')
     paths={'json_small':folder/'json_small.json','json_large':folder/'json_large.json','csv':folder/'csv.txt','wordfreq':folder/'words.txt','dirwalk':folder/'tree','http':url}
     cpu=next((s.split(':',1)[1].strip() for s in pathlib.Path('/proc/cpuinfo').read_text().splitlines() if s.startswith('model name')),platform.processor())
     result={'schema_version':1,'timestamp_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'rodeo_commit':ucmd(['git','-C',str(ROOT),'rev-parse','HEAD']),'platform':platform.platform(),'cpu':cpu,'logical_cpus':os.cpu_count(),'affinity_cpus':len(os.sched_getaffinity(0)), 'load_average_start':list(os.getloadavg()),'versions':{'rust':ucmd(['rustc','--version']),'go':ucmd(['go','version']),'python':sys.version,'node':ucmd(['node','--version']),'cc':ucmd(['cc','--version']).splitlines()[0]},'method':{'trials':a.trials,'startup_trials':a.startup_trials,'warmups':a.warmups,'order_seed':51301,'rss':'Linux wait4 ru_maxrss, KiB; not summed across child processes','compiler_flags':'Rodeo brand defaults; Rust release opt-level=3; Go build -trimpath CGO_ENABLED=0','byte_verified':True,'warm_fs_cache':True,'launch_included':True},'fixtures':info,'expected_output_sha256':{k:hashlib.sha256(v).hexdigest() for k,v in expected.items()},'binary_bytes':binary_sizes(out),'runs':{}}
+    if compiler:
+        result['harness_commit'] = result.pop('rodeo_commit')
+        result['compiler'] = compiler
     rng=random.Random(51301)
     try:
         for mode in a.modes:
