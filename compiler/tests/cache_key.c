@@ -41,9 +41,13 @@ static void vectors(void) {
         {56, "c1-obj-993f9c8bf0182d63741cb58d6c26958c755d086835352efbcd7c7b3788128d79"},
         {63, "c1-obj-5f46654b26c0b62f776070c47dc9bd7b8bcdeb95d7ef306c67d92ede885dffda"},
         {64, "c1-obj-e79ae2adf5bccf1f3f5d03ef52bd308b37bbae7243f8f909041fc9fb54242712"},
-        {65, "c1-obj-3f3d44bfe14c846a912ed75e6ba9146c64df630e5850f715010b74625458521e"}
+        {65, "c1-obj-3f3d44bfe14c846a912ed75e6ba9146c64df630e5850f715010b74625458521e"},
+        {4095, "c1-obj-db2f8df72c066b4eb6ac08651fc50b8a2156d1fcdc3cfb72eeab25862effff75"},
+        {4096, "c1-obj-a60d868952fe8eb51cd81e68281c2423d72df293a14fbe00dff59dc5aaaef1f0"},
+        {4097, "c1-obj-685cdba512f23c85139139dc879768b9f2d1dcf8a0e1afbd77ebded497c387fb"},
+        {16384, "c1-obj-eedfc5335881ced53d197e841b73a4fda87f1f2c21f8ae8907f28c6a649fa074"}
     };
-    unsigned char bytes[65];
+    unsigned char bytes[16384];
     for (size_t i = 0; i < sizeof bytes; ++i) bytes[i] = (unsigned char)i;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         RdcCacheBuild b = {.runtime_c = {bytes, cases[i].len}};

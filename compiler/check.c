@@ -10,7 +10,10 @@ static const RdcTy floating = {.kind = RDC_TY_F64};
 static const RdcTy boolean = {.kind = RDC_TY_BOOL};
 static const RdcTy string = {.kind = RDC_TY_STR};
 static const RdcTy duration = {.kind = RDC_TY_DURATION};
+static const RdcTy unit = {.kind = RDC_TY_VOID};
+static const RdcTy error_type = {.kind = RDC_TY_ERROR};
 static const RdcTy unknown = {.kind = RDC_TY_UNKNOWN};
+static const RdcTy unknown_result = {RDC_TY_RESULT, .as.inner = &unknown};
 
 #define TEXT(s) ((RdcText){s, sizeof(s) - 1})
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -57,6 +60,7 @@ void rdc_checker_free(RdcChecker *c) {
     rdc_scopes_free(&c->scopes);
     rdc_scopes_free(&c->variants);
     rdc_scopes_free(&c->functions);
+    rdc_scopes_free(&c->named_types);
     discard_text(c, NULL);
     discard_types(c, NULL);
     free(c->diagnostics.items);
@@ -456,6 +460,24 @@ static RdcCheckStatus arity(RdcChecker *c, const RdcExpr *call, size_t count) {
     });
 }
 
+/* Labels affect the span, never the choice of parameter. */
+static RdcSpan argument_span(const RdcArg *arg) {
+    RdcSpan span = rdc_range_span(arg->value->range);
+    if (arg->name) span.start = arg->name->span.start;
+    return span;
+}
+
+static RdcCheckStatus check_argument(RdcChecker *c, const RdcArg *arg,
+                                     const RdcTy *param, RdcText what) {
+    struct RdcCheckType *mark = c->types;
+    const RdcTy *actual;
+    RdcCheckStatus status = rdc_check_expr_expected(c, arg->value, param, &actual);
+    if (status == RDC_CHECK_OK && param)
+        status = rdc_expect_ty(c, argument_span(arg), param, actual, what);
+    discard_types(c, mark);
+    return status;
+}
+
 /* A missing signature still requires checking all argument expressions. */
 static RdcCheckStatus arguments(RdcChecker *c, const RdcExpr *call, const RdcTy *fn) {
     if (fn) {
@@ -465,19 +487,9 @@ static RdcCheckStatus arguments(RdcChecker *c, const RdcExpr *call, const RdcTy 
     }
     size_t i = 0;
     for (const RdcArg *arg = call->as.sequence.args; arg; arg = arg->next, ++i) {
-        struct RdcCheckType *mark = c->types;
         const RdcTy *param = fn && i < fn->as.fn.count ? &fn->as.fn.params[i] : NULL;
-        const RdcTy *actual;
-        RdcCheckStatus status = rdc_check_expr_expected(c, arg->value, param, &actual);
+        RdcCheckStatus status = check_argument(c, arg, param, TEXT("argument"));
         if (status != RDC_CHECK_OK) return status;
-        if (param) {
-            /* Labels affect the span, never the choice of parameter. */
-            RdcSpan span = rdc_range_span(arg->value->range);
-            if (arg->name) span.start = arg->name->span.start;
-            status = rdc_expect_ty(c, span, param, actual, TEXT("argument"));
-            if (status != RDC_CHECK_OK) return status;
-        }
-        discard_types(c, mark);
     }
     return RDC_CHECK_OK;
 }
@@ -525,9 +537,118 @@ static bool is_ident(const RdcExpr *expr) {
     return expr->kind == RDC_EXPR_ATOM && expr->range.first->kind == RDC_IDENT;
 }
 
+/* Neither constructor infers T from its payload or its own type arguments. */
+static RdcCheckStatus result_call(RdcChecker *c, const RdcExpr *call, bool ok,
+                                  const RdcTy *expected, const RdcTy **out) {
+    *out = rdc_ty_is_result(expected) ? expected : &unknown_result;
+    const RdcArg *arg = call->as.sequence.args;
+    if (!arg || arg->next) {
+        return report(c, (RdcDiagnostic){
+            .span = rdc_range_span(call->range), .code = ok ? TEXT("E0240") : TEXT("E0241"),
+            .message = ok ? TEXT("`Ok` takes one value") : TEXT("`Err` takes one Error"),
+            .fix = ok ? TEXT("write `Ok(value)`") : TEXT("write `Err(Error(\"msg\"))`")
+        });
+    }
+    if (!ok) return check_argument(c, arg, &error_type, TEXT("Err"));
+    if (is_ident(arg->value) && equal(arg->value->range.first->as.text, TEXT("void"))) {
+        return report(c, (RdcDiagnostic){
+            .span = argument_span(arg), .code = TEXT("E0246"),
+            .message = TEXT("`void` is not a value, so `Ok(value: void)` is invalid"),
+            .fix = TEXT("a `!void` function succeeds with `return` or by reaching the end of the body")
+        });
+    }
+    return check_argument(c, arg, (*out)->as.inner, TEXT("Ok"));
+}
+
+/* The parser bounds annotation depth. Only task.Handle consumes an argument
+ * of a named type, and the reference uses just its first argument. */
+static RdcCheckStatus resolve_type(RdcChecker *c, const RdcType *type, const RdcTy **out) {
+    const RdcTy *inner, *value;
+    RdcCheckStatus status;
+    switch (type->kind) {
+    case RDC_TYPE_LIST:
+    case RDC_TYPE_RESULT:
+        status = resolve_type(c, type->children, &inner);
+        if (status != RDC_CHECK_OK) return status;
+        return save_type(c, (RdcTy){
+            .kind = type->kind == RDC_TYPE_LIST ? RDC_TY_LIST : RDC_TY_RESULT,
+            .as.inner = inner
+        }, out);
+    case RDC_TYPE_MAP:
+        status = resolve_type(c, type->children, &inner);
+        if (status != RDC_CHECK_OK) return status;
+        status = resolve_type(c, type->children->next, &value);
+        if (status != RDC_CHECK_OK) return status;
+        return save_type(c, (RdcTy){RDC_TY_MAP, .as.map = {inner, value}}, out);
+    case RDC_TYPE_NAMED: break;
+    default: return RDC_CHECK_UNIMPLEMENTED;
+    }
+
+    RdcText name = type->range.first->as.text;
+    struct RdcCheckText *mark = c->storage;
+    if (type->member) {
+        name = JOIN(c, name, TEXT("."), type->member->as.text);
+        if (!name.data) return RDC_CHECK_NO_MEMORY;
+    }
+    if (equal(name, TEXT("i64"))) *out = &integer;
+    else if (equal(name, TEXT("f64"))) *out = &floating;
+    else if (equal(name, TEXT("bool"))) *out = &boolean;
+    else if (equal(name, TEXT("str"))) *out = &string;
+    else if (equal(name, TEXT("void"))) *out = &unit;
+    else if (equal(name, TEXT("Duration"))) *out = &duration;
+    else if (equal(name, TEXT("Error"))) *out = &error_type;
+    else if (equal(name, TEXT("task.Handle"))) {
+        discard_text(c, mark);
+        if (type->children) {
+            status = resolve_type(c, type->children, &inner);
+        } else {
+            inner = &unknown;
+            status = report(c, (RdcDiagnostic){
+                .span = rdc_range_span(type->range), .code = TEXT("E0260"),
+                .message = TEXT("task.Handle needs its result type"),
+                .fix = TEXT("task.Handle needs its result type, e.g. task.Handle<i64>")
+            });
+        }
+        if (status != RDC_CHECK_OK) return status;
+        return save_type(c, (RdcTy){RDC_TY_HANDLE, .as.inner = inner}, out);
+    } else {
+        const RdcBinding *decl = rdc_scopes_lookup(&c->named_types, name);
+        if (!decl) {
+            *out = &unknown;
+            return report(c, (RdcDiagnostic){
+                .span = rdc_range_span(type->range), .code = TEXT("E0259"),
+                .message = JOIN(c, TEXT("unknown type `"), name, TEXT("`")),
+                .fix = TEXT("use a primitive, `[T]`, `{K: V}`, `!T`, or a declared struct/enum")
+            });
+        }
+        *out = decl->ty;
+    }
+    discard_text(c, mark);
+    return RDC_CHECK_OK;
+}
+
+static RdcCheckStatus json_parse(RdcChecker *c, const RdcExpr *call, const RdcTy **out) {
+    const RdcType *type = call->as.sequence.types;
+    if (!type || type->next) {
+        *out = &unknown;
+        return report(c, (RdcDiagnostic){
+            .span = rdc_range_span(call->range), .code = TEXT("E0236"),
+            .message = TEXT("`json.parse` needs one type argument"),
+            .fix = TEXT("write `json.parse<T>(s)`")
+        });
+    }
+    const RdcTy *inner;
+    RdcCheckStatus status = resolve_type(c, type, &inner);
+    if (status != RDC_CHECK_OK) return status;
+    status = save_type(c, (RdcTy){RDC_TY_RESULT, .as.inner = inner}, out);
+    if (status != RDC_CHECK_OK) return status;
+    const RdcTy fn = {RDC_TY_FN, .as.fn = {&string, 1, *out}};
+    return arguments(c, call, &fn);
+}
+
 /* Resolve syntax-directed calls first. Otherwise schedule the callee or
  * receiver on the iterative traversal stack. Only json.parse uses type args. */
-static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call,
+static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy *expected,
                                 const RdcExpr **next, const RdcTy **out) {
     const RdcExpr *callee = call->as.sequence.base;
     bool field = callee->kind == RDC_EXPR_FIELD;
@@ -540,9 +661,14 @@ static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call,
             name = JOIN(c, name, TEXT("."), member);
             if (!name.data) return RDC_CHECK_NO_MEMORY;
         }
-        if (equal(name, TEXT("json.parse")) || equal(name, TEXT("Ok")) ||
-            equal(name, TEXT("Err")) || equal(name, TEXT("task.spawn")) ||
-            equal(name, TEXT("task.map")) || equal(name, TEXT("task.join")))
+        if (equal(name, TEXT("json.parse"))) {
+            discard_text(c, mark);
+            return json_parse(c, call, out);
+        }
+        if (equal(name, TEXT("Ok")) || equal(name, TEXT("Err")))
+            return result_call(c, call, equal(name, TEXT("Ok")), expected, out);
+        if (equal(name, TEXT("task.spawn")) || equal(name, TEXT("task.map")) ||
+            equal(name, TEXT("task.join")))
             return RDC_CHECK_UNIMPLEMENTED;
         if (equal(name, TEXT("str")) || equal(name, TEXT("json.stringify"))) {
             discard_text(c, mark);
@@ -675,7 +801,7 @@ RdcCheckStatus rdc_check_expr_expected(RdcChecker *c, const RdcExpr *expr,
         else if (expr->kind == RDC_EXPR_BINARY || expr->kind == RDC_EXPR_INDEX)
             next = expr->as.pair.left;
         else if (expr->kind == RDC_EXPR_CALL)
-            status = begin_call(c, expr, &next, &ty);
+            status = begin_call(c, expr, expected, &next, &ty);
         else if (expr->kind == RDC_EXPR_ATOM)
             status = atom(c, expr->range.first, &ty);
         else if (expr->kind == RDC_EXPR_LIST || expr->kind == RDC_EXPR_MAP)
