@@ -138,7 +138,12 @@ int rdc_cache_lookup(int root, const RdcCacheKey *key) {
 static int lock_key(int root, const RdcCacheKey *key) {
     char path[sizeof key->text + 5];
     snprintf(path, sizeof path, "%s.lock", key->text);
-    int fd = checked(openat(root, path, O_RDWR | O_CREAT | FILE_FLAGS, 0600), false);
+    int fd = openat(root, path, O_RDWR | O_CREAT | FILE_FLAGS, 0600);
+    /* Concurrent first opens on macOS can report ENOENT even with O_CREAT.
+     * Only accept a lock that now exists. Never recreate it on this path. */
+    if (fd < 0 && errno == ENOENT)
+        fd = openat(root, path, O_RDWR | FILE_FLAGS);
+    fd = checked(fd, false);
     if (fd < 0) return -1;
     struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
     /* Match the reference driver's 1200 attempts at 25 ms intervals. */

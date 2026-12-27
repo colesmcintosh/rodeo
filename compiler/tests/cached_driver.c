@@ -29,9 +29,12 @@ static struct event {
     int line, error;
 } events[HISTORY];
 static size_t count;
+static int missing_lock;
 
 int rdc_trace_int(const char *caller, int line, const char *op, int result) {
     int saved = errno;
+    if (result < 0 && saved == ENOENT && !strcmp(caller, "lock_key") && !strcmp(op, "openat"))
+        missing_lock = 1;
     events[count++ % HISTORY] = (struct event){caller, op, line, result < 0 ? saved : 0};
     errno = saved;
     return result;
@@ -138,6 +141,7 @@ static void concurrent(int root, const RdcCachedInput *in) {
             int fd;
 #ifdef RDC_CACHED_DRIVER_TRACE
             count = 0;
+            missing_lock = 0;
 #endif
             RdcDriverResult result = rdc_compile_cached(root, in, NULL, &fd);
             if (result.status != RDC_DRIVER_OK) {
@@ -159,6 +163,10 @@ static void concurrent(int root, const RdcCachedInput *in) {
 #endif
             }
             assert(result.status == RDC_DRIVER_OK);
+#ifdef RDC_CACHED_DRIVER_TRACE
+            if (missing_lock)
+                fprintf(stderr, "concurrent child %zu: acquired existing lock after ENOENT\n", i);
+#endif
             run(fd, NULL, 0, "hello\n");
             _exit(0);
         }
