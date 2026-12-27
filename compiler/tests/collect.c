@@ -33,8 +33,10 @@ static const RdcTy *signature(const RdcChecker *c, const char *name) {
     return b->ty;
 }
 
+typedef enum { COLLECT, CHECK, REPL } Mode;
+
 /* The checker must outlive both the syntax tree and the source. */
-static void collect(RdcChecker *c, const char *source) {
+static RdcCheckStatus run(RdcChecker *c, const char *source, Mode mode) {
     size_t len = strlen(source);
     char *copy = malloc(len + 1);
     assert(copy);
@@ -43,11 +45,23 @@ static void collect(RdcChecker *c, const char *source) {
     RdcParsedProgram program;
     assert(rdc_lex(copy, len, &lex) == RDC_LEX_OK && !lex.error_count);
     assert(rdc_parse_program(&lex, &program) == RDC_PARSE_OK && !program.errors);
-    assert(rdc_checker_collect(c, &program) == RDC_CHECK_OK);
+    RdcCheckStatus status = mode == COLLECT ? rdc_checker_collect(c, &program)
+                                           : rdc_check_program(c, &program, mode == REPL);
     rdc_program_free(&program);
     rdc_lex_free(&lex);
     memset(copy, 'x', len);
     free(copy);
+    return status;
+}
+
+static void collect(RdcChecker *c, const char *source) {
+    assert(run(c, source, COLLECT) == RDC_CHECK_OK);
+}
+
+static void check(RdcChecker *c, const char *source, Mode mode) {
+    assert(run(c, source, mode) == RDC_CHECK_OK);
+    assert(!c->scopes.count && !c->scopes.depth && !c->current_ret);
+    if (mode != REPL) assert(!c->last_expr_ty);
 }
 
 static void expr(RdcChecker *c, const char *source, const char *want) {
@@ -290,6 +304,185 @@ static void wide_payload(void) {
     rdc_checker_free(&c);
 }
 
+static void bodies(void) {
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, "struct Row { id: i64, names: [str] }\n"
+              "enum Event { Ready, Data(row: Row) }\n"
+              "fn read(row: Row) -> !Row { row.id = 1\nrow.names[0] = \"s\"\nreturn row }\n"
+              "fn other(row: str) -> str { return row }\n"
+              "fn implicit() -> !void { return print(\"ok\") }\n"
+              "fn lists() -> ![str] { return Ok([]) }\n"
+              "fn main() -> !void {\n"
+              "let row: Row = read(Row { id: 0, names: [] })?\n"
+              "let by_id: {i64: Row} = {}\nby_id[1] = row\n"
+              "var event: Event = Ready\nevent = Data(row: by_id[1])\n"
+              "let other: str = other(\"a\")\n"
+              "var read: [str] = lists()?\nread = []\n"
+              "var Ready: i64 = 1\nReady = Ready + 1\nreturn\n}\n"
+              "fn after() -> Event { return Ready }", CHECK);
+    assert(!c.diagnostics.count);
+    display(signature(&c, "read"), "fn(Row) -> !Row");
+
+    /* The body pass resolves the original annotations with all globals
+     * visible. Earlier collected signatures keep their source-order types. */
+    check(&c, "fn get(x: Later) -> Later { return x }\nstruct Later {}\n"
+              "fn main() -> void { let x: Later = get(Later {}) }", CHECK);
+    assert(c.diagnostics.count == 2);
+    same(c.diagnostics.items[0].message, "unknown type `Later`");
+    display(signature(&c, "get"), "fn(unknown) -> unknown");
+    check(&c, "fn f() -> bool { return true }\nfn f() -> i64 { return 1 }\n"
+              "fn main() -> void { let n: i64 = f() }", CHECK);
+    assert(c.diagnostics.count == 1);
+    same(c.diagnostics.items[0].code, "E0204");
+    check(&c, "fn helper() -> i64 { return 1\nreturn true }", CHECK);
+    assert(c.diagnostics.count == 2);
+    same(c.diagnostics.items[0].code, "E0301");
+    RdcDiagnostic d = c.diagnostics.items[1];
+    same(d.code, "E0207");
+    same(d.message, "missing `main`");
+    same(d.fix, "add `fn main() -> !void { ... }`");
+    assert(!d.span.start.offset && !d.span.end.offset);
+    assert(d.span.start.line == 1 && d.span.start.column == 1);
+    assert(d.span.end.line == 1 && d.span.end.column == 1);
+
+    check(&c, "fn main() -> Missing {}", CHECK);
+    const char *codes[] = {"E0259", "E0259", "E0206", "E0259", "E0208"};
+    assert(c.diagnostics.count == COUNT(codes));
+    for (size_t i = 0; i < COUNT(codes); ++i) same(c.diagnostics.items[i].code, codes[i]);
+    check(&c, "fn main() -> void { let xs: [i64] = []\n"
+              "xs.len = 1\nxs[false] = \"s\"\nxs = []\nfs.read = 1 }", CHECK);
+    assert(c.diagnostics.count == 4);
+    same(c.diagnostics.items[0].message, "`[i64]` has no field `len`");
+    same(c.diagnostics.items[1].message, "expected i64, got bool");
+    same(c.diagnostics.items[2].message, "expected i64, got str");
+    same(c.diagnostics.items[3].code, "E0220");
+    rdc_checker_free(&c);
+}
+
+static const char invalid_bodies[] =
+    "// 🐴\n"
+    "fn main(arg: i64, arg: str) -> bool {\n"
+    "    let arg: str = 1\n"
+    "    arg = \"x\"\n"
+    "    var name: bool = false\n"
+    "    name = 0\n"
+    "    missing = !1\n"
+    "    (name) = true\n"
+    "    fs.read(\"x\")\n"
+    "}\n"
+    "fn needs() -> [str] { return }\n"
+    "fn fails() -> void { return false }\n";
+
+static void body_diagnostics(void) {
+    static const char duplicate[] = "use a different name, or assign with `=` if it is `var`";
+    static const struct {
+        size_t line, col, end_line, end_col;
+        const char *code, *message, *fix, *expected, *actual;
+    } want[] = {
+        {2, 1, 10, 2, "E0205", "`main` takes no parameters",
+         "use `env.args()` to read command-line arguments", NULL, NULL},
+        {2, 1, 10, 2, "E0206", "`main` must return `void` or `!void`",
+         "change the return type to `!void`", NULL, NULL},
+        {2, 19, 2, 22, "E0260", "`arg` is already declared in this block", duplicate, NULL, NULL},
+        {3, 5, 3, 21, "E0301", "expected str, got i64",
+         "convert the value with `str(...)`, or change the declared type to `i64`", "str", "i64"},
+        {3, 5, 3, 21, "E0260", "`arg` is already declared in this block", duplicate, NULL, NULL},
+        {4, 5, 4, 8, "E0220", "cannot reassign `let` binding `arg`",
+         "declare `arg` with `var` if it must be reassigned", NULL, NULL},
+        {4, 5, 4, 14, "E0301", "expected i64, got str",
+         "convert the value with `i64.parse(...)`, or change the declared type to `str`", "i64", "str"},
+        {6, 5, 6, 13, "E0301", "expected bool, got i64",
+         "change the declared type to `i64`, or convert the assignment to `bool`", "bool", "i64"},
+        {7, 5, 7, 12, "E0221", "unknown name `missing`",
+         "declare it with `let` or `var` before assigning", NULL, NULL},
+        {7, 15, 7, 17, "E0301", "expected bool, got i64",
+         "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64"},
+        {8, 5, 8, 11, "E0223", "invalid assignment target",
+         "assign to a name, field, or index", NULL, NULL},
+        {9, 5, 9, 17, "E0213", "unused `!str` value",
+         "consume it with `?`, `match`, or `return`", NULL, NULL},
+        {2, 37, 10, 2, "E0208", "function `main` must return bool",
+         "add `return ...` with a value of type bool", NULL, NULL},
+        {11, 23, 11, 29, "E0209", "expected a return value of type [str]",
+         "write `return ...` with a [str] value", NULL, NULL},
+        {12, 22, 12, 34, "E0210", "void function cannot return bool",
+         "remove the return value, or change the function return type", NULL, NULL}
+    };
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, invalid_bodies, CHECK);
+    assert(c.diagnostics.count == COUNT(want));
+    for (size_t i = 0; i < COUNT(want); ++i) {
+        const RdcDiagnostic *d = &c.diagnostics.items[i];
+        same(d->file, "test.rd");
+        same(d->code, want[i].code);
+        same(d->message, want[i].message);
+        same(d->fix, want[i].fix);
+        if (want[i].expected) {
+            same(d->expected, want[i].expected);
+            same(d->actual, want[i].actual);
+        } else assert(!d->expected.data && !d->actual.data);
+        assert(d->span.start.line == want[i].line && d->span.start.column == want[i].col);
+        assert(d->span.end.line == want[i].end_line && d->span.end.column == want[i].end_col);
+    }
+    rdc_checker_free(&c);
+}
+
+static void repl_and_unsupported(void) {
+    const char source[] =
+        "struct Row { id: i64 }\nfn main() -> !void {\n"
+        "fs.read(\"a\")\nlet rows: [Row] = []\nrows.get(0)\nvar later: i64 = 2\n}\n"
+        "fn helper() -> void { fs.read(\"b\") }";
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, source, CHECK);
+    assert(c.diagnostics.count == 3);
+    check(&c, source, REPL);
+    assert(c.diagnostics.count == 1 && c.diagnostics.items[0].span.start.line == 8);
+    same(c.diagnostics.items[0].code, "E0213");
+    display(c.last_expr_ty, "!Row");
+    const RdcTy *saved = c.last_expr_ty;
+    RdcBlockError error = {0};
+    RdcParsedProgram recovered = {.errors = &error};
+    assert(rdc_check_program(&c, &recovered, false) == RDC_CHECK_UNIMPLEMENTED);
+    assert(c.last_expr_ty == saved && c.diagnostics.count == 1);
+    const char *unsupported[] = {
+        "if true {}", "while false {}", "for i: i64 in 1..2 {}", "match true { true => 1 }",
+        "break", "continue", "print(\"{x}\")", "task.spawn(f, 1)", "task.map(xs, f)",
+        "task.join(h)", "[1].sort_by(f)"
+    };
+    for (size_t i = 0; i < COUNT(unsupported); ++i) {
+        char buf[256];
+        int n = snprintf(buf, sizeof buf, "fn main() -> void { let x: str = 1\nreturn\n%s }",
+                         unsupported[i]);
+        assert(n > 0 && (size_t)n < sizeof buf);
+        assert(run(&c, buf, CHECK) == RDC_CHECK_UNIMPLEMENTED);
+        assert(c.last_expr_ty == saved && c.diagnostics.count == 1);
+        same(c.diagnostics.items[0].message, "unused `!str` value");
+        display(saved, "!Row");
+    }
+    check(&c, "fn main() -> !void { let xs: [[i64]] = []\nxs.get }", REPL);
+    display(c.last_expr_ty, "fn(i64) -> ![i64]");
+    check(&c, "fn main() -> !void { let xs: [i64] = [] }", REPL);
+    assert(!c.last_expr_ty && !c.diagnostics.count);
+    rdc_checker_free(&c);
+}
+
+static void large_body(void) {
+    enum { count = 5000 };
+    static char source[64 * count + 32] = "fn main() -> void {\n";
+    size_t pos = strlen(source);
+    for (size_t i = 0; i < count; ++i) {
+        int n = snprintf(source + pos, sizeof source - pos,
+                         "var n%zu: [i64] = []\nn%zu = [%zu]\n", i, i, i);
+        assert(n > 0 && (size_t)n < sizeof source - pos);
+        pos += (size_t)n;
+    }
+    strcpy(source + pos, "}");
+    RdcChecker c = {0};
+    check(&c, source, CHECK);
+    assert(!c.diagnostics.count);
+    rdc_checker_free(&c);
+}
+
 #ifdef RDC_TEST_ALLOC
 static size_t calls, fail_at = SIZE_MAX;
 
@@ -333,6 +526,38 @@ static void failures(void) {
     rdc_lex_free(&lex);
     rdc_checker_free(&c);
 }
+
+static void body_failures(const char *source, bool repl, size_t diagnostics) {
+    RdcLexed lex;
+    RdcParsedProgram p;
+    assert(rdc_lex(source, strlen(source), &lex) == RDC_LEX_OK && !lex.error_count);
+    assert(rdc_parse_program(&lex, &p) == RDC_PARSE_OK && !p.errors);
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, "struct Old {} fn keep() -> ![Old] { return Ok([]) }\n"
+              "fn main() -> void { let y: bool = 1\nkeep() }", REPL);
+    const RdcTy *saved = c.last_expr_ty;
+    const RdcTy *fn = signature(&c, "keep");
+    for (size_t i = 0;; ++i) {
+        calls = 0;
+        fail_at = i;
+        RdcCheckStatus status = rdc_check_program(&c, &p, repl);
+        fail_at = SIZE_MAX;
+        if (status == RDC_CHECK_OK) {
+            assert(calls == i && c.diagnostics.count == diagnostics);
+            assert(!c.scopes.count && !c.current_ret && !rdc_scopes_lookup(&c.functions, TEXT("keep")));
+            break;
+        }
+        assert(status == RDC_CHECK_NO_MEMORY && c.last_expr_ty == saved);
+        assert(c.diagnostics.count == 1 && signature(&c, "keep") == fn);
+        same(c.diagnostics.items[0].message, "expected bool, got i64");
+        display(saved, "![Old]");
+    }
+    rdc_program_free(&p);
+    rdc_lex_free(&lex);
+    if (repl) display(c.last_expr_ty, "fn(i64) -> ![str]");
+    else assert(!c.last_expr_ty);
+    rdc_checker_free(&c);
+}
 #endif
 
 int main(void) {
@@ -342,8 +567,19 @@ int main(void) {
     reuse();
     stress();
     wide_payload();
+    bodies();
+    body_diagnostics();
+    repl_and_unsupported();
+    large_body();
 #ifdef RDC_TEST_ALLOC
     failures();
+    body_failures(invalid_bodies, false, 15);
+    body_failures("fn only(a: i64) -> ![str] { a = false }", false, 4);
+    body_failures("fn main() -> !void {\n"
+                  "let xs: [[str]] = []\nvar m: {str: [str]} = {}\n"
+                  "m[\"k\"] = xs[0]\nlet a: i64 = 1\nlet b: i64 = a\n"
+                  "let c: i64 = b\nlet d: i64 = c\nlet e: i64 = d\n"
+                  "let f: i64 = e\nlet g: i64 = f\nxs.get\n}", true, 0);
 #endif
     return 0;
 }
