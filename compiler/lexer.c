@@ -148,9 +148,9 @@ static bool identifier(Lexer *l, RdcPosition start) {
     return emit(l, start, (RdcToken){.kind = RDC_IDENT, .as.text = name});
 }
 
-/* Decoding never expands a literal. Use its original byte range in a single
- * buffer, so later tokens cannot invalidate earlier strings. Floats use the
- * same space temporarily to prevent strtod from consuming a following e/E. */
+/* Decoding never expands a literal. Float spellings share this buffer
+ * with decoded strings. Each float also uses the following byte for NUL.
+ * An adjacent string leaves its opening quote's byte free for that NUL. */
 static char *literal_space(Lexer *l, size_t at) {
     if (!l->out->storage) l->out->storage = malloc(l->len + 1);
     return l->out->storage ? l->out->storage + at : NULL;
@@ -186,7 +186,8 @@ static bool number(Lexer *l, RdcPosition start) {
             return error_text(l, start, "E0004", "invalid float literal `", raw, "`",
                               "write a float like `1.0` or `0.5`");
         }
-        return emit(l, start, (RdcToken){.kind = RDC_FLOAT, .as.floating = v});
+        return emit(l, start, (RdcToken){.kind = RDC_FLOAT, .as.floating = v,
+                                         .as.spelling = buf});
     }
 
     /* Only the one-letter suffixes require an identifier boundary. */
@@ -218,9 +219,9 @@ static bool number(Lexer *l, RdcPosition start) {
 }
 
 static bool string_literal(Lexer *l, RdcPosition start) {
+    advance(l); /* opening quote */
     char *buf = literal_space(l, l->byte);
     if (!buf) return false;
-    advance(l); /* opening quote */
     size_t used = 0, depth = 0;
     while (l->byte < l->len) {
         if (!depth && consume(l, '"')) {

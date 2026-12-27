@@ -12,6 +12,7 @@ static void check_literals(void) {
     assert(out.token_count == 5 && out.error_count == 0);
     const RdcToken *t = out.tokens;
     assert(t[0].kind == RDC_FLOAT && t[0].as.floating == 1.5);
+    assert(!strcmp(t[0].as.spelling, "1.5"));
     assert(t[1].kind == RDC_IDENT && t[1].as.text.len == 2);
     assert(!memcmp(t[1].as.text.data, "e2", 2));
     assert(t[2].kind == RDC_STR && t[2].as.text.len == 2);
@@ -19,6 +20,13 @@ static void check_literals(void) {
     assert(t[3].kind == RDC_DURATION && t[3].as.duration.unit == RDC_MS);
     assert(t[3].as.duration.amount == 2);
     assert(t[4].kind == RDC_EOF && t[4].span.start.offset == sizeof src);
+    rdc_lex_free(&out);
+    const char adjacent[] = "2.50\"🐴\"0.125";
+    assert(rdc_lex(adjacent, sizeof adjacent - 1, &out) == RDC_LEX_OK);
+    assert(!out.error_count && out.token_count == 4);
+    assert(!strcmp(out.tokens[0].as.spelling, "2.50"));
+    assert(out.tokens[1].as.text.len == 4 && !memcmp(out.tokens[1].as.text.data, "🐴", 4));
+    assert(!strcmp(out.tokens[2].as.spelling, "0.125"));
     rdc_lex_free(&out);
 }
 

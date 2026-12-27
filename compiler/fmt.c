@@ -98,7 +98,7 @@ static bool floating(Fmt *f, double value) {
         value = -value;
     }
     if (value == 0) return put(f, "0.0");
-    if (isinf(value)) return put(f, "inf.0"); /* Rust Display on lexical overflow */
+    if (isinf(value)) return false; /* only the token retains its decimal */
 
     /* Binary64 has at most 767 significant decimal digits (a 53-bit
      * significand times at most 5^1074). Start from the exact expansion
@@ -149,6 +149,8 @@ static bool quoted(Fmt *f, RdcText s) {
 }
 
 static bool atom(Fmt *f, const RdcToken *t) {
+    if (t && t->kind == RDC_FLOAT && isinf(t->as.floating))
+        return t->as.spelling && put(f, t->as.spelling);
     if (!t) return false;
     switch (t->kind) {
         case RDC_IDENT: return ident(f, t);

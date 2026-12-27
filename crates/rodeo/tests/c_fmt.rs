@@ -115,9 +115,12 @@ fn c_formatter_matches_reference() {
     let digits = "9".repeat(310);
     let src = format!("fn f() -> void {{ {digits}.0 }}");
     let overflow = format_source("input", &src).unwrap();
-    assert_eq!(run(&probe, &src, 0), overflow.as_bytes());
     assert!(format_source("again", &overflow).is_err());
     assert!(run(&probe, &overflow, 1).is_empty());
+    let fixed = format!("fn f() -> void {{\n    {digits}.0\n}}\n");
+    assert_eq!(run(&probe, &src, 0), fixed.as_bytes());
+    assert_eq!(run(&probe, &fixed, 0), fixed.as_bytes());
+    assert_eq!(format_source("again", &fixed).unwrap(), overflow);
 
     fs::remove_dir_all(work).unwrap();
 }
