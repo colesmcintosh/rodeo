@@ -764,18 +764,20 @@ static RdcCheckStatus json_parse(RdcChecker *c, const RdcExpr *call, const RdcTy
     return arguments(c, call, &fn);
 }
 
-static RdcText payload_fix(RdcChecker *c, const RdcCheckedVariant *v) {
+static RdcText payload_fix(RdcChecker *c, const RdcCheckedVariant *v, bool pattern) {
     size_t count = v->payload_count;
-    if (count > (SIZE_MAX / sizeof(RdcText) - 3) / 2) return (RdcText){0};
-    size_t n = 3 + count * 2;
+    if (count > (SIZE_MAX / sizeof(RdcText) - 3) / 4) return (RdcText){0};
+    size_t n = 3 + count * 4;
     RdcText *parts = malloc(n * sizeof *parts);
     if (!parts) return (RdcText){0};
     parts[0] = TEXT("write `");
     parts[1] = v->name;
     parts[2] = TEXT("(");
     for (size_t i = 0; i < count; ++i) {
-        parts[3 + i * 2] = v->payload[i].name;
-        parts[4 + i * 2] = i + 1 < count ? TEXT(": value, ") : TEXT(": value)`");
+        parts[3 + i * 4] = v->payload[i].name;
+        parts[4 + i * 4] = TEXT(": ");
+        parts[5 + i * 4] = pattern ? display(c, v->payload[i].ty) : TEXT("value");
+        parts[6 + i * 4] = i + 1 < count ? TEXT(", ") : TEXT(")`");
     }
     RdcText fix = join(c, parts, n);
     free(parts);
@@ -801,7 +803,7 @@ static RdcCheckStatus variant_call(RdcChecker *c, const RdcExpr *call, RdcText n
             .span = span, .code = TEXT("E0244"),
             .message = JOIN(c, TEXT("variant `"), name, TEXT("` takes "), number,
                             v->payload_count == 1 ? TEXT(" payload field") : TEXT(" payload fields")),
-            .fix = payload_fix(c, v)
+            .fix = payload_fix(c, v, false)
         });
     }
     size_t i = 0;
@@ -1450,6 +1452,180 @@ static RdcCheckStatus check_for(RdcChecker *c, const RdcStmt *stmt, BlockContext
     return status;
 }
 
+static RdcCheckStatus bind_pattern(RdcChecker *c, RdcSpan span, const RdcPayload *binding,
+                                   const RdcTy *expected, RdcText what) {
+    const RdcTy *ty;
+    RdcCheckStatus status = resolve_type(c, binding->type, &ty);
+    if (status != RDC_CHECK_OK) return status;
+    status = rdc_expect_ty(c, span, expected, ty, what);
+    if (status != RDC_CHECK_OK) return status;
+    /* Even a mismatched annotation determines the name's type in this arm. */
+    return declare_local(c, binding->name->as.text, ty, false, span);
+}
+
+static RdcCheckStatus result_pattern(RdcChecker *c, const RdcMatchArm *arm, const RdcTy *inner) {
+    RdcSpan span = rdc_range_span(arm->pattern);
+    RdcText name = arm->pattern.first->as.text;
+    bool ok = equal(name, TEXT("Ok"));
+    if (!ok && !equal(name, TEXT("Err"))) return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0215"),
+        .message = JOIN(c, TEXT("`!T` is matched with `Ok` and `Err`, not `"), name, TEXT("`")),
+        .fix = TEXT("use `Ok(value: T)` and `Err(error: Error)`")
+    });
+    /* Result patterns use only the first binding and permit renaming it. */
+    if (arm->bindings)
+        return bind_pattern(c, span, arm->bindings, ok ? inner : &error_type,
+                            ok ? TEXT("Ok payload") : TEXT("Err payload"));
+    if (ok && inner->kind == RDC_TY_VOID) return RDC_CHECK_OK;
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0214"),
+        .message = ok ? TEXT("Ok payload must be typed") : TEXT("Err payload must be typed"),
+        .fix = ok ? JOIN(c, TEXT("write `Ok(value: "), display(c, inner), TEXT(")`"))
+                  : TEXT("write `Err(error: Error)`")
+    });
+}
+
+static RdcCheckStatus enum_pattern(RdcChecker *c, const RdcMatchArm *arm,
+                                   const RdcCheckedEnum *e) {
+    RdcSpan span = rdc_range_span(arm->pattern);
+    RdcText name = arm->pattern.first->as.text;
+    size_t i = 0;
+    while (i < e->variant_count && !equal(e->variants[i].name, name)) ++i;
+    if (i == e->variant_count) return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0217"),
+        .message = JOIN(c, TEXT("enum `"), e->ty.as.name, TEXT("` has no variant `"), name, TEXT("`")),
+        .fix = TEXT("use one of the declared variants")
+    });
+    const RdcCheckedVariant *v = &e->variants[i];
+    if (!v->payload_count) {
+        if (!arm->bindings) return RDC_CHECK_OK;
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0216"),
+            .message = JOIN(c, TEXT("variant `"), name, TEXT("` has no payload")),
+            .fix = JOIN(c, TEXT("write `"), name, TEXT("`"))
+        });
+    }
+    if (!arm->bindings) return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0214"),
+        .message = JOIN(c, TEXT("variant `"), name, TEXT("` needs a typed payload")),
+        .fix = payload_fix(c, v, true)
+    });
+    if (field_count(arm->bindings) != v->payload_count) {
+        char digits[sizeof(size_t) * CHAR_BIT + 1];
+        snprintf(digits, sizeof digits, "%zu", v->payload_count);
+        RdcText number = {digits, strlen(digits)};
+        RdcCheckStatus status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0214"),
+            .message = JOIN(c, TEXT("variant `"), name, TEXT("` has "), number, TEXT(" payload fields")),
+            .fix = payload_fix(c, v, true)
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    /* After an arity error only the overlapping pairs are checked and bound. */
+    const RdcPayload *b = arm->bindings;
+    for (i = 0; b && i < v->payload_count; b = b->next, ++i) {
+        const RdcBuiltinField *f = &v->payload[i];
+        if (!equal(f->name, b->name->as.text)) {
+            RdcCheckStatus status = report(c, (RdcDiagnostic){
+                .span = span, .code = TEXT("E0214"),
+                .message = JOIN(c, TEXT("payload field `"), f->name, TEXT("` expected, got `"),
+                                b->name->as.text, TEXT("`")),
+                .fix = JOIN(c, TEXT("bind `"), f->name, TEXT("`"))
+            });
+            if (status != RDC_CHECK_OK) return status;
+        }
+        RdcCheckStatus status = bind_pattern(c, span, b, f->ty, TEXT("match payload"));
+        if (status != RDC_CHECK_OK) return status;
+    }
+    return RDC_CHECK_OK;
+}
+
+static RdcCheckStatus check_pattern(RdcChecker *c, const RdcMatchArm *arm, const RdcTy *ty,
+                                    const RdcCheckedEnum *e) {
+    RdcSpan span = rdc_range_span(arm->pattern);
+    switch (arm->kind) {
+    case RDC_PATTERN_WILDCARD:
+        return RDC_CHECK_OK;
+    case RDC_PATTERN_BOOL:
+        return rdc_expect_ty(c, span, &boolean, ty, TEXT("match"));
+    case RDC_PATTERN_VARIANT:
+        if (rdc_ty_is_result(ty)) return result_pattern(c, arm, ty->as.inner);
+        if (ty->kind == RDC_TY_ENUM) return e ? enum_pattern(c, arm, e) : RDC_CHECK_OK;
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0218"),
+            .message = JOIN(c, TEXT("cannot match on "), display(c, ty)),
+            .fix = TEXT("match an enum, `bool`, or `!T` value")
+        });
+    }
+    return RDC_CHECK_UNIMPLEMENTED;
+}
+
+/* A recognized name counts even if its payload was ill-typed. Preserve
+ * declaration order, including repeated names in the missing-arm list. */
+static RdcCheckStatus check_exhaustive(RdcChecker *c, const RdcStmt *stmt, const RdcTy *ty,
+                                       const RdcCheckedEnum *e) {
+    if (!e && ty->kind != RDC_TY_BOOL && !rdc_ty_is_result(ty)) return RDC_CHECK_OK;
+    size_t count = e ? e->variant_count : 2;
+    if (!count) return RDC_CHECK_OK;
+    if (count > SIZE_MAX / sizeof(RdcText) / 2) return RDC_CHECK_NO_MEMORY;
+    RdcText *parts = malloc(2 * count * sizeof *parts);
+    if (!parts) return RDC_CHECK_NO_MEMORY;
+    size_t n = 0;
+    for (size_t i = 0; i < count; ++i) {
+        RdcText needed;
+        if (e) needed = e->variants[i].name;
+        else if (ty->kind == RDC_TY_BOOL) needed = i ? TEXT("false") : TEXT("true");
+        else needed = i ? TEXT("Err") : TEXT("Ok");
+        const RdcMatchArm *a = stmt->as.match.arms;
+        for (; a; a = a->next) {
+            const RdcToken *p = a->pattern.first;
+            if (ty->kind == RDC_TY_BOOL) {
+                if (p->kind == (i ? RDC_FALSE : RDC_TRUE)) break;
+            } else if (a->kind == RDC_PATTERN_VARIANT && equal(p->as.text, needed)) break;
+        }
+        if (a) continue;
+        if (n) parts[n++] = TEXT(", ");
+        parts[n++] = needed;
+    }
+    RdcText missing = n ? join(c, parts, n) : (RdcText){0};
+    free(parts);
+    if (!n) return RDC_CHECK_OK;
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(stmt->range), .code = TEXT("E0219"),
+        .message = JOIN(c, TEXT("non-exhaustive match; missing "), missing),
+        .fix = JOIN(c, TEXT("add arms for "), missing)
+    });
+}
+
+static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, BlockContext context,
+                                 bool *returns);
+
+static RdcCheckStatus check_match(RdcChecker *c, const RdcStmt *stmt, BlockContext context,
+                                  bool *returns) {
+    const RdcTy *ty;
+    RdcCheckStatus status = rdc_check_expr(c, stmt->as.match.value, &ty);
+    if (status != RDC_CHECK_OK) return status;
+    const RdcCheckedEnum *e = ty->kind == RDC_TY_ENUM ? find_enum(c, ty->as.name) : NULL;
+    bool wildcard = false;
+    /* All arm bodies must return, independently of exhaustiveness. This
+     * includes the reference's vacuously true result for an empty match. */
+    *returns = true;
+    for (const RdcMatchArm *a = stmt->as.match.arms; a; a = a->next) {
+        if (!rdc_scopes_push(&c->scopes)) return RDC_CHECK_NO_MEMORY;
+        if (a->kind == RDC_PATTERN_WILDCARD) wildcard = true;
+        status = check_pattern(c, a, ty, e);
+        bool branch;
+        if (status == RDC_CHECK_OK) {
+            status = a->block ? check_block(c, a->block, false, context, &branch)
+                              : check_stmt(c, a->statement, context, &branch);
+        }
+        rdc_scopes_pop(&c->scopes);
+        if (status != RDC_CHECK_OK) return status;
+        if (!branch) *returns = false;
+    }
+    return wildcard ? RDC_CHECK_OK : check_exhaustive(c, stmt, ty, e);
+}
+
 static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, BlockContext context,
                                  bool *returns) {
     RdcSpan span = rdc_range_span(stmt->range);
@@ -1491,6 +1667,8 @@ static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, BlockContex
     }
     case RDC_STMT_FOR:
         return check_for(c, stmt, context);
+    case RDC_STMT_MATCH:
+        return check_match(c, stmt, context, returns);
     case RDC_STMT_EXPR:
         status = rdc_check_expr(c, stmt->as.expr, &ty);
         if (status != RDC_CHECK_OK) return status;
