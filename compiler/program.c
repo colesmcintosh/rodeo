@@ -70,13 +70,13 @@ static bool function(Parser *p, RdcItem *item) {
     return item->as.function.body != NULL;
 }
 
-static bool item_start(RdcTokenKind kind) {
+bool rdc_item_start(RdcTokenKind kind) {
     return kind == RDC_STRUCT || kind == RDC_ENUM || kind == RDC_FN;
 }
 
-static RdcItem *declaration(Parser *p) {
+RdcItem *rdc_consume_item(Parser *p) {
     const RdcToken *start = p->at;
-    if (!item_start(start->kind)) {
+    if (!rdc_item_start(start->kind)) {
         report(p, start->span, "E0101", "expected `struct`, `enum`, or `fn` at the top level",
                "move this statement inside `fn main() -> !void { ... }`");
         return NULL;
@@ -112,7 +112,7 @@ RdcParseStatus rdc_parse_program(const RdcLexed *lexed, RdcParsedProgram *out) {
     RdcItem **tail = &out->items;
     newlines(p);
     while (p->at->kind != RDC_EOF) {
-        RdcItem *item = declaration(p);
+        RdcItem *item = rdc_consume_item(p);
         if (p->oom) {
             rdc_program_free(out);
             return RDC_PARSE_NO_MEMORY;
@@ -123,7 +123,7 @@ RdcParseStatus rdc_parse_program(const RdcLexed *lexed, RdcParsedProgram *out) {
         } else {
             /* Resume at the next keyword, even on this line. A failed
              * declaration has already consumed its own keyword. */
-            while (p->at->kind != RDC_EOF && !item_start(p->at->kind)) p->at++;
+            while (p->at->kind != RDC_EOF && !rdc_item_start(p->at->kind)) p->at++;
         }
         newlines(p);
     }

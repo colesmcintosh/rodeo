@@ -5,20 +5,28 @@ compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(strict)
 out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
-# Register each suite here. Helpers have their own build and run rules below.
+.DEFAULT_GOAL := all
+
+block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
+checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
+stream_deps := $(block_parser) program.c
+
+# Core suites and their explicitly registered test helpers.
 components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
-components += codegen_native
-helpers += codegen_native_probe.c
 components += optimizer_native
 helpers += native_probe.c
+
+# Load component rules before deriving the test targets and checking coverage.
+include $(sort $(wildcard components/*.mk))
+
 sources := $(addsuffix .c,$(components))
 registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
               $(addprefix tests/,$(sources) $(helpers))
 unregistered := $(filter-out $(registered),$(wildcard *.c *.h tests/*.c))
 ifneq ($(unregistered),)
-$(error Register these files in compiler/Makefile: $(unregistered))
+$(error Register these files in compiler/components/NAME.mk or compiler/Makefile: $(unregistered))
 endif
 tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
@@ -78,9 +86,6 @@ expr_users := $(block_targets) test-codegen codegen-dump
 $(addprefix $(out)/,$(expr_users)): expr.c expr.h
 $(addprefix $(out)/,$(expr_users) test-expr expr-dump): lexer.c lexer.h parser_internal.h
 
-block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
-checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
-stream_deps := $(block_parser) program.c
 $(out)/test-check: $(checker_deps)
 $(out)/test-optimizer_stream: $(stream_deps)
 
@@ -125,30 +130,6 @@ $(tests): test-%: $(out)/test-%
 
 $(out):
 	mkdir -p $@
-
-# The scalar tests include codegen.c for the internal float printer.
-scalar_deps := $(block_parser) program.c optimizer_native.c optimizer_native.h codegen.h
-$(out)/test-codegen_native: $(scalar_deps) | codegen.c
-
-.PHONY: test-native-scalar
-test: test-native-scalar
-test-native-scalar: $(scalar_deps) codegen.c codegen_native.c codegen_native.h tests/codegen_native.c tests/codegen_native_probe.c $(out)/runtime.o | $(out)
-	$(compile) $(filter %.c,$(scalar_deps)) codegen_native.c tests/codegen_native_probe.c $(LDFLAGS) $(LDLIBS) -o $(out)/scalar-probe
-	$(compile) -Drealloc=test_realloc -c codegen_native.c -o $(out)/scalar-alloc.o
-	$(compile) -DRDC_SCALAR_ALLOC_TEST $(filter %.c,$(scalar_deps)) tests/codegen_native.c $(out)/scalar-alloc.o $(LDFLAGS) $(LDLIBS) -o $(out)/scalar-alloc
-	$(out)/scalar-alloc
-	set -e; for expr in '-x' 'x / y' 'x % y'; do \
-		$(out)/scalar-probe "fn edge(x: i64, y: i64) -> i64 { return $$expr }" > $(out)/scalar-body; \
-		grep -qx '@edge native' $(out)/scalar-body; \
-		printf '%s\n' '#include "rodeo_rt.h"' 'static int64_t edge(int64_t _nv_x, int64_t _nv_y) {' '    (void)_nv_y;' > $(out)/scalar-edge.c; \
-		sed '1d' $(out)/scalar-body >> $(out)/scalar-edge.c; \
-		printf '%s\n' '}' 'int main(int argc, char **argv) {' '    rd_init(argc, argv);' \
-			'    volatile int64_t low = INT64_MIN, minus_one = -1;' '    rd_print(rd_i64(edge(low, minus_one)));' '}' >> $(out)/scalar-edge.c; \
-		$(compile) -I$(runtime) $(out)/scalar-edge.c $(out)/runtime.o -pthread -lm $(LDFLAGS) $(LDLIBS) -o $(out)/scalar-edge; \
-		rc=0; $(out)/scalar-edge > $(out)/scalar.out 2> $(out)/scalar.err || rc=$$?; \
-		test "$$rc" = 1; test ! -s $(out)/scalar.out; \
-		printf 'error: integer overflow\n' | cmp - $(out)/scalar.err; \
-	done
 
 $(out)/test-optimizer_native: $(block_parser) program.c
 
