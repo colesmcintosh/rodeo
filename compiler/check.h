@@ -36,6 +36,7 @@ typedef struct {
     RdcCheckedEnum *enums;
     size_t struct_count, enum_count;
     const RdcTy *current_ret; /* Borrowed enclosing return type. NULL means void. */
+    const RdcTy *last_expr_ty; /* Last top-level expression in REPL main, if any. */
     RdcDiagnostics diagnostics;
     size_t capacity;
     struct RdcCheckStorage *storage;
@@ -50,13 +51,21 @@ typedef enum {
  * all previous checker state except file, including on semantic errors.
  * Read collected globals from functions, structs and enums. Names, types
  * and fields survive parser and source cleanup. Treat them as immutable
- * until the next successful collection or rdc_checker_free.
+ * until the next successful collection, program check or rdc_checker_free.
  * Failure (including recovered syntax) leaves the previous state intact. */
 RdcCheckStatus rdc_checker_collect(RdcChecker *checker, const RdcParsedProgram *program);
 
+/* Collect globals and check straight-line function bodies. Like collection,
+ * OK replaces the checker state and includes semantic errors in diagnostics.
+ * A valid program requires OK and zero diagnostics. Recovered syntax, control
+ * flow, interpolation and unported calls return RDC_CHECK_UNIMPLEMENTED.
+ * Any failure preserves the previous state. In REPL mode, top-level main
+ * expressions may leave results unused and update last_expr_ty. */
+RdcCheckStatus rdc_check_program(RdcChecker *checker, const RdcParsedProgram *program, bool repl);
+
 /* Check a parsed expression. OK includes semantic errors, in traversal
  * order, without deduplication. The checker owns synthesized type nodes
- * until the next successful collection or rdc_checker_free. Results may
+ * until the next successful collection, program check or free. Results may
  * also borrow declared and expected type graphs. Keep those immutable
  * and alive while using the result.
  * Unported calls (task helpers, sort_by), standalone payload markers
