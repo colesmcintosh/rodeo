@@ -38,10 +38,10 @@ mkdir -p target/c11
 flags="-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion -UNDEBUG"
 parser="compiler/lexer.c compiler/expr.c compiler/block.c compiler/program.c"
 test_src=compiler/tests/optimizer_stream.c
-cc $flags $parser compiler/optimizer_stream.c "$test_src" -o target/c11/stream-test
+cc $flags $parser compiler/optimizer_uses.c compiler/optimizer_stream.c "$test_src" -o target/c11/stream-test
 target/c11/stream-test
-cc $flags -Drealloc=rdc_test_realloc -c compiler/optimizer_stream.c -o target/c11/stream-alloc.o
-cc $flags -DRDC_STREAM_ALLOC_TEST $parser "$test_src" target/c11/stream-alloc.o -o target/c11/stream-alloc
+cc $flags -Drealloc=rdc_test_realloc -c compiler/optimizer_uses.c -o target/c11/stream-alloc.o
+cc $flags -DRDC_STREAM_ALLOC_TEST $parser compiler/optimizer_stream.c "$test_src" target/c11/stream-alloc.o -o target/c11/stream-alloc
 target/c11/stream-alloc
 ```
 

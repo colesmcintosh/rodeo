@@ -373,10 +373,15 @@ RdVal rd_mul(RdVal a, RdVal b) {
     }
     return rd_f64(a.as.f * b.as.f);
 }
+static void check_i64_division(int64_t a, int64_t b) {
+    if (b == 0) rd_abort("division by zero");
+    /* C requires a representable quotient for both / and %. */
+    if (a == INT64_MIN && b == -1) rd_abort("integer overflow");
+}
 RdVal rd_div(RdVal a, RdVal b) {
     need_num(a, b);
     if (a.tag == RD_I64) {
-        if (b.as.i == 0) rd_abort("division by zero");
+        check_i64_division(a.as.i, b.as.i);
         return rd_i64(a.as.i / b.as.i);
     }
     if (b.as.f == 0.0) rd_abort("division by zero");
@@ -384,11 +389,14 @@ RdVal rd_div(RdVal a, RdVal b) {
 }
 RdVal rd_rem(RdVal a, RdVal b) {
     if (a.tag != RD_I64 || b.tag != RD_I64) rd_abort("% needs i64 operands");
-    if (b.as.i == 0) rd_abort("division by zero");
+    check_i64_division(a.as.i, b.as.i);
     return rd_i64(a.as.i % b.as.i);
 }
 RdVal rd_neg(RdVal a) {
-    if (a.tag == RD_I64) return rd_i64(-a.as.i);
+    if (a.tag == RD_I64) {
+        if (a.as.i == INT64_MIN) rd_abort("integer overflow");
+        return rd_i64(-a.as.i);
+    }
     if (a.tag == RD_F64) return rd_f64(-a.as.f);
     rd_abort("cannot negate value");
     return rd_void();
@@ -1501,6 +1509,37 @@ RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { (void)url; (v
 
 typedef RdVal (*RdFn1)(RdVal);
 
+/* Like the main arena, worker blocks live for the process (SPEC §11).
+ * Results, mutated arguments and unjoined children can all refer to them.
+ * Give a new worker exclusive use of one block's unused tail. Never reset
+ * len or touch existing allocations, even for a scalar task result. */
+static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
+static ArenaBlock *worker_blocks;
+
+static void worker_enter(void) {
+    pthread_mutex_lock(&worker_lock);
+    arena_head = worker_blocks;
+    if (arena_head) {
+        worker_blocks = arena_head->next;
+        arena_head->next = NULL;
+    }
+    pthread_mutex_unlock(&worker_lock);
+}
+
+static void worker_leave(void) {
+    if (arena_head) {
+        ArenaBlock *last = arena_head;
+        while (last->next) last = last->next;
+        pthread_mutex_lock(&worker_lock);
+        last->next = worker_blocks;
+        worker_blocks = arena_head;
+        pthread_mutex_unlock(&worker_lock);
+        arena_head = NULL;
+        arena_last = NULL;
+        arena_last_n = 0;
+    }
+}
+
 typedef struct {
     pthread_t thread;
     RdFn1 fn;
@@ -1511,8 +1550,10 @@ typedef struct {
 
 static void *task_trampoline(void *p) {
     RdTask *t = (RdTask *)p;
+    worker_enter();
     t->result = t->fn(t->arg);
     t->done = 1;
+    worker_leave();
     return NULL;
 }
 
@@ -1545,13 +1586,18 @@ typedef struct {
     atomic_llong next;
 } RdMapJob;
 
-static void *map_worker(void *p) {
-    RdMapJob *job = (RdMapJob *)p;
+static void map_items(RdMapJob *job) {
     for (;;) {
         int64_t i = (int64_t)atomic_fetch_add(&job->next, 1);
         if (i >= job->n) break;
         job->out[i] = job->fn(job->in[i]);
     }
+}
+
+static void *map_worker(void *p) {
+    worker_enter();
+    map_items(p);
+    worker_leave();
     return NULL;
 }
 
@@ -1581,12 +1627,9 @@ RdVal rd_task_map(RdVal list, RdFn1 fn, RdVal workers) {
         if (pthread_create(&threads[i], NULL, map_worker, &job) != 0) break;
         started++;
     }
-    if (started == 0) {
-        map_worker(&job);
-    } else {
-        for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
-        map_worker(&job);
-    }
+    for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
+    /* The fallback runs on the caller's existing arena, possibly nested. */
+    map_items(&job);
     for (int64_t i = 0; i < n; i++) rd_list_push(out, results[i]);
     return out;
 }

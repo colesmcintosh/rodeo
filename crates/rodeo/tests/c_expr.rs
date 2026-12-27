@@ -10,6 +10,10 @@ use std::process::Command;
 mod block;
 #[path = "c_expr/program.rs"]
 mod program;
+#[path = "c_expr/repl.rs"]
+mod repl;
+#[path = "c_expr/repl_input.rs"]
+mod repl_input;
 
 const FILES: [&str; 13] = [
     "benchmarks/rodeo/hello.rodeo",

@@ -44,5 +44,6 @@ same line. Functions with recovered statements can still appear in the
 result. One cursor, error list and nesting budget cover the entire file.
 Allocation failure frees partial results and returns `RDC_PARSE_NO_MEMORY`.
 
-This entry point performs syntax analysis only. REPL input, interpolation
-extraction, type checking, formatting and CLI integration are separate work.
+For a single definition, statement or bare expression, use the
+[REPL parser](repl_parse.md). Interpolation extraction, type checking,
+formatting and CLI integration are separate work.

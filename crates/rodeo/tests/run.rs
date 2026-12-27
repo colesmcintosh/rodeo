@@ -14,6 +14,33 @@ fn write_src(name: &str, src: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn ride_boxed_integer_overflow() {
+    // Indexing keeps the operands boxed. Construct i64::MIN without an
+    // out-of-range positive integer literal.
+    for (expr, error) in [
+        ("-xs[0]", "integer overflow"),
+        ("xs[0] / -1", "integer overflow"),
+        ("xs[0] % -1", "integer overflow"),
+        ("xs[0] / 0", "division by zero"),
+        ("xs[0] % 0", "division by zero"),
+    ] {
+        let src = format!(
+            "fn main() -> void {{
+    let xs: [i64] = [-9223372036854775807 - 1]
+    print(str({expr}))
+}}
+"
+        );
+        let path = write_src("boxed_overflow.rodeo", &src);
+        let output = rodeo().arg("ride").arg(path).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{expr}");
+        assert!(output.stdout.is_empty(), "{expr}");
+        let expected = format!("error: {error}\n");
+        assert_eq!(output.stderr, expected.as_bytes(), "{expr}");
+    }
+}
+
+#[test]
 fn ride_map_updates_preserve_order_aliases_and_eager_defaults() {
     // The first four strings collide in the initial eight buckets. Insert
     // through growth, then update with equal keys from different slices.

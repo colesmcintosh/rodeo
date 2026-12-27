@@ -1,9 +1,7 @@
 #ifndef RODEO_COMPILER_OPTIMIZER_STREAM_H
 #define RODEO_COMPILER_OPTIMIZER_STREAM_H
 
-#include "block.h"
-
-#include <stdbool.h>
+#include "optimizer_uses.h"
 
 typedef struct {
     const RdcExpr *text; /* NULL if the expression is not a direct source */
@@ -14,10 +12,7 @@ typedef enum {
     RDC_STREAM_MATERIALIZE, RDC_STREAM_ITERATE, RDC_STREAM_INDEXED
 } RdcStreamUse;
 
-typedef struct {
-    struct RdcStreamName *names;
-    size_t count;
-} RdcStreamUses;
+typedef RdcValueUses RdcStreamUses;
 
 typedef struct {
     bool unbox;           /* local split storage is enabled */
