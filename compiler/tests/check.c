@@ -18,18 +18,32 @@ static const RdcTy integer = {.kind = RDC_TY_I64};
 static const RdcTy string = {.kind = RDC_TY_STR};
 static const RdcTy unknown = {.kind = RDC_TY_UNKNOWN};
 
-static const RdcTy *check(RdcChecker *c, const char *source, RdcCheckStatus status) {
+static const RdcTy *check_with(RdcChecker *c, const char *source, const RdcTy *expected,
+                               RdcCheckStatus status) {
     RdcLexed lex;
     RdcParsedExpr parsed;
     assert(rdc_lex(source, strlen(source), &lex) == RDC_LEX_OK && !lex.error_count);
     assert(rdc_parse_expression(&lex, &parsed) == RDC_PARSE_OK);
     assert(parsed.root && !parsed.error.code.data);
     const RdcTy *ty = &integer;
-    assert(rdc_check_expr(c, parsed.root, &ty) == status);
+    RdcCheckStatus result = expected ? rdc_check_expr_expected(c, parsed.root, expected, &ty)
+                                     : rdc_check_expr(c, parsed.root, &ty);
+    assert(result == status);
     assert((ty != NULL) == (status == RDC_CHECK_OK));
     rdc_expr_free(&parsed);
     rdc_lex_free(&lex);
     return ty;
+}
+
+static const RdcTy *check(RdcChecker *c, const char *source, RdcCheckStatus status) {
+    return check_with(c, source, NULL, status);
+}
+
+static void typed(RdcChecker *c, const char *source, const RdcTy *hint, const char *want) {
+    const RdcTy *ty = check_with(c, source, hint, RDC_CHECK_OK);
+    char buf[128];
+    assert(rdc_ty_display(ty, buf, sizeof buf) == strlen(want));
+    assert(!strcmp(buf, want));
 }
 
 static void field(RdcText text, const char *expected) {
@@ -200,15 +214,136 @@ static void mismatches(void) {
     rdc_checker_free(&c);
 }
 
+static void collections(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy *nested = check(&c, "[{\"a\": [1, 2]}, {\"b\": []}, {}]", RDC_CHECK_OK);
+    assert(rdc_scopes_declare(&c.scopes, TEXT("xs"), nested, false) == RDC_DECLARE_OK);
+    typed(&c, "xs", NULL, "[{str: [i64]}]");
+    typed(&c, "xs[0][\"a\"][5]", NULL, "i64");
+    typed(&c, "([{}, {\"a\": []}])", nested, "[{str: [i64]}]");
+    typed(&c, "xs == ([])", NULL, "bool");
+    typed(&c, "{1: \"s\"} != {}", NULL, "bool");
+    typed(&c, "[1, 2]", &string, "[i64]");
+    const RdcTy incomplete = {RDC_TY_MAP, .as.map = {&string, &unknown}};
+    typed(&c, "{}", &incomplete, "{str: unknown}");
+    assert(!c.diagnostics.count);
+
+    typed(&c, "[]", NULL, "[unknown]");
+    diagnostic(&c, 0, line(0, 2), "E0225", "cannot infer the type of an empty list",
+               "add a type, for example `let xs: [i64] = []`", NULL, NULL);
+    const RdcTy no_key = {RDC_TY_MAP, .as.map = {&unknown, &integer}};
+    typed(&c, "{}", &no_key, "{unknown: i64}");
+    diagnostic(&c, 1, line(0, 2), "E0226", "cannot infer the type of an empty map",
+               "add a type, for example `let m: {str: i64} = {}`", NULL, NULL);
+    typed(&c, "[1, false]", NULL, "[i64]");
+    diagnostic(&c, 2, line(4, 9), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the list element to `i64`",
+               "i64", "bool");
+    /* Inference, key restriction, then the contextual pass over the same entry. */
+    typed(&c, "{true: []}", NULL, "{bool: [unknown]}");
+    for (size_t i = 3; i <= 5; i += 2)
+        diagnostic(&c, i, line(7, 9), "E0225", "cannot infer the type of an empty list",
+                   "add a type, for example `let xs: [i64] = []`", NULL, NULL);
+    diagnostic(&c, 4, line(0, 10), "E0227", "map keys must be str or i64, got bool",
+               "use `{str: V}` or `{i64: V}`", NULL, NULL);
+    const RdcTy map = {RDC_TY_MAP, .as.map = {&integer, &integer}};
+    typed(&c, "{false: !1}", &map, "{i64: i64}");
+    diagnostic(&c, 6, line(8, 10), "E0301", "expected bool, got i64",
+               "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64");
+    diagnostic(&c, 7, line(1, 6), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the map key to `i64`", "i64", "bool");
+    diagnostic(&c, 8, line(8, 10), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the map value to `i64`",
+               "i64", "bool");
+    typed(&c, "[missing]", NULL, "[unknown]");
+    for (size_t i = 9; i <= 10; ++i)
+        diagnostic(&c, i, line(1, 8), "E0221", "unknown name `missing`",
+                   "declare it before use, or check the spelling", NULL, NULL);
+    assert(c.diagnostics.count == 11);
+    typed(&c, "xs", NULL, "[{str: [i64]}]");
+    rdc_checker_free(&c);
+}
+
+static void indexing(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    typed(&c, "[1][false]", NULL, "i64");
+    diagnostic(&c, 0, line(4, 9), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the index to `i64`", "i64", "bool");
+    typed(&c, "{1:true}[false]", NULL, "bool");
+    diagnostic(&c, 1, line(9, 14), "E0301", "expected i64, got bool",
+               "change the declared type to `bool`, or convert the map key to `i64`", "i64", "bool");
+    typed(&c, "fs[[]]", NULL, "unknown");
+    diagnostic(&c, 2, line(3, 5), "E0225", "cannot infer the type of an empty list",
+               "add a type, for example `let xs: [i64] = []`", NULL, NULL);
+    diagnostic(&c, 3, line(0, 6), "E0222", "cannot index unknown", "index a list or map",
+               NULL, NULL);
+    typed(&c, "\"🐴\"[1]", NULL, "unknown");
+    diagnostic(&c, 4, line(0, 6), "E0222", "cannot index str", "index a list or map", NULL, NULL);
+    assert(c.diagnostics.count == 5);
+    rdc_checker_free(&c);
+}
+
+static void propagation(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    const RdcTy list = {RDC_TY_LIST, .as.inner = &string};
+    const RdcTy result = {RDC_TY_RESULT, .as.inner = &list};
+    const RdcTy twice = {RDC_TY_RESULT, .as.inner = &result};
+    assert(rdc_scopes_declare(&c.scopes, TEXT("r"), &twice, false) == RDC_DECLARE_OK);
+    typed(&c, "1?", NULL, "unknown");
+    diagnostic(&c, 0, line(0, 2), "E0234", "`?` requires the enclosing function to return `!T`",
+               "change the return type to `!void` or another `!T`", NULL, NULL);
+    diagnostic(&c, 1, line(0, 2), "E0235", "`?` needs a `!T` value, got i64",
+               "use `?` only on a call or value whose type is `!T`", "!T", "i64");
+    c.current_ret = &integer;
+    typed(&c, "r?", NULL, "![str]");
+    diagnostic(&c, 2, line(0, 2), "E0234", "`?` requires the enclosing function to return `!T`",
+               "change the return type to `!void` or another `!T`", NULL, NULL);
+    const RdcTy ret = {RDC_TY_RESULT, .as.inner = &integer};
+    c.current_ret = &ret;
+    typed(&c, "r??[0]", NULL, "str");
+    typed(&c, "[r][0]??", NULL, "[str]");
+    typed(&c, "[]?", &list, "unknown");
+    diagnostic(&c, 3, line(0, 2), "E0225", "cannot infer the type of an empty list",
+               "add a type, for example `let xs: [i64] = []`", NULL, NULL);
+    diagnostic(&c, 4, line(0, 3), "E0235", "`?` needs a `!T` value, got [unknown]",
+               "use `?` only on a call or value whose type is `!T`", "!T", "[unknown]");
+    assert(c.diagnostics.count == 5);
+    rdc_checker_free(&c);
+}
+
+static void long_chains(void) {
+    RdcChecker c = {.file = TEXT("a.rd")};
+    enum { count = 10000, depth = 100 };
+    static RdcTy nodes[2 * count];
+    static char chain[4 * count + 2] = "r";
+    const RdcTy *ty = &integer;
+    for (size_t i = 0; i < count; ++i) {
+        nodes[2 * i] = (RdcTy){RDC_TY_LIST, .as.inner = ty};
+        nodes[2 * i + 1] = (RdcTy){RDC_TY_RESULT, .as.inner = &nodes[2 * i]};
+        ty = &nodes[2 * i + 1];
+        memcpy(chain + 1 + 4 * i, "?[0]", 4);
+    }
+    assert(rdc_scopes_declare(&c.scopes, TEXT("r"), ty, false) == RDC_DECLARE_OK);
+    c.current_ret = ty;
+    typed(&c, chain, NULL, "i64");
+    char nested[5 * depth + 2] = {0};
+    memset(nested, '[', depth);
+    nested[depth] = '1';
+    for (size_t i = 0; i < depth; ++i) memcpy(nested + depth + 1 + 4 * i, "][0]", 4);
+    typed(&c, nested, NULL, "i64");
+    assert(!c.diagnostics.count);
+    rdc_checker_free(&c);
+}
+
 static void unsupported(void) {
     RdcChecker c = {.file = TEXT("a.rd")};
     check(&c, "1 || 1", RDC_CHECK_OK);
     assert(c.diagnostics.count == 2);
-    const char *cases[] = {"x.y", "x[0]", "x?", "x()", "[1]", "{\"x\": 2}",
+    const char *cases[] = {"x.y", "x[f()]", "x.y?", "x()", "[[1], [f()]]", "{\"x\": f()}",
                            "Point {x: 1}", "\"{x}\"", "(-false) + foo()"};
     for (size_t i = 0; i < COUNT(cases); ++i) {
         check(&c, cases[i], RDC_CHECK_UNIMPLEMENTED);
-        assert(c.diagnostics.count == 2);
+        assert(c.diagnostics.count == 2 && !c.types);
     }
     const RdcExpr recovered = {.kind = RDC_EXPR_RECOVERED};
     const RdcTy *ty;
@@ -257,6 +392,40 @@ static void failures(void) {
     rdc_expr_free(&parsed);
     rdc_lex_free(&lex);
 }
+
+static void collection_failures(void) {
+    const char *source = "[{true: []}, {1: 2}][false]?";
+    RdcLexed lex;
+    RdcParsedExpr parsed;
+    assert(rdc_lex(source, strlen(source), &lex) == RDC_LEX_OK && !lex.error_count);
+    assert(rdc_parse_expression(&lex, &parsed) == RDC_PARSE_OK && !parsed.error.code.data);
+    for (size_t i = 0;; ++i) {
+        RdcChecker c = {.file = TEXT("a.rd")};
+        const RdcTy *saved = check(&c, "[[1], false]", RDC_CHECK_OK);
+        assert(c.diagnostics.count == 1);
+        struct RdcCheckText *text = c.storage;
+        struct RdcCheckType *types = c.types;
+        const RdcTy *ty = &integer;
+        calls = 0;
+        fail_at = i;
+        RdcCheckStatus status = rdc_check_expr(&c, parsed.root, &ty);
+        fail_at = SIZE_MAX;
+        if (status == RDC_CHECK_OK) {
+            assert(calls == i && ty->kind == RDC_TY_UNKNOWN && c.diagnostics.count == 12);
+            rdc_checker_free(&c);
+            break;
+        }
+        assert(status == RDC_CHECK_NO_MEMORY && !ty && c.diagnostics.count == 1);
+        assert(c.types == types && c.storage == text);
+        field(c.diagnostics.items[0].message, "expected [i64], got bool");
+        typed(&c, "[[]]", saved, "[[i64]]");
+        assert(rdc_check_expr(&c, parsed.root, &ty) == RDC_CHECK_OK);
+        assert(c.diagnostics.count == 12);
+        rdc_checker_free(&c);
+    }
+    rdc_expr_free(&parsed);
+    rdc_lex_free(&lex);
+}
 #endif
 
 int main(void) {
@@ -264,9 +433,14 @@ int main(void) {
     identifiers();
     operators();
     mismatches();
+    collections();
+    indexing();
+    propagation();
+    long_chains();
     unsupported();
 #ifdef RDC_TEST_ALLOC
     failures();
+    collection_failures();
 #endif
     return 0;
 }

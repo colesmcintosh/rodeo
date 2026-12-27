@@ -19,6 +19,19 @@ struct RdcCheckText {
     char bytes[];
 };
 
+struct RdcCheckType {
+    struct RdcCheckType *next;
+    RdcTy ty;
+};
+
+static void discard_types(RdcChecker *c, struct RdcCheckType *mark) {
+    while (c->types != mark) {
+        struct RdcCheckType *p = c->types;
+        c->types = p->next;
+        free(p);
+    }
+}
+
 static void discard_text(RdcChecker *c, struct RdcCheckText *mark) {
     while (c->storage != mark) {
         struct RdcCheckText *p = c->storage;
@@ -32,6 +45,7 @@ void rdc_checker_free(RdcChecker *c) {
     rdc_scopes_free(&c->variants);
     rdc_scopes_free(&c->functions);
     discard_text(c, NULL);
+    discard_types(c, NULL);
     free(c->diagnostics.items);
     *c = (RdcChecker){0};
 }
@@ -289,15 +303,142 @@ static RdcCheckStatus binary(RdcChecker *c, const RdcExpr *expr, const RdcTy *le
     }
 }
 
-/* The parser bounds nesting but accepts arbitrarily long left-associative
- * chains. Visit children left to right without recursing down those chains. */
+/* Collection entries consume the parser's nesting budget, unlike flat
+ * operator and postfix chains. Only recurse into these bounded children. */
+static RdcCheckStatus collection(RdcChecker *c, const RdcExpr *expr,
+                                 const RdcTy *expected, const RdcTy **out) {
+    bool map = expr->kind == RDC_EXPR_MAP;
+    RdcTyKind kind = map ? RDC_TY_MAP : RDC_TY_LIST;
+    const RdcArg *item = expr->as.sequence.args;
+    const RdcTy *key = &unknown, *value = &unknown;
+    RdcSpan span = rdc_range_span(expr->range);
+    RdcCheckStatus status;
+    if (expected && expected->kind == kind) {
+        if (map) key = expected->as.map.key;
+        value = map ? expected->as.map.value : expected->as.inner;
+    } else if (item) {
+        size_t before = c->diagnostics.count;
+        if (map) {
+            status = rdc_check_expr(c, item->key, &key);
+            if (status != RDC_CHECK_OK) return status;
+        }
+        status = rdc_check_expr(c, item->value, &value);
+        if (status != RDC_CHECK_OK) return status;
+        /* The reference checks the first entry again with its own types.
+         * Replay it if it produced diagnostics (including duplicates).
+         * A clean entry already matches. Rewalking it can double the work
+         * at every level of nested [expr][0]. */
+        if (c->diagnostics.count == before) item = item->next;
+    }
+
+    if (!expr->as.sequence.args && (map ? key : value)->kind == RDC_TY_UNKNOWN) {
+        status = report(c, (RdcDiagnostic){
+            .span = span, .code = map ? TEXT("E0226") : TEXT("E0225"),
+            .message = map ? TEXT("cannot infer the type of an empty map")
+                           : TEXT("cannot infer the type of an empty list"),
+            .fix = map ? TEXT("add a type, for example `let m: {str: i64} = {}`")
+                       : TEXT("add a type, for example `let xs: [i64] = []`")
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    if (map && key->kind != RDC_TY_STR && key->kind != RDC_TY_I64 &&
+        key->kind != RDC_TY_UNKNOWN) {
+        status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0227"),
+            .message = JOIN(c, TEXT("map keys must be str or i64, got "), display(c, key)),
+            .fix = TEXT("use `{str: V}` or `{i64: V}`")
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+
+    for (; item; item = item->next) {
+        struct RdcCheckType *mark = c->types;
+        const RdcTy *kt = NULL, *vt;
+        if (map) {
+            status = rdc_check_expr_expected(c, item->key, key, &kt);
+            if (status != RDC_CHECK_OK) return status;
+        }
+        status = rdc_check_expr_expected(c, item->value, value, &vt);
+        if (status != RDC_CHECK_OK) return status;
+        /* Check both expressions before reporting either mismatch. */
+        if (map) {
+            status = rdc_expect_ty(c, rdc_range_span(item->key->range), key, kt, TEXT("map key"));
+            if (status != RDC_CHECK_OK) return status;
+        }
+        status = rdc_expect_ty(c, rdc_range_span(item->value->range), value, vt,
+                               map ? TEXT("map value") : TEXT("list element"));
+        if (status != RDC_CHECK_OK) return status;
+        discard_types(c, mark); /* Only the inferred or expected children escape. */
+    }
+    if (expected && expected->kind == kind) {
+        *out = expected;
+    } else {
+        struct RdcCheckType *node = malloc(sizeof *node);
+        if (!node) return RDC_CHECK_NO_MEMORY;
+        node->next = c->types;
+        node->ty = map ? (RdcTy){RDC_TY_MAP, .as.map = {key, value}}
+                       : (RdcTy){RDC_TY_LIST, .as.inner = value};
+        c->types = node;
+        *out = &node->ty;
+    }
+    return RDC_CHECK_OK;
+}
+
+static RdcCheckStatus index_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy *base,
+                                 const RdcTy *index, const RdcTy **out) {
+    RdcSpan span = rdc_range_span(expr->as.pair.right->range);
+    if (base->kind == RDC_TY_LIST) {
+        *out = base->as.inner;
+        return rdc_expect_ty(c, span, &integer, index, TEXT("index"));
+    }
+    if (base->kind == RDC_TY_MAP) {
+        *out = base->as.map.value;
+        return rdc_expect_ty(c, span, base->as.map.key, index, TEXT("map key"));
+    }
+    *out = &unknown;
+    return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(expr->range), .code = TEXT("E0222"),
+        .message = JOIN(c, TEXT("cannot index "), display(c, base)),
+        .fix = TEXT("index a list or map")
+    });
+}
+
+static RdcCheckStatus try_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy *operand,
+                               const RdcTy **out) {
+    RdcSpan span = rdc_range_span(expr->range);
+    if (!rdc_ty_is_result(c->current_ret)) {
+        RdcCheckStatus status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0234"),
+            .message = TEXT("`?` requires the enclosing function to return `!T`"),
+            .fix = TEXT("change the return type to `!void` or another `!T`")
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    *out = rdc_ty_result_inner(operand);
+    if (*out) return RDC_CHECK_OK;
+    *out = &unknown;
+    RdcText actual = display(c, operand);
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0235"), .expected = TEXT("!T"), .actual = actual,
+        .message = JOIN(c, TEXT("`?` needs a `!T` value, got "), actual),
+        .fix = TEXT("use `?` only on a call or value whose type is `!T`")
+    });
+}
+
+/* Visit children left to right without recursing down unbounded chains. */
 typedef struct {
     const RdcExpr *expr;
     const RdcTy *left;
 } Frame;
 
 RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **out) {
+    return rdc_check_expr_expected(c, expr, NULL, out);
+}
+
+RdcCheckStatus rdc_check_expr_expected(RdcChecker *c, const RdcExpr *expr,
+                                       const RdcTy *expected, const RdcTy **out) {
     struct RdcCheckText *mark = c->storage;
+    struct RdcCheckType *type_mark = c->types;
     size_t count = c->diagnostics.count;
     Frame *stack = NULL;
     size_t depth = 0, capacity = 0;
@@ -308,7 +449,8 @@ RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **
             expr = expr->as.inner;
             continue;
         }
-        if (expr->kind == RDC_EXPR_UNARY || expr->kind == RDC_EXPR_BINARY) {
+        bool single = expr->kind == RDC_EXPR_UNARY || expr->kind == RDC_EXPR_TRY;
+        if (single || expr->kind == RDC_EXPR_BINARY || expr->kind == RDC_EXPR_INDEX) {
             if (depth == capacity) {
                 Frame *p = grow(stack, &capacity, sizeof *p);
                 if (!p) {
@@ -318,22 +460,31 @@ RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **
                 stack = p;
             }
             stack[depth++] = (Frame){expr, NULL};
-            expr = expr->kind == RDC_EXPR_UNARY ? expr->as.inner : expr->as.pair.left;
+            expr = single ? expr->as.inner : expr->as.pair.left;
+            expected = NULL;
             continue;
         }
-        if (expr->kind != RDC_EXPR_ATOM) {
+        if (expr->kind == RDC_EXPR_ATOM) {
+            status = atom(c, expr->range.first, &ty);
+        } else if (expr->kind == RDC_EXPR_LIST || expr->kind == RDC_EXPR_MAP) {
+            status = collection(c, expr, expected, &ty);
+        } else {
             status = RDC_CHECK_UNIMPLEMENTED;
             break;
         }
-        status = atom(c, expr->range.first, &ty);
         while (status == RDC_CHECK_OK && depth) {
             Frame *frame = &stack[depth - 1];
             if (frame->expr->kind == RDC_EXPR_UNARY) {
                 status = unary(c, frame->expr, ty, &ty);
+            } else if (frame->expr->kind == RDC_EXPR_TRY) {
+                status = try_expr(c, frame->expr, ty, &ty);
             } else if (!frame->left) {
                 frame->left = ty;
                 expr = frame->expr->as.pair.right;
+                expected = frame->expr->kind == RDC_EXPR_BINARY ? ty : NULL;
                 break;
+            } else if (frame->expr->kind == RDC_EXPR_INDEX) {
+                status = index_expr(c, frame->expr, frame->left, ty, &ty);
             } else {
                 status = binary(c, frame->expr, frame->left, ty, &ty);
             }
@@ -345,6 +496,7 @@ RdcCheckStatus rdc_check_expr(RdcChecker *c, const RdcExpr *expr, const RdcTy **
     if (status != RDC_CHECK_OK) {
         c->diagnostics.count = count;
         discard_text(c, mark);
+        discard_types(c, type_mark);
         ty = NULL;
     }
     *out = ty;
