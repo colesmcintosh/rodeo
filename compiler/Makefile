@@ -5,18 +5,28 @@ compile = $(CC) $(CPPFLAGS) $(CFLAGS) $(strict)
 out = ../target/c11
 runtime = ../crates/rodeo/runtime
 
-# Register each suite here. Helpers have their own build and run rules below.
+.DEFAULT_GOAL := all
+
+block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
+checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
+stream_deps := $(block_parser) program.c
+
+# Core suites and their explicitly registered test helpers.
 components := block builtins cache_key check cli codegen diagnostic driver expr lexer \
               methods optimizer_stream program scopes snap types
 helpers := dump.c expr_dump.c block_dump.c program_dump.c codegen_dump.c snap_dump.c snap_writer.c
 components += optimizer_native
 helpers += native_probe.c
+
+# Load component rules before deriving the test targets and checking coverage.
+include $(sort $(wildcard components/*.mk))
+
 sources := $(addsuffix .c,$(components))
 registered := $(sources) $(components:%=%.h) parser_internal.h block_internal.h \
               $(addprefix tests/,$(sources) $(helpers))
 unregistered := $(filter-out $(registered),$(wildcard *.c *.h tests/*.c))
 ifneq ($(unregistered),)
-$(error Register these files in compiler/Makefile: $(unregistered))
+$(error Register these files in compiler/components/NAME.mk or compiler/Makefile: $(unregistered))
 endif
 tests := $(addprefix test-,$(components) dispatch)
 binaries := $(addprefix $(out)/,$(tests))
@@ -76,9 +86,6 @@ expr_users := $(block_targets) test-codegen codegen-dump
 $(addprefix $(out)/,$(expr_users)): expr.c expr.h
 $(addprefix $(out)/,$(expr_users) test-expr expr-dump): lexer.c lexer.h parser_internal.h
 
-block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
-checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
-stream_deps := $(block_parser) program.c
 $(out)/test-check: $(checker_deps)
 $(out)/test-optimizer_stream: $(stream_deps)
 
