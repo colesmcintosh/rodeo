@@ -2478,7 +2478,7 @@ static void disp_val(FILE *f, RdVal v) {
             fputc('[', f);
             for (int64_t i = 0; i < v.as.list->len; i++) {
                 if (i) fputs(", ", f);
-                disp_val(f, v.as.list->data[i]);
+                disp_val(f, rd_list_get(v, rd_i64(i)));
             }
             fputc(']', f);
             break;
