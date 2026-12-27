@@ -898,15 +898,14 @@ static RdcCheckStatus variant_call(RdcChecker *c, const RdcExpr *call, RdcText n
     return RDC_CHECK_OK;
 }
 
-/* Task callbacks must be bare identifiers. Look up the declaration directly,
+/* Task and sort callbacks must be bare identifiers. Look up the declaration directly,
  * even when a local binding shadows the name. Labels only affect spans. */
-static RdcCheckStatus task_callback(RdcChecker *c, const RdcArg *arg, bool map,
-                                    const RdcTy **fn) {
+static RdcCheckStatus named_callback(RdcChecker *c, const RdcArg *arg, RdcText message,
+                                     RdcText unknown_fix, const RdcTy **fn) {
     *fn = NULL;
     if (!is_ident(arg->value)) return report(c, (RdcDiagnostic){
         .span = argument_span(arg), .code = TEXT("E0248"),
-        .message = map ? TEXT("`task.map` needs a named function")
-                       : TEXT("`task.spawn` needs a named function"),
+        .message = message,
         .fix = TEXT("pass a function name, not a closure")
     });
     RdcText name = arg->value->range.first->as.text;
@@ -914,8 +913,7 @@ static RdcCheckStatus task_callback(RdcChecker *c, const RdcArg *arg, bool map,
     if (!binding || binding->ty->kind != RDC_TY_FN) return report(c, (RdcDiagnostic){
         .span = argument_span(arg), .code = TEXT("E0221"),
         .message = JOIN(c, TEXT("unknown name `"), name, TEXT("`")),
-        .fix = map ? TEXT("declare the function before mapping it")
-                   : TEXT("declare the function before spawning it")
+        .fix = unknown_fix
     });
     *fn = binding->ty;
     return RDC_CHECK_OK;
@@ -930,7 +928,8 @@ static RdcCheckStatus task_spawn(RdcChecker *c, const RdcExpr *call, const RdcTy
         .fix = TEXT("write `task.spawn(work, arg)` with a named function")
     });
     const RdcTy *fn;
-    RdcCheckStatus status = task_callback(c, arg, false, &fn);
+    RdcCheckStatus status = named_callback(c, arg, TEXT("`task.spawn` needs a named function"),
+                                           TEXT("declare the function before spawning it"), &fn);
     if (status != RDC_CHECK_OK || !fn) return status;
     if (fn->as.fn.count != 1) {
         status = report(c, (RdcDiagnostic){
@@ -988,7 +987,8 @@ static RdcCheckStatus task_map(RdcChecker *c, const RdcExpr *call, const RdcTy *
     const RdcTy *list, *fn;
     RdcCheckStatus status = rdc_check_expr(c, arg->value, &list);
     if (status != RDC_CHECK_OK) return status;
-    status = task_callback(c, callback, true, &fn);
+    status = named_callback(c, callback, TEXT("`task.map` needs a named function"),
+                            TEXT("declare the function before mapping it"), &fn);
     if (status != RDC_CHECK_OK || !fn) return status;
     if (list->kind != RDC_TY_LIST) {
         RdcText actual = display(c, list);
@@ -1020,7 +1020,6 @@ static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy
     const RdcExpr *callee = call->as.sequence.base;
     bool field = callee->kind == RDC_EXPR_FIELD;
     const RdcExpr *base = field ? callee->as.inner : callee;
-    RdcText member = field ? callee->range.last->as.text : TEXT("");
     if (is_ident(base)) {
         struct RdcCheckStorage *mark = c->storage;
         RdcText name = base->range.first->as.text;
@@ -1062,7 +1061,6 @@ static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy
         discard_storage(c, mark);
         if (fn) return function_call(c, call, fn->ty, out);
     }
-    if (equal(member, TEXT("sort_by"))) return RDC_CHECK_UNIMPLEMENTED;
     *next = base;
     return RDC_CHECK_OK;
 }
@@ -1156,11 +1154,56 @@ static RdcCheckStatus field_type(RdcChecker *c, const RdcExpr *field, const RdcT
     }, out);
 }
 
+static RdcCheckStatus check_sort_by(RdcChecker *c, const RdcExpr *call, const RdcTy *recv,
+                                    const RdcTy **out) {
+    RdcSpan span = rdc_range_span(call->range);
+    if (recv->kind != RDC_TY_LIST) {
+        *out = &unknown;
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0258"),
+            .message = JOIN(c, TEXT("`"), display(c, recv), TEXT("` has no method `sort_by`")),
+            .fix = TEXT("use `sort_by` on a list")
+        });
+    }
+    *out = &unit;
+    const RdcArg *arg = call->as.sequence.args;
+    if (!arg || arg->next) return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0244"),
+        .message = TEXT("`sort_by` takes one named function"),
+        .fix = TEXT("write `xs.sort_by(key)`")
+    });
+    const RdcTy *fn;
+    RdcCheckStatus status = named_callback(c, arg, TEXT("`sort_by` needs a named function"),
+                                           TEXT("declare the key function before sorting"), &fn);
+    if (status != RDC_CHECK_OK || !fn) return status;
+
+    /* Unlike expect_ty, the parameter check requires exact equality even
+     * for unknown. Both signature errors can occur on the same argument. */
+    RdcText name = arg->value->range.first->as.text;
+    span = argument_span(arg);
+    if (fn->as.fn.count != 1 || !rdc_ty_equal(fn->as.fn.params, recv->as.inner)) {
+        RdcText elem = display(c, recv->as.inner);
+        status = report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0301"),
+            .message = JOIN(c, TEXT("`"), name, TEXT("` must take one "), elem),
+            .fix = JOIN(c, TEXT("write `fn "), name, TEXT("(x: "), elem, TEXT(") -> ...`"))
+        });
+        if (status != RDC_CHECK_OK) return status;
+    }
+    if (!rdc_ty_is_comparable(fn->as.fn.ret)) return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0301"),
+        .message = JOIN(c, TEXT("sort key `"), name, TEXT("` must return an orderable type")),
+        .fix = TEXT("return i64, f64, bool, str, or Duration")
+    });
+    return RDC_CHECK_OK;
+}
+
 static RdcCheckStatus method_call(RdcChecker *c, const RdcExpr *call, const RdcTy *recv,
                                   size_t before, const RdcTy **out) {
     const RdcExpr *field = call->as.sequence.base;
     const RdcExpr *base = field->as.inner;
     RdcText name = field->range.last->as.text;
+    if (equal(name, TEXT("sort_by"))) return check_sort_by(c, call, recv, out);
     RdcMethodSig sig;
     if (rdc_method_sig(recv, name, &sig)) {
         RdcTy fn = {RDC_TY_FN, .as.fn = {sig.params, sig.count, &sig.ret}};
@@ -1209,6 +1252,8 @@ static bool replay_fits(const Frame *stack, size_t depth, size_t count) {
         if (call->kind == RDC_EXPR_FIELD) continue; /* unknown stays unknown */
         if (call->kind != RDC_EXPR_CALL || call->as.sequence.base->kind != RDC_EXPR_FIELD)
             break;
+        /* sort_by diagnoses an unknown receiver without replaying it. */
+        if (equal(call->as.sequence.base->range.last->as.text, TEXT("sort_by"))) break;
         if (added > SIZE_MAX / sizeof(RdcDiagnostic) / 2) return false;
         added *= 2;
     }
