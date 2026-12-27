@@ -29,6 +29,77 @@ def file_stamp(path):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
+def artifacts(cache, backend):
+    if backend == 'legacy':
+        return cache_file(cache, 'rt-*/rodeo_rt.o'), cache_file(cache, '*/a.out')
+    obj = cache_file(cache, 'c1/*/c1-obj-*/rodeo_rt.o')
+    exe = cache_file(cache, 'c1/*/c1-bin-*/a.out')
+    if obj.parent.parent != exe.parent.parent:
+        raise RuntimeError('Mixed toolchain identities')
+    for path in (obj, exe):
+        digest = hashlib.sha256(path.parent.name.encode() + path.read_bytes()).hexdigest()
+        if path.with_name('sha256').read_bytes() != digest.encode():
+            raise RuntimeError(f'Invalid c1 digest for {path}')
+    return obj, exe
+
+
+def seed_object(warm, cache, obj, backend):
+    # c1 requires private ancestors and a key-bound digest. Never seed a hint or lock.
+    seed = cache / obj.relative_to(warm)
+    cache.mkdir(mode=0o700)
+    directory = cache
+    for part in seed.parent.relative_to(cache).parts:
+        directory /= part
+        directory.mkdir(mode=0o700)
+    shutil.copy2(obj, seed)
+    if backend == 'c1':
+        shutil.copy2(obj.with_name('sha256'), seed.with_name('sha256'))
+    return file_stamp(seed)
+
+
+def preflight(ride, root, env, expected):
+    # Only wrap CC for the untimed validation. A wrapper changes compiler identity.
+    log = root / 'events'
+    wrapper = root / 'counter'
+    wrapper.write_text("""#!/bin/sh
+set -eu
+event=other
+for arg do
+    case "$arg" in
+        --version) event=version; break ;;
+        -c) event=compile; break ;;
+        -o) event=link ;;
+    esac
+done
+echo "$event" >> "$EVENTS"
+exec "$REAL_CC" "$@"
+""")
+    wrapper.chmod(0o700)
+    env = env | {'CC': str(wrapper), 'REAL_CC': env.get('CC', 'cc'), 'EVENTS': str(log)}
+    events = {}
+    def run(name, cache, wanted):
+        log.write_bytes(b'')
+        checked(ride, env | {'RODEO_CACHE': str(cache)}, expected)
+        events[name] = log.read_text().splitlines()
+        if events[name] != wanted:
+            raise RuntimeError(f'Unexpected {name} compiler calls: {events[name]}')
+
+    cold = root / 'cold'
+    run('cold', cold, ['version', 'compile', 'link'])
+    backend = 'c1' if (cold / 'c1').is_dir() else 'legacy'
+    obj, exe = artifacts(cold, backend)
+    before = file_stamp(obj), file_stamp(exe)
+    partial = root / 'partial'
+    seed = seed_object(cold, partial, obj, backend)
+    run('runtime_only', partial, ['version', 'link'])
+    if file_stamp(artifacts(partial, backend)[0]) != seed:
+        raise RuntimeError('Seeded object replaced')
+    run('warm', cold, [])
+    if tuple(map(file_stamp, artifacts(cold, backend))) != before:
+        raise RuntimeError('Warm artifacts changed')
+    return {'backend': backend, 'calls': events}
+
+
 def prebuilt_ride(args, work, env, expected):
     rodeo = args.rodeo_bin.resolve(strict=True)
     source = HERE / 'rodeo/hello.rodeo'
@@ -46,11 +117,14 @@ def prebuilt_ride(args, work, env, expected):
     rng = random.Random(5111)
     with tempfile.TemporaryDirectory(prefix='compile-', dir=work) as temp:
         root = pathlib.Path(temp)
+        if args.preflight_only:
+            return {'mode': 'preflight', 'compiler': compiler, 'versions': versions, 'cc': cc,
+                    **preflight(ride, root, env, expected)}
         warm = root / 'primed'
         primed = env | {'RODEO_CACHE': str(warm)}
         checked(ride, primed, expected)
-        obj = cache_file(warm, 'rt-*/rodeo_rt.o')
-        exe = cache_file(warm, '*/a.out')
+        backend = 'c1' if (warm / 'c1').is_dir() else 'legacy'
+        obj, exe = artifacts(warm, backend)
         sizes = {'runtime_object': obj.stat().st_size, 'executable': exe.stat().st_size}
 
         for i in range(args.trials):
@@ -60,14 +134,9 @@ def prebuilt_ride(args, work, env, expected):
                 cache = root / f'{kind}-{i}'
                 trial = env | {'RODEO_CACHE': str(cache)}
                 if kind == 'rodeo_ride_runtime_only':
-                    # Copy only the matching object, never an executable or lock.
-                    seed = cache / obj.relative_to(warm)
-                    seed.parent.mkdir(parents=True)
-                    shutil.copyfile(obj, seed)
-                    before = file_stamp(seed)
+                    before = seed_object(warm, cache, obj, backend)
                 samples[kind].append(timed(ride, trial, expected))
-                runtime = cache_file(cache, 'rt-*/rodeo_rt.o')
-                cache_file(cache, '*/a.out')
+                runtime, _ = artifacts(cache, backend)
                 if kind == 'rodeo_ride_runtime_only' and file_stamp(runtime) != before:
                     raise RuntimeError('Runtime object changed during runtime-only trial')
 
@@ -79,7 +148,7 @@ def prebuilt_ride(args, work, env, expected):
 
     return {
         'timestamp_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        'mode': 'prebuilt', 'compiler': compiler, 'versions': versions, 'cc': cc,
+        'mode': 'prebuilt', 'backend': backend, 'compiler': compiler, 'versions': versions, 'cc': cc,
         'platform': platform.platform(), 'cache_bytes': sizes,
         'workload': 'standalone hello world',
         'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
@@ -96,7 +165,10 @@ def main():
     p.add_argument('--ride-trials', type=int, default=20)
     p.add_argument('--rodeo-bin', type=pathlib.Path, help='only benchmark ride using this executable')
     p.add_argument('--rodeo-source', help='user-supplied origin of --rodeo-bin, e.g. tag or build URL')
+    p.add_argument('--preflight-only', action='store_true', help='verify ride compiler calls without timing')
     a = p.parse_args()
+    if a.preflight_only and a.rodeo_bin is None:
+        p.error('--preflight-only requires --rodeo-bin')
     if a.trials < 1 or a.ride_trials < 1:
         p.error('trial counts must be positive')
     if a.rodeo_source is not None and a.rodeo_bin is None:
@@ -112,6 +184,8 @@ def main():
         result = comparative(a, work, env, expected)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps(result, indent=2) + '\n')
+    if a.preflight_only:
+        return
     for k, v in result['samples'].items():
         print(f'{k}: {statistics.median(v):.2f} ms ({min(v):.2f}–{max(v):.2f})')
 
