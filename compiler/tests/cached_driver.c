@@ -20,6 +20,37 @@
 #define RDC_CACHED_DRIVER_ROUNDS 1
 #endif
 
+#ifdef RDC_CACHED_DRIVER_TRACE
+/* Per-child history separates a normal hint miss from a subsequent error.
+ * No logging or allocation while the competing callers are running. */
+enum { HISTORY = 32 };
+static struct event {
+    const char *caller, *op;
+    int line, error;
+} events[HISTORY];
+static size_t count;
+
+int rdc_trace_int(const char *caller, int line, const char *op, int result) {
+    int saved = errno;
+    events[count++ % HISTORY] = (struct event){caller, op, line, result < 0 ? saved : 0};
+    errno = saved;
+    return result;
+}
+
+void *rdc_trace_ptr(const char *caller, int line, const char *op, void *result) {
+    rdc_trace_int(caller, line, op, result ? 0 : -1);
+    return result;
+}
+
+static void trace_failure(size_t child) {
+    for (size_t n = count > HISTORY ? count - HISTORY : 0; n < count; ++n) {
+        const struct event *e = &events[n % HISTORY];
+        fprintf(stderr, "child %zu op %zu: %s:%d %s errno=%d\n",
+                child, n, e->caller, e->line, e->op, e->error);
+    }
+}
+#endif
+
 static const char program[] =
     "#include \"rodeo_rt.h\"\n#include <signal.h>\n"
     "RdVal rd_fn_main(void) { rd_print(rd_str_static(\"hello\", 5)); return rd_ok(rd_void()); }\n"
@@ -105,6 +136,9 @@ static void concurrent(int root, const RdcCachedInput *in) {
             char c;
             assert(read(gate[0], &c, 1) == 0);
             int fd;
+#ifdef RDC_CACHED_DRIVER_TRACE
+            count = 0;
+#endif
             RdcDriverResult result = rdc_compile_cached(root, in, NULL, &fd);
             if (result.status != RDC_DRIVER_OK) {
                 const char *stage = "unknown";
@@ -120,6 +154,9 @@ static void concurrent(int root, const RdcCachedInput *in) {
                 fprintf(stderr, "concurrent child %zu: %s failed, %s=%d (%s)\n", i, stage,
                         sys ? "errno" : "detail", result.detail,
                         sys ? strerror(result.detail) : "exit code or negative signal");
+#ifdef RDC_CACHED_DRIVER_TRACE
+                trace_failure(i);
+#endif
             }
             assert(result.status == RDC_DRIVER_OK);
             run(fd, NULL, 0, "hello\n");

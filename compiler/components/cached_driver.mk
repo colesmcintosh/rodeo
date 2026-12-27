@@ -1,4 +1,6 @@
 components += cached_driver
+$(out)/test-cached_driver: tests/cached_driver_trace.h
+$(out)/test-cached_driver: CPPFLAGS += -include tests/cached_driver_trace.h
 $(out)/test-cached_driver: driver.c cache.c cache_key.c toolchain.c
 $(out)/test-cached_driver: driver.h cache.h cache_key.h toolchain.h internal/sha256.h
 $(out)/test-cached_driver $(out)/test-driver: internal/driver.h
