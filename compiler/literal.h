@@ -14,7 +14,9 @@ typedef enum {
  * items (NULL for no declarations). Pass fresh output storage. OK returns
  * the literal and REJECTED returns the reference error message. Both own
  * their bytes, including any embedded NUL. Call rdc_formatted_free on either.
- * Other statuses leave out empty. Use the formatter's default C locale. */
+ * Other statuses leave out empty. Use the formatter's default C locale.
+ * Restore in the session's !void context on the same host. Nonfinite f64
+ * values may use f64.parse(...)? after checking the exact result bits. */
 RdcLiteralStatus rdc_literal_of(const RdcSnapVal *value, const RdcTy *type,
                                 const RdcItem *items, RdcFormatted *out);
 

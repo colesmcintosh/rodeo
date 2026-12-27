@@ -91,14 +91,13 @@ fn c_literals_match_reference() {
             "enum E { A B(msg: str) C(n: i64, flag: bool) } struct Row { v: [{str: !E}] }";
         compare(&probe, &data, "x", ty, declarations);
     };
+    // Nonfinite values intentionally use parseable restore expressions.
+    // The C tests exercise their bitwise round trips and rejection paths.
     for number in [
         -0.0,
         f64::from_bits(0xc30c6bf526340002),
         f64::from_bits(1),
         f64::MAX,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NAN,
     ] {
         let mut bytes = vec![2];
         bytes.extend(number.to_le_bytes());
