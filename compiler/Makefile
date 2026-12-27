@@ -8,7 +8,7 @@ runtime = ../crates/rodeo/runtime
 .DEFAULT_GOAL := all
 
 block_parser := lexer.c lexer.h expr.c expr.h parser_internal.h block.c block.h block_internal.h program.h
-checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h
+checker_deps := $(block_parser) diagnostic.c diagnostic.h scopes.c scopes.h types.c types.h methods.c methods.h
 stream_deps := $(block_parser) program.c
 
 # Core suites and their explicitly registered test helpers.

@@ -570,18 +570,22 @@ RdVal rd_list_push(RdVal list, RdVal item) {
     return rd_void();
 }
 
+/* A split list stores RdStr directly. Compare its borrowed byte ranges
+ * with the same ordering as boxed strings, including embedded NULs. */
+static int str_cmp(const void *a, const void *b) {
+    const RdStr *x = a, *y = b;
+    int64_t n = x->len < y->len ? x->len : y->len;
+    int c = n ? memcmp(x->ptr, y->ptr, (size_t)n) : 0;
+    if (c) return c;
+    return x->len < y->len ? -1 : x->len > y->len;
+}
+
 static int rd_val_cmp(RdVal a, RdVal b) {
     if (a.tag == RD_I64 && b.tag == RD_I64) return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
     if (a.tag == RD_F64 && b.tag == RD_F64) return a.as.f < b.as.f ? -1 : a.as.f > b.as.f;
     if (a.tag == RD_BOOL && b.tag == RD_BOOL) return a.as.b < b.as.b ? -1 : a.as.b > b.as.b;
     if (a.tag == RD_DUR && b.tag == RD_DUR) return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
-    if (a.tag == RD_STR && b.tag == RD_STR) {
-        RdStr x = a.as.s, y = b.as.s;
-        int64_t n = x.len < y.len ? x.len : y.len;
-        int c = n ? memcmp(x.ptr, y.ptr, (size_t)n) : 0;
-        if (c) return c;
-        return x.len < y.len ? -1 : x.len > y.len;
-    }
+    if (a.tag == RD_STR && b.tag == RD_STR) return str_cmp(&a.as.s, &b.as.s);
     rd_abort("sort needs orderable values");
     return 0;
 }
@@ -597,15 +601,11 @@ static int i64_cmp(const void *a, const void *b) {
 
 RdVal rd_list_sort(RdVal list) {
     if (list.tag != RD_LIST) rd_abort("sort needs a list");
-    if (list.as.list->elem == 1) {
-        if (list.as.list->len > 1) {
-            qsort(list.as.list->idata, (size_t)list.as.list->len, sizeof(int64_t), i64_cmp);
-        }
-        return rd_void();
-    }
-    if (list.as.list->len > 1) {
-        qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), rd_qsort_cmp);
-    }
+    RdList *l = list.as.list;
+    if (l->len < 2) return rd_void();
+    if (l->elem == 1) qsort(l->idata, (size_t)l->len, sizeof *l->idata, i64_cmp);
+    else if (l->elem == 2) qsort(l->sdata, (size_t)l->len, sizeof *l->sdata, str_cmp);
+    else qsort(l->data, (size_t)l->len, sizeof *l->data, rd_qsort_cmp);
     return rd_void();
 }
 
@@ -1223,12 +1223,33 @@ static RdVal entry_of(const char *path) {
     return entry_vals(path, ok && S_ISREG(st.st_mode), ok && S_ISDIR(st.st_mode), ok ? (int64_t)st.st_size : 0);
 }
 
-static void walk_into(RdVal list, const char *path, int known_dir) {
+/* Keep only entry pointers while walking. Growing a boxed list in the
+ * arena would retain every superseded buffer for the rest of the run. */
+typedef struct {
+    RdStruct **items;
+    size_t len, cap;
+} WalkEntries;
+
+static void walk_push(WalkEntries *entries, RdVal entry) {
+    if (entries->len == entries->cap) {
+        /* The final boxed array must fit rd_alloc_unlocked's ~7u mask.
+         * Its elements are larger than the temporary pointers. */
+        if (entries->cap > (size_t)~7u / sizeof(RdVal) / 2) rd_abort("out of memory");
+        size_t cap = entries->cap ? entries->cap * 2 : 4;
+        RdStruct **items = realloc(entries->items, cap * sizeof(*items));
+        if (!items) rd_abort("out of memory");
+        entries->items = items;
+        entries->cap = cap;
+    }
+    entries->items[entries->len++] = entry.as.st;
+}
+
+static void walk_into(WalkEntries *entries, const char *path, int known_dir) {
     struct stat st;
     int have_stat = stat(path, &st) == 0;
     if (!known_dir) {
-        rd_list_push(
-            list,
+        walk_push(
+            entries,
             entry_vals(
                 path,
                 have_stat && S_ISREG(st.st_mode),
@@ -1238,7 +1259,7 @@ static void walk_into(RdVal list, const char *path, int known_dir) {
         );
         if (!have_stat || !S_ISDIR(st.st_mode)) return;
     } else {
-        rd_list_push(list, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
+        walk_push(entries, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
     }
     DIR *d = opendir(path);
     if (!d) return;
@@ -1249,33 +1270,32 @@ static void walk_into(RdVal list, const char *path, int known_dir) {
         snprintf(child, sizeof child, "%s/%s", path, ent->d_name);
 #ifdef DT_DIR
         if (ent->d_type == DT_DIR) {
-            walk_into(list, child, 1);
+            walk_into(entries, child, 1);
             continue;
         }
         if (ent->d_type == DT_REG) {
             struct stat cst;
             int ok = stat(child, &cst) == 0;
-            rd_list_push(list, entry_vals(child, 1, 0, ok ? (int64_t)cst.st_size : 0));
+            walk_push(entries, entry_vals(child, 1, 0, ok ? (int64_t)cst.st_size : 0));
             continue;
         }
         if (ent->d_type != DT_UNKNOWN) {
             struct stat cst;
             int ok = stat(child, &cst) == 0;
-            rd_list_push(list, entry_vals(child, 0, 0, ok ? (int64_t)cst.st_size : 0));
+            walk_push(entries, entry_vals(child, 0, 0, ok ? (int64_t)cst.st_size : 0));
             continue;
         }
 #endif
-        walk_into(list, child, 0);
+        walk_into(entries, child, 0);
     }
     closedir(d);
 }
 
 static int entry_path_cmp(const void *a, const void *b) {
-    const RdVal *x = (const RdVal *)a;
-    const RdVal *y = (const RdVal *)b;
-    RdVal px = rd_struct_get(*x, "path");
-    RdVal py = rd_struct_get(*y, "path");
-    return strcmp(px.as.s.ptr, py.as.s.ptr);
+    const RdStruct *x = *(RdStruct *const *)a;
+    const RdStruct *y = *(RdStruct *const *)b;
+    /* entry_vals always puts the NUL-terminated path first. */
+    return strcmp(x->fields[0].as.s.ptr, y->fields[0].as.s.ptr);
 }
 
 RdVal rd_fs_walk(RdVal path) {
@@ -1283,9 +1303,20 @@ RdVal rd_fs_walk(RdVal path) {
     struct stat st;
     const char *cp = rd_cstr(p);
     if (stat(cp, &st) != 0) return io_err("cannot walk", cp);
+    WalkEntries entries = {0};
+    walk_into(&entries, cp, S_ISDIR(st.st_mode));
+    qsort(entries.items, entries.len, sizeof(*entries.items), entry_path_cmp);
+
     RdVal list = rd_list_new();
-    walk_into(list, cp, S_ISDIR(st.st_mode));
-    qsort(list.as.list->data, (size_t)list.as.list->len, sizeof(RdVal), entry_path_cmp);
+    RdList *l = list.as.list;
+    l->data = rd_alloc(entries.cap * sizeof(*l->data));
+    l->cap = (int64_t)entries.cap;
+    l->len = (int64_t)entries.len;
+    for (size_t i = 0; i < entries.len; i++) {
+        l->data[i].tag = RD_STRUCT;
+        l->data[i].as.st = entries.items[i];
+    }
+    free(entries.items);
     return rd_ok(list);
 }
 
@@ -1509,6 +1540,37 @@ RdVal rd_http_post_timeout(RdVal url, RdVal body, RdVal timeout) { (void)url; (v
 
 typedef RdVal (*RdFn1)(RdVal);
 
+/* Like the main arena, worker blocks live for the process (SPEC §11).
+ * Results, mutated arguments and unjoined children can all refer to them.
+ * Give a new worker exclusive use of one block's unused tail. Never reset
+ * len or touch existing allocations, even for a scalar task result. */
+static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
+static ArenaBlock *worker_blocks;
+
+static void worker_enter(void) {
+    pthread_mutex_lock(&worker_lock);
+    arena_head = worker_blocks;
+    if (arena_head) {
+        worker_blocks = arena_head->next;
+        arena_head->next = NULL;
+    }
+    pthread_mutex_unlock(&worker_lock);
+}
+
+static void worker_leave(void) {
+    if (arena_head) {
+        ArenaBlock *last = arena_head;
+        while (last->next) last = last->next;
+        pthread_mutex_lock(&worker_lock);
+        last->next = worker_blocks;
+        worker_blocks = arena_head;
+        pthread_mutex_unlock(&worker_lock);
+        arena_head = NULL;
+        arena_last = NULL;
+        arena_last_n = 0;
+    }
+}
+
 typedef struct {
     pthread_t thread;
     RdFn1 fn;
@@ -1519,8 +1581,10 @@ typedef struct {
 
 static void *task_trampoline(void *p) {
     RdTask *t = (RdTask *)p;
+    worker_enter();
     t->result = t->fn(t->arg);
     t->done = 1;
+    worker_leave();
     return NULL;
 }
 
@@ -1553,13 +1617,18 @@ typedef struct {
     atomic_llong next;
 } RdMapJob;
 
-static void *map_worker(void *p) {
-    RdMapJob *job = (RdMapJob *)p;
+static void map_items(RdMapJob *job) {
     for (;;) {
         int64_t i = (int64_t)atomic_fetch_add(&job->next, 1);
         if (i >= job->n) break;
         job->out[i] = job->fn(job->in[i]);
     }
+}
+
+static void *map_worker(void *p) {
+    worker_enter();
+    map_items(p);
+    worker_leave();
     return NULL;
 }
 
@@ -1589,12 +1658,9 @@ RdVal rd_task_map(RdVal list, RdFn1 fn, RdVal workers) {
         if (pthread_create(&threads[i], NULL, map_worker, &job) != 0) break;
         started++;
     }
-    if (started == 0) {
-        map_worker(&job);
-    } else {
-        for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
-        map_worker(&job);
-    }
+    for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
+    /* The fallback runs on the caller's existing arena, possibly nested. */
+    map_items(&job);
     for (int64_t i = 0; i < n; i++) rd_list_push(out, results[i]);
     return out;
 }
@@ -2443,7 +2509,7 @@ static void disp_val(FILE *f, RdVal v) {
             fputc('[', f);
             for (int64_t i = 0; i < v.as.list->len; i++) {
                 if (i) fputs(", ", f);
-                disp_val(f, v.as.list->data[i]);
+                disp_val(f, rd_list_get(v, rd_i64(i)));
             }
             fputc(']', f);
             break;

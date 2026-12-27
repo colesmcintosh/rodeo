@@ -11,9 +11,18 @@ static size_t trim_end(const unsigned char *s, size_t len) {
         while (i && (s[i] & 0xc0) == 0x80) i--;
         unsigned c;
         switch (len - i) {
-            case 1: c = s[i]; break;
-            case 2: c = ((s[i] & 31u) << 6) | (s[i + 1] & 63u); break;
+            /* Before lexing, malformed sequences must never count as
+             * whitespace. Only these lead bytes can begin White_Space. */
+            case 1:
+                if (s[i] >= 0x80) return len;
+                c = s[i];
+                break;
+            case 2:
+                if (s[i] != 0xc2) return len;
+                c = ((s[i] & 31u) << 6) | (s[i + 1] & 63u);
+                break;
             case 3:
+                if (s[i] < 0xe1 || s[i] > 0xe3) return len;
                 c = ((s[i] & 15u) << 12) | ((s[i + 1] & 63u) << 6) | (s[i + 2] & 63u);
                 break;
             default: return len;
@@ -24,6 +33,10 @@ static size_t trim_end(const unsigned char *s, size_t len) {
         len = i;
     }
     return len;
+}
+
+bool rdc_repl_blank(const char *source, size_t len) {
+    return trim_end((const unsigned char *)source, len) == 0;
 }
 
 /* The release parser uses signed 32-bit balances. Unsigned updates give
