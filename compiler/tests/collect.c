@@ -373,12 +373,34 @@ static const char invalid_bodies[] =
     "fn needs() -> [str] { return }\n"
     "fn fails() -> void { return false }\n";
 
+typedef struct {
+    size_t line, col, end_line, end_col;
+    const char *code, *message, *fix, *expected, *actual;
+} ExpectedDiagnostic;
+
+static void check_diagnostics(const char *source, const ExpectedDiagnostic *want, size_t count) {
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, source, CHECK);
+    assert(c.diagnostics.count == count);
+    for (size_t i = 0; i < count; ++i) {
+        const RdcDiagnostic *d = &c.diagnostics.items[i];
+        same(d->file, "test.rd");
+        same(d->code, want[i].code);
+        same(d->message, want[i].message);
+        same(d->fix, want[i].fix);
+        if (want[i].expected) {
+            same(d->expected, want[i].expected);
+            same(d->actual, want[i].actual);
+        } else assert(!d->expected.data && !d->actual.data);
+        assert(d->span.start.line == want[i].line && d->span.start.column == want[i].col);
+        assert(d->span.end.line == want[i].end_line && d->span.end.column == want[i].end_col);
+    }
+    rdc_checker_free(&c);
+}
+
 static void body_diagnostics(void) {
     static const char duplicate[] = "use a different name, or assign with `=` if it is `var`";
-    static const struct {
-        size_t line, col, end_line, end_col;
-        const char *code, *message, *fix, *expected, *actual;
-    } want[] = {
+    static const ExpectedDiagnostic want[] = {
         {2, 1, 10, 2, "E0205", "`main` takes no parameters",
          "use `env.args()` to read command-line arguments", NULL, NULL},
         {2, 1, 10, 2, "E0206", "`main` must return `void` or `!void`",
@@ -408,22 +430,143 @@ static void body_diagnostics(void) {
         {12, 22, 12, 34, "E0210", "void function cannot return bool",
          "remove the return value, or change the function return type", NULL, NULL}
     };
+    check_diagnostics(invalid_bodies, want, COUNT(want));
+}
+
+static const char invalid_loops[] =
+    "// 🐴\n"
+    "fn main() -> !void {\n"
+    "    break\n"
+    "    if 1 { continue } else if \"x\" { break } else { !1 }\n"
+    "    while 1 { break }\n"
+    "    for i: str in false .. !1 where i {\n"
+    "        i = \"x\"\n"
+    "        let i: str = \"x\"\n"
+    "        continue\n"
+    "    }\n"
+    "    for row: i64 in \"x\" { break }\n"
+    "    let values: [str] = []\n"
+    "    for x: bool in values where x { continue }\n"
+    "    continue\n"
+    "}\n";
+
+static void loop_diagnostics(void) {
+    static const char outside[] = "`break`/`continue` used outside a loop";
+    static const char move[] = "move this inside `for` or `while`";
+    static const char negate[] = "change the declared type to `i64`, or convert the ! to `bool`";
+    static const ExpectedDiagnostic want[] = {
+        {3, 5, 3, 10, "E0211", outside, move, NULL, NULL},
+        {4, 5, 4, 56, "E0301", "expected bool, got i64",
+         "change the declared type to `i64`, or convert the if condition to `bool`", "bool", "i64"},
+        {4, 12, 4, 20, "E0211", outside, move, NULL, NULL},
+        {4, 28, 4, 56, "E0301", "expected bool, got str",
+         "change the declared type to `str`, or convert the if condition to `bool`", "bool", "str"},
+        {4, 37, 4, 42, "E0211", outside, move, NULL, NULL},
+        {4, 52, 4, 54, "E0301", "expected bool, got i64", negate, "bool", "i64"},
+        {5, 5, 5, 22, "E0301", "expected bool, got i64",
+         "change the declared type to `i64`, or convert the while condition to `bool`", "bool", "i64"},
+        {6, 28, 6, 30, "E0301", "expected bool, got i64", negate, "bool", "i64"},
+        {6, 25, 6, 30, "E0301", "expected i64, got bool",
+         "change the declared type to `bool`, or convert the range start to `i64`", "i64", "bool"},
+        {6, 25, 6, 30, "E0301", "expected i64, got bool",
+         "change the declared type to `bool`, or convert the range end to `i64`", "i64", "bool"},
+        {6, 5, 10, 6, "E0301", "expected i64, got str",
+         "convert the value with `i64.parse(...)`, or change the declared type to `str`", "i64", "str"},
+        {6, 5, 10, 6, "E0301", "expected bool, got str",
+         "change the declared type to `str`, or convert the where clause to `bool`", "bool", "str"},
+        {7, 9, 7, 10, "E0220", "cannot reassign `let` binding `i`",
+         "declare `i` with `var` if it must be reassigned", NULL, NULL},
+        {8, 9, 8, 25, "E0260", "`i` is already declared in this block",
+         "use a different name, or assign with `=` if it is `var`", NULL, NULL},
+        {11, 5, 11, 34, "E0212", "`for` needs a list, got str",
+         "iterate a `[T]` value, or use `for i: i64 in a..b`", "[T]", "str"},
+        {13, 5, 13, 47, "E0301", "expected bool, got str",
+         "change the declared type to `str`, or convert the loop variable to `bool`", "bool", "str"},
+        {14, 5, 14, 13, "E0211", outside, move, NULL, NULL}
+    };
+    check_diagnostics(invalid_loops, want, COUNT(want));
+}
+
+static const char valid_loops[] =
+    "fn main() -> !void {\n"
+    "var xs: [str] = []\n"
+    "for xs: str in xs where xs != \"\" {\n"
+    "    for xs: str in [xs] { if xs == \"skip\" { continue } }\n"
+    "    while xs.len() > 0 { let xs: bool = true\nif xs { break } }\n"
+    "    if true { let xs: i64 = 1 } else { let xs: bool = false }\n"
+    "    print(xs)\ncontinue\n"
+    "}\n"
+    "xs = []\n"
+    "for i: i64 in 0..xs.len() where i > 0 { if true { break } else { continue } }\n"
+    "for entry: ![str] in [Ok([])] { xs = entry? }\n"
+    "for m: {str: i64} in [{}] { m[\"ok\"] = 1 }\n"
+    "}\n";
+
+static void control_flow(void) {
     RdcChecker c = {.file = TEXT("test.rd")};
-    check(&c, invalid_bodies, CHECK);
-    assert(c.diagnostics.count == COUNT(want));
-    for (size_t i = 0; i < COUNT(want); ++i) {
-        const RdcDiagnostic *d = &c.diagnostics.items[i];
-        same(d->file, "test.rd");
-        same(d->code, want[i].code);
-        same(d->message, want[i].message);
-        same(d->fix, want[i].fix);
-        if (want[i].expected) {
-            same(d->expected, want[i].expected);
-            same(d->actual, want[i].actual);
-        } else assert(!d->expected.data && !d->actual.data);
-        assert(d->span.start.line == want[i].line && d->span.start.column == want[i].col);
-        assert(d->span.end.line == want[i].end_line && d->span.end.column == want[i].end_col);
+    check(&c, valid_loops, CHECK);
+    assert(!c.diagnostics.count);
+    check(&c, "fn main() -> void { if true { let x: bool = true } else { x = 1 }\n"
+              "for i: i64 in 0..1 { break }\ni = 2\nwhile true { continue }\ncontinue }\n"
+              "fn next() -> void { break }", CHECK);
+    assert(c.diagnostics.count == 4);
+    same(c.diagnostics.items[0].message, "unknown name `x`");
+    same(c.diagnostics.items[1].message, "unknown name `i`");
+    same(c.diagnostics.items[2].code, "E0211");
+    same(c.diagnostics.items[3].code, "E0211");
+    check(&c, "fn main() -> void {}\n"
+              "fn a() -> i64 { if true { return 1 } else if false { return 2 } }\n"
+              "fn b() -> i64 { while true { return 1 } }\n"
+              "fn c() -> i64 { for n: i64 in [1] { return n } }\n"
+              "fn d() -> i64 { if true {} else if false { return 2 } else { return 3 } }\n"
+              "fn e(x: bool) -> i64 { if x { return 1 } else if !x { return 2 } "
+              "else { if x { return 3 } else { return 4 } }\nbreak }\n"
+              "fn f() -> i64 { if false {}\nreturn 1\nif true {} }", CHECK);
+    assert(c.diagnostics.count == 5);
+    same(c.diagnostics.items[0].message, "function `a` must return i64");
+    same(c.diagnostics.items[1].message, "function `b` must return i64");
+    same(c.diagnostics.items[2].message, "function `c` must return i64");
+    same(c.diagnostics.items[3].message, "function `d` must return i64");
+    same(c.diagnostics.items[4].code, "E0211");
+    check(&c, "fn main() -> !void { [1].get(0)\nif true { Ok(1) }\n"
+              "while false { Ok(1) }\nfor i: i64 in [] { Ok(i) } }", REPL);
+    assert(c.diagnostics.count == 3);
+    for (size_t i = 0; i < 3; ++i) same(c.diagnostics.items[i].code, "E0213");
+    display(c.last_expr_ty, "!i64");
+    rdc_checker_free(&c);
+}
+
+static void deep_control(void) {
+    enum { chain = 10000, depth = 240 };
+    static char source[32 * chain + 128] = "fn main() -> void {}\nfn f() -> i64 { ";
+    RdcChecker c = {0};
+    char *p = source + strlen(source);
+    const char branch[] = "if true { return 1 } else ";
+    for (size_t i = 0; i < chain; ++i) {
+        memcpy(p, branch, sizeof branch - 1);
+        p += sizeof branch - 1;
     }
+    strcpy(p, "{ return 2 } }");
+    check(&c, source, CHECK);
+    assert(!c.diagnostics.count);
+    strcpy(p, "{} }");
+    check(&c, source, CHECK);
+    assert(c.diagnostics.count == 1);
+    same(c.diagnostics.items[0].code, "E0208");
+
+    strcpy(source, "fn main() -> void { ");
+    p = source + strlen(source);
+    const char loop[] = "for x: i64 in [] where x > 0 { ";
+    for (size_t i = 0; i < depth; ++i) {
+        memcpy(p, loop, sizeof loop - 1);
+        p += sizeof loop - 1;
+    }
+    strcpy(p, "continue");
+    p += strlen(p);
+    memset(p, '}', depth + 1);
+    p[depth + 1] = 0;
+    check(&c, source, CHECK);
+    assert(!c.diagnostics.count);
     rdc_checker_free(&c);
 }
 
@@ -445,8 +588,9 @@ static void repl_and_unsupported(void) {
     assert(rdc_check_program(&c, &recovered, false) == RDC_CHECK_UNIMPLEMENTED);
     assert(c.last_expr_ty == saved && c.diagnostics.count == 1);
     const char *unsupported[] = {
-        "if true {}", "while false {}", "for i: i64 in 1..2 {}", "match true { true => 1 }",
-        "break", "continue", "print(\"{x}\")", "task.spawn(f, 1)", "task.map(xs, f)",
+        "if true {} else if false { task.join(h) }", "while false { print(\"{x}\") }",
+        "for i: i64 in 1..2 where task.join(h) {}", "for x: i64 in [] { [1].sort_by(f) }",
+        "match true { true => 1 }", "print(\"{x}\")", "task.spawn(f, 1)", "task.map(xs, f)",
         "task.join(h)", "[1].sort_by(f)"
     };
     for (size_t i = 0; i < COUNT(unsupported); ++i) {
@@ -569,11 +713,16 @@ int main(void) {
     wide_payload();
     bodies();
     body_diagnostics();
+    loop_diagnostics();
+    control_flow();
+    deep_control();
     repl_and_unsupported();
     large_body();
 #ifdef RDC_TEST_ALLOC
     failures();
     body_failures(invalid_bodies, false, 15);
+    body_failures(invalid_loops, false, 17);
+    body_failures(valid_loops, false, 0);
     body_failures("fn only(a: i64) -> ![str] { a = false }", false, 4);
     body_failures("fn main() -> !void {\n"
                   "let xs: [[str]] = []\nvar m: {str: [str]} = {}\n"

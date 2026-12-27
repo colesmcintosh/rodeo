@@ -1357,10 +1357,105 @@ static RdcCheckStatus check_return(RdcChecker *c, const RdcExpr *value, RdcSpan 
     return rdc_expect_ty(c, span, expected, actual, TEXT("return"));
 }
 
-static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, bool repl_main) {
+/* Pass the enclosing context by value so exiting a nested block, including
+ * on failure, restores the caller's loop and REPL rules. */
+typedef struct {
+    bool repl_main, in_loop;
+} BlockContext;
+
+static RdcCheckStatus check_block(RdcChecker *c, const RdcBlock *block, bool new_scope,
+                                  BlockContext context, bool *returns);
+
+static RdcCheckStatus check_if(RdcChecker *c, const RdcStmt *stmt, BlockContext context,
+                               bool *returns) {
+    /* The parser bounds block depth but allows unbounded else-if chains. */
+    bool all = true;
+    for (;;) {
+        RdcCheckStatus status = check_value(c, stmt->as.control.condition,
+                                            rdc_range_span(stmt->range), &boolean,
+                                            TEXT("if condition"));
+        if (status != RDC_CHECK_OK) return status;
+        bool branch;
+        status = check_block(c, stmt->as.control.body, true, context, &branch);
+        if (status != RDC_CHECK_OK) return status;
+        all = all && branch;
+        if (stmt->as.control.else_if) {
+            stmt = stmt->as.control.else_if;
+            continue;
+        }
+        if (!stmt->as.control.otherwise) {
+            *returns = false;
+            return RDC_CHECK_OK;
+        }
+        status = check_block(c, stmt->as.control.otherwise, true, context, &branch);
+        if (status == RDC_CHECK_OK) *returns = all && branch;
+        return status;
+    }
+}
+
+static RdcCheckStatus check_iterator(RdcChecker *c, const RdcStmt *stmt, const RdcTy *ty) {
+    const RdcExpr *iter = stmt->as.loop.iter, *end = stmt->as.loop.end;
+    RdcSpan span = rdc_range_span(stmt->range);
+    const RdcTy *actual;
+    if (end) {
+        /* As in ForIter::Range, both diagnostics cover the dots through
+         * the end expression. Check both expressions before mismatches. */
+        RdcSpan range = rdc_range_span((RdcRange){iter->range.last + 1, end->range.last});
+        const RdcTy *limit;
+        RdcCheckStatus status = rdc_check_expr_expected(c, iter, &integer, &actual);
+        if (status != RDC_CHECK_OK) return status;
+        status = rdc_check_expr_expected(c, end, &integer, &limit);
+        if (status != RDC_CHECK_OK) return status;
+        status = rdc_expect_ty(c, range, &integer, actual, TEXT("range start"));
+        if (status != RDC_CHECK_OK) return status;
+        status = rdc_expect_ty(c, range, &integer, limit, TEXT("range end"));
+        if (status != RDC_CHECK_OK) return status;
+        return rdc_expect_ty(c, span, &integer, ty, TEXT("range loop variable"));
+    }
+    const RdcTy list = {RDC_TY_LIST, .as.inner = ty};
+    RdcCheckStatus status = rdc_check_expr_expected(c, iter, &list, &actual);
+    if (status != RDC_CHECK_OK) return status;
+    if (actual->kind == RDC_TY_LIST)
+        return rdc_expect_ty(c, span, ty, actual->as.inner, TEXT("loop variable"));
+    RdcText name = display(c, actual);
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0212"), .expected = TEXT("[T]"), .actual = name,
+        .message = JOIN(c, TEXT("`for` needs a list, got "), name),
+        .fix = TEXT("iterate a `[T]` value, or use `for i: i64 in a..b`")
+    });
+}
+
+static RdcCheckStatus check_for(RdcChecker *c, const RdcStmt *stmt, BlockContext context) {
+    const RdcTy *ty;
+    RdcCheckStatus status = resolve_type(c, stmt->as.loop.type, &ty);
+    if (status != RDC_CHECK_OK) return status;
+    struct RdcCheckType *mark = c->types;
+    status = check_iterator(c, stmt, ty);
+    discard_types(c, mark);
+    if (status != RDC_CHECK_OK) return status;
+
+    /* The iterator sees the enclosing scope. The filter and body share
+     * a single scope with the immutable loop variable. */
+    if (!rdc_scopes_push(&c->scopes)) return RDC_CHECK_NO_MEMORY;
+    RdcSpan span = rdc_range_span(stmt->range);
+    status = declare_local(c, stmt->as.loop.name->as.text, ty, false, span);
+    if (status == RDC_CHECK_OK && stmt->as.loop.filter)
+        status = check_value(c, stmt->as.loop.filter, span, &boolean, TEXT("where clause"));
+    if (status == RDC_CHECK_OK) {
+        context.in_loop = true;
+        bool ignored;
+        status = check_block(c, stmt->as.loop.body, false, context, &ignored);
+    }
+    rdc_scopes_pop(&c->scopes);
+    return status;
+}
+
+static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, BlockContext context,
+                                 bool *returns) {
     RdcSpan span = rdc_range_span(stmt->range);
     const RdcTy *ty;
     RdcCheckStatus status;
+    *returns = false;
     switch (stmt->kind) {
     case RDC_STMT_LET:
     case RDC_STMT_VAR:
@@ -1375,11 +1470,31 @@ static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, bool repl_m
         if (status != RDC_CHECK_OK) return status;
         return check_value(c, stmt->as.assign.value, span, ty, TEXT("assignment"));
     case RDC_STMT_RETURN:
+        *returns = true;
         return check_return(c, stmt->as.expr, span);
+    case RDC_STMT_BREAK:
+    case RDC_STMT_CONTINUE:
+        if (context.in_loop) return RDC_CHECK_OK;
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0211"),
+            .message = TEXT("`break`/`continue` used outside a loop"),
+            .fix = TEXT("move this inside `for` or `while`")
+        });
+    case RDC_STMT_IF:
+        return check_if(c, stmt, context, returns);
+    case RDC_STMT_WHILE: {
+        status = check_value(c, stmt->as.control.condition, span, &boolean, TEXT("while condition"));
+        if (status != RDC_CHECK_OK) return status;
+        context.in_loop = true;
+        bool ignored;
+        return check_block(c, stmt->as.control.body, true, context, &ignored);
+    }
+    case RDC_STMT_FOR:
+        return check_for(c, stmt, context);
     case RDC_STMT_EXPR:
         status = rdc_check_expr(c, stmt->as.expr, &ty);
         if (status != RDC_CHECK_OK) return status;
-        if (repl_main && !c->scopes.depth) c->last_expr_ty = ty;
+        if (context.repl_main && !c->scopes.depth) c->last_expr_ty = ty;
         else if (rdc_ty_is_result(ty)) return report(c, (RdcDiagnostic){
             .span = span, .code = TEXT("E0213"),
             .message = JOIN(c, TEXT("unused `"), display(c, ty), TEXT("` value")),
@@ -1392,16 +1507,16 @@ static RdcCheckStatus check_stmt(RdcChecker *c, const RdcStmt *stmt, bool repl_m
 }
 
 static RdcCheckStatus check_block(RdcChecker *c, const RdcBlock *block, bool new_scope,
-                                  bool repl_main, bool *returns) {
+                                  BlockContext context, bool *returns) {
     if (new_scope && !rdc_scopes_push(&c->scopes)) return RDC_CHECK_NO_MEMORY;
     RdcCheckStatus status = RDC_CHECK_OK;
     *returns = false;
     for (const RdcStmt *s = block->statements; s; s = s->next) {
-        status = check_stmt(c, s, repl_main);
+        bool statement_returns;
+        status = check_stmt(c, s, context, &statement_returns);
         if (status != RDC_CHECK_OK) break;
-        /* For straight-line blocks, any return suffices. Keep checking
-         * subsequent statements even when they are unreachable. */
-        if (s->kind == RDC_STMT_RETURN) *returns = true;
+        /* Keep checking even after a statement that always returns. */
+        if (statement_returns) *returns = true;
     }
     if (new_scope) rdc_scopes_pop(&c->scopes);
     return status;
@@ -1421,7 +1536,7 @@ static RdcCheckStatus check_fn(RdcChecker *c, const RdcItem *fn, bool repl_main)
     }
     const RdcBlock *body = fn->as.function.body;
     bool returns;
-    status = check_block(c, body, false, repl_main, &returns);
+    status = check_block(c, body, false, (BlockContext){.repl_main = repl_main}, &returns);
     if (status != RDC_CHECK_OK || returns || implicit_return(c->current_ret)) return status;
     RdcText ret = display(c, c->current_ret);
     return report(c, (RdcDiagnostic){
