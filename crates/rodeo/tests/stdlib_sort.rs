@@ -45,6 +45,35 @@ fn main() -> !void {
 }
 
 #[test]
+fn plain_sort_handles_split_storage_and_aliases() {
+    let output = ride(
+        "split-sort.rodeo",
+        r#"
+fn main() -> void {
+    let original: str = "z,ab,,a,é,a"
+    let parts: [str] = original.split(",")
+    let alias: [str] = parts
+    parts.sort()
+    print(alias[1])
+    alias[0] = "b"
+    alias.sort()
+    print(parts.join(":"))
+    print(original)
+    let rows: [str] = "z\na\n".lines()
+    rows.sort()
+    print(rows.join(":"))
+}
+"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        output.stdout,
+        "a\na:a:ab:b:z:é\nz,ab,,a,é,a\na:z\n".as_bytes()
+    );
+}
+
+#[test]
 fn type_name_used_as_value_suggests_conversion() {
     let output = ride(
         "typename.rodeo",
