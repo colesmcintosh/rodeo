@@ -14,6 +14,7 @@ static const RdcTy unit = {.kind = RDC_TY_VOID};
 static const RdcTy error_type = {.kind = RDC_TY_ERROR};
 static const RdcTy unknown = {.kind = RDC_TY_UNKNOWN};
 static const RdcTy unknown_result = {RDC_TY_RESULT, .as.inner = &unknown};
+static const RdcTy unknown_handle = {RDC_TY_HANDLE, .as.inner = &unknown};
 
 #define TEXT(s) ((RdcText){s, sizeof(s) - 1})
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -897,6 +898,121 @@ static RdcCheckStatus variant_call(RdcChecker *c, const RdcExpr *call, RdcText n
     return RDC_CHECK_OK;
 }
 
+/* Task callbacks must be bare identifiers. Look up the declaration directly,
+ * even when a local binding shadows the name. Labels only affect spans. */
+static RdcCheckStatus task_callback(RdcChecker *c, const RdcArg *arg, bool map,
+                                    const RdcTy **fn) {
+    *fn = NULL;
+    if (!is_ident(arg->value)) return report(c, (RdcDiagnostic){
+        .span = argument_span(arg), .code = TEXT("E0248"),
+        .message = map ? TEXT("`task.map` needs a named function")
+                       : TEXT("`task.spawn` needs a named function"),
+        .fix = TEXT("pass a function name, not a closure")
+    });
+    RdcText name = arg->value->range.first->as.text;
+    const RdcBinding *binding = rdc_scopes_lookup(&c->functions, name);
+    if (!binding || binding->ty->kind != RDC_TY_FN) return report(c, (RdcDiagnostic){
+        .span = argument_span(arg), .code = TEXT("E0221"),
+        .message = JOIN(c, TEXT("unknown name `"), name, TEXT("`")),
+        .fix = map ? TEXT("declare the function before mapping it")
+                   : TEXT("declare the function before spawning it")
+    });
+    *fn = binding->ty;
+    return RDC_CHECK_OK;
+}
+
+static RdcCheckStatus task_spawn(RdcChecker *c, const RdcExpr *call, const RdcTy **out) {
+    const RdcArg *arg = call->as.sequence.args;
+    *out = &unknown_handle;
+    if (argument_count(call) != 2) return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(call->range), .code = TEXT("E0247"),
+        .message = TEXT("`task.spawn` takes a function and one argument"),
+        .fix = TEXT("write `task.spawn(work, arg)` with a named function")
+    });
+    const RdcTy *fn;
+    RdcCheckStatus status = task_callback(c, arg, false, &fn);
+    if (status != RDC_CHECK_OK || !fn) return status;
+    if (fn->as.fn.count != 1) {
+        status = report(c, (RdcDiagnostic){
+            .span = argument_span(arg), .code = TEXT("E0249"),
+            .message = JOIN(c, TEXT("`"), arg->value->range.first->as.text,
+                            TEXT("` must take exactly one argument to be spawned")),
+            .fix = TEXT("give the function a single parameter")
+        });
+    } else {
+        status = check_argument(c, arg->next, fn->as.fn.params, TEXT("task argument"));
+    }
+    if (status != RDC_CHECK_OK) return status;
+    return save_type(c, (RdcTy){RDC_TY_HANDLE, .as.inner = fn->as.fn.ret}, out);
+}
+
+static RdcCheckStatus task_join(RdcChecker *c, const RdcExpr *call, const RdcTy **out) {
+    const RdcArg *arg = call->as.sequence.args;
+    RdcSpan span = rdc_range_span(call->range);
+    *out = &unknown;
+    if (!arg || arg->next) return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0242"), .message = TEXT("`task.join` takes one handle"),
+        .fix = TEXT("write `task.join(h)`")
+    });
+    const RdcTy *ty;
+    RdcCheckStatus status = rdc_check_expr(c, arg->value, &ty);
+    if (status != RDC_CHECK_OK) return status;
+    if (ty->kind == RDC_TY_HANDLE) {
+        *out = ty->as.inner;
+        return RDC_CHECK_OK;
+    }
+    RdcText actual = display(c, ty);
+    return report(c, (RdcDiagnostic){
+        .span = span, .code = TEXT("E0243"), .expected = TEXT("task.Handle<T>"), .actual = actual,
+        .message = JOIN(c, TEXT("`task.join` needs a handle, got "), actual),
+        .fix = TEXT("pass the value returned by `task.spawn`")
+    });
+}
+
+static RdcCheckStatus task_map(RdcChecker *c, const RdcExpr *call, const RdcTy **out) {
+    const RdcArg *arg = call->as.sequence.args;
+    size_t n = argument_count(call);
+    *out = &unknown;
+    if (n != 2 && n != 3) return report(c, (RdcDiagnostic){
+        .span = rdc_range_span(call->range), .code = TEXT("E0250"),
+        .message = TEXT("`task.map` takes a list, a function, and an optional worker count"),
+        .fix = TEXT("write `task.map(xs, work)` or `task.map(xs, work, workers)`")
+    });
+    /* Check workers first, then infer the list without a hint. Only a known
+     * callback triggers the list and parameter checks. */
+    const RdcArg *callback = arg->next;
+    if (callback->next) {
+        RdcCheckStatus status = check_argument(c, callback->next, &integer, TEXT("task.map workers"));
+        if (status != RDC_CHECK_OK) return status;
+    }
+    const RdcTy *list, *fn;
+    RdcCheckStatus status = rdc_check_expr(c, arg->value, &list);
+    if (status != RDC_CHECK_OK) return status;
+    status = task_callback(c, callback, true, &fn);
+    if (status != RDC_CHECK_OK || !fn) return status;
+    if (list->kind != RDC_TY_LIST) {
+        RdcText actual = display(c, list);
+        return report(c, (RdcDiagnostic){
+            .span = argument_span(arg), .code = TEXT("E0251"), .expected = TEXT("[T]"),
+            .actual = actual, .message = JOIN(c, TEXT("`task.map` needs a list, got "), actual),
+            .fix = TEXT("pass a `[T]` as the first argument")
+        });
+    }
+    if (fn->as.fn.count != 1) {
+        status = report(c, (RdcDiagnostic){
+            .span = argument_span(callback), .code = TEXT("E0249"),
+            .message = JOIN(c, TEXT("`"), callback->value->range.first->as.text,
+                            TEXT("` must take exactly one argument")),
+            .fix = TEXT("give the function a single parameter")
+        });
+    } else {
+        status = rdc_expect_ty(c, argument_span(arg), fn->as.fn.params, list->as.inner,
+                               TEXT("task.map element"));
+    }
+    if (status != RDC_CHECK_OK) return status;
+    return save_type(c, (RdcTy){RDC_TY_LIST, .as.inner = fn->as.fn.ret}, out);
+}
+
 /* Resolve syntax-directed calls first. Otherwise schedule the callee or
  * receiver on the iterative traversal stack. Only json.parse uses type args. */
 static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy *expected,
@@ -918,9 +1034,18 @@ static RdcCheckStatus begin_call(RdcChecker *c, const RdcExpr *call, const RdcTy
         }
         if (equal(name, TEXT("Ok")) || equal(name, TEXT("Err")))
             return result_call(c, call, equal(name, TEXT("Ok")), expected, out);
-        if (equal(name, TEXT("task.spawn")) || equal(name, TEXT("task.map")) ||
-            equal(name, TEXT("task.join")))
-            return RDC_CHECK_UNIMPLEMENTED;
+        if (equal(name, TEXT("task.spawn"))) {
+            discard_storage(c, mark);
+            return task_spawn(c, call, out);
+        }
+        if (equal(name, TEXT("task.join"))) {
+            discard_storage(c, mark);
+            return task_join(c, call, out);
+        }
+        if (equal(name, TEXT("task.map"))) {
+            discard_storage(c, mark);
+            return task_map(c, call, out);
+        }
         if (equal(name, TEXT("str")) || equal(name, TEXT("json.stringify"))) {
             discard_storage(c, mark);
             return string_call(c, call, field, out);
@@ -1182,7 +1307,6 @@ RdcCheckStatus rdc_check_expr_expected(RdcChecker *c, const RdcExpr *expr,
 /* Declaration collection follows Checker::collect. These seven signatures
  * supplement the ordinary library registry even though calls are special. */
 static const RdcTy unknown_pair[] = {{.kind = RDC_TY_UNKNOWN}, {.kind = RDC_TY_UNKNOWN}};
-static const RdcTy unknown_handle = {RDC_TY_HANDLE, .as.inner = &unknown};
 
 #define SPECIAL(name, params, n, ret) \
     {{name, sizeof(name) - 1}, {RDC_TY_FN, .as.fn = {params, n, ret}}}

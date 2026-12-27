@@ -103,9 +103,9 @@ static void builtins(void) {
     display(signature(&c, "Ok"), "fn(unknown) -> !unknown");
     display(signature(&c, "Err"), "fn(Error) -> !unknown");
     expr(&c, "fs.walk(\".\")", "![fs.Entry]");
-    expr(&c, "task.spawn(f, 1)", NULL);
-    expr(&c, "task.map(f, [])", NULL);
-    expr(&c, "task.join(x)", NULL);
+    expr(&c, "task.spawn(print, \"x\")", "task.Handle<void>");
+    expr(&c, "task.map([1], str)", "[str]");
+    expr(&c, "task.join(task.spawn(Error, \"x\"))", "Error");
     expr(&c, "[1].sort_by(f)", NULL);
     assert(!c.diagnostics.count);
 
@@ -816,6 +816,116 @@ static void interpolation(void) {
     check_diagnostics(invalid_interp, want, COUNT(want));
 }
 
+static const char valid_tasks[] =
+    "struct Row { name: str }\n"
+    "fn fetch(x: i64) -> !Row { return Row { name: str(x) } }\n"
+    "fn run(n: i64) -> task.Handle<!Row> { return task.spawn(fetch, n) }\n"
+    "fn groups(x: [Row]) -> ![Row] { return Ok(x) }\n"
+    "fn main() -> !void {\n"
+    "    let task: i64 = 1\n"
+    "    let fetch: bool = false\n"
+    "    let handle: task.Handle<!Row> = task.spawn<Unused>(work: fetch, arg: task)\n"
+    "    let row: Row = task.join(h: handle)?\n"
+    "    let rows: [!Row] = task.map(input: [1], work: fetch, workers: 0)\n"
+    "    let handles: [task.Handle<!Row>] = task.map([1,2], run, -1)\n"
+    "    let result: ![Row] = task.join(task.spawn(groups, []))\n"
+    "    let nested: task.Handle<task.Handle<!Row>> = task.spawn(run, 1)\n"
+    "    print(\"{task.join(task.join(nested))?.name}\")\n"
+    "    for h: task.Handle<!Row> in handles { print(task.join(h)?.name) }\n"
+    "    match task.join(handle) { Ok(x: Row) => print(x.name), Err(e: Error) => print(e.msg) }\n"
+    "}\n";
+
+static const char invalid_tasks[] =
+    "// 🐴\n"
+    "fn work(n: i64) -> !i64 { return n }\n"
+    "fn pair(a: i64, b: bool) -> str { return \"a\" }\n"
+    "fn main() -> void {\n"
+    "    task.spawn(bad: !1)\n"
+    "    task.spawn(work: (work), arg: !1)\n"
+    "    task.spawn(work: missing_callback, arg: !1)\n"
+    "    let h: task.Handle<str> = task.spawn(pair, !1)\n"
+    "    let a: task.Handle<i64> = task.spawn(work, arg: false)\n"
+    "    task.join(never_called, !1)\n"
+    "    task.join(x: false)\n"
+    "    task.join(task.spawn(work, 1))\n"
+    "    task.map(!1)\n"
+    "    task.map(xs: [!1], work: pair, workers: false)\n"
+    "    task.map(xs: 1, work: pair)\n"
+    "    task.map(xs: false, work: missing_callback, workers: \"two\")\n"
+    "    task.map(xs: [1], work: fs.read)\n"
+    "    task.map(xs: [false], work: work, workers: 1)\n"
+    "    task.join(no_handle_name)\n"
+    "}\n";
+
+static void tasks(void) {
+    static const ExpectedDiagnostic want[] = {
+        {5, 5, 5, 24, "E0247", "`task.spawn` takes a function and one argument",
+         "write `task.spawn(work, arg)` with a named function", NULL, NULL},
+        {6, 16, 6, 28, "E0248", "`task.spawn` needs a named function",
+         "pass a function name, not a closure", NULL, NULL},
+        {7, 16, 7, 38, "E0221", "unknown name `missing_callback`",
+         "declare the function before spawning it", NULL, NULL},
+        {8, 42, 8, 46, "E0249", "`pair` must take exactly one argument to be spawned",
+         "give the function a single parameter", NULL, NULL},
+        {9, 48, 9, 58, "E0301", "expected i64, got bool",
+         "change the declared type to `bool`, or convert the task argument to `i64`", "i64", "bool"},
+        {9, 5, 9, 59, "E0301", "expected task.Handle<i64>, got task.Handle<!i64>",
+         "change the declared type to `task.Handle<!i64>`, or convert the binding to `task.Handle<i64>`",
+         "task.Handle<i64>", "task.Handle<!i64>"},
+        {10, 5, 10, 32, "E0242", "`task.join` takes one handle",
+         "write `task.join(h)`", NULL, NULL},
+        {11, 5, 11, 24, "E0243", "`task.join` needs a handle, got bool",
+         "pass the value returned by `task.spawn`", "task.Handle<T>", "bool"},
+        {12, 5, 12, 35, "E0213", "unused `!i64` value",
+         "consume it with `?`, `match`, or `return`", NULL, NULL},
+        {13, 5, 13, 17, "E0250", "`task.map` takes a list, a function, and an optional worker count",
+         "write `task.map(xs, work)` or `task.map(xs, work, workers)`", NULL, NULL},
+        {14, 36, 14, 50, "E0301", "expected i64, got bool",
+         "change the declared type to `bool`, or convert the task.map workers to `i64`",
+         "i64", "bool"},
+        /* The unhinted list checks its first element twice before CLI deduplication. */
+        {14, 19, 14, 21, "E0301", "expected bool, got i64",
+         "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64"},
+        {14, 19, 14, 21, "E0301", "expected bool, got i64",
+         "change the declared type to `i64`, or convert the ! to `bool`", "bool", "i64"},
+        {14, 24, 14, 34, "E0249", "`pair` must take exactly one argument",
+         "give the function a single parameter", NULL, NULL},
+        {15, 14, 15, 19, "E0251", "`task.map` needs a list, got i64",
+         "pass a `[T]` as the first argument", "[T]", "i64"},
+        {16, 49, 16, 63, "E0301", "expected i64, got str",
+         "convert the value with `i64.parse(...)`, or change the declared type to `str`",
+         "i64", "str"},
+        {16, 25, 16, 47, "E0221", "unknown name `missing_callback`",
+         "declare the function before mapping it", NULL, NULL},
+        {17, 23, 17, 36, "E0248", "`task.map` needs a named function",
+         "pass a function name, not a closure", NULL, NULL},
+        {18, 14, 18, 25, "E0301", "expected i64, got bool",
+         "change the declared type to `bool`, or convert the task.map element to `i64`",
+         "i64", "bool"},
+        {19, 15, 19, 29, "E0221", "unknown name `no_handle_name`",
+         "declare it before use, or check the spelling", NULL, NULL},
+        {19, 5, 19, 30, "E0243", "`task.join` needs a handle, got unknown",
+         "pass the value returned by `task.spawn`", "task.Handle<T>", "unknown"}
+    };
+    RdcChecker c = {.file = TEXT("test.rd")};
+    check(&c, valid_tasks, CHECK);
+    assert(!c.diagnostics.count);
+    expr(&c, "task.map([1], run)", "[task.Handle<!Row>]");
+    expr(&c, "task.join(task.spawn(groups, []))", "![Row]");
+    /* Return type graphs outlive the syntax tree and argument expressions. */
+    check(&c, "struct Data { n: i64 }\n"
+              "fn work(n: i64) -> ![{str: [!Data]}] { return Ok([]) }\n"
+              "fn main() -> !void { task.spawn(work, 1) }", REPL);
+    assert(!c.diagnostics.count);
+    display(c.last_expr_ty, "task.Handle<![{str: [!Data]}]>");
+    expr(&c, "task.join(task.spawn(work, 1))", "![{str: [!Data]}]");
+    expr(&c, "task.map([1], work, 3)", "[![{str: [!Data]}]]");
+    assert(!c.diagnostics.count);
+    display(c.last_expr_ty, "task.Handle<![{str: [!Data]}]>");
+    rdc_checker_free(&c);
+    check_diagnostics(invalid_tasks, want, COUNT(want));
+}
+
 static void repl_and_unsupported(void) {
     const char source[] =
         "struct Row { id: i64 }\nfn main() -> !void {\n"
@@ -834,11 +944,12 @@ static void repl_and_unsupported(void) {
     assert(rdc_check_program(&c, &recovered, false) == RDC_CHECK_UNIMPLEMENTED);
     assert(c.last_expr_ty == saved && c.diagnostics.count == 1);
     const char *unsupported[] = {
-        "if true {} else if false { task.join(h) }", "while false { print(\"{task.join(h)}\") }",
-        "for i: i64 in 1..2 where task.join(h) {}", "for x: i64 in [] { [1].sort_by(f) }",
-        "match true { true => task.join(h) }", "match true { _ => { print(\"{task.map(xs, f)}\") } }",
-        "print(\"{}{[1].sort_by(f)}\")", "task.spawn(f, 1)", "task.map(xs, f)",
-        "task.join(h)", "[1].sort_by(f)"
+        "if true {} else if false { [1].sort_by(f) }", "while false { print(\"{xs.sort_by(f)}\") }",
+        "for i: i64 in 1..2 where [1].sort_by(f) {}", "for x: i64 in [] { [1].sort_by(f) }",
+        "match true { true => [1].sort_by(f) }", "match true { _ => { print(\"{xs.sort_by(f)}\") } }",
+        "print(\"{}{[1].sort_by(f)}\")", "task.spawn(str, [1].sort_by(f))",
+        "task.map([1].sort_by(f), str)", "task.map([1], str, [1].sort_by(f))",
+        "task.join([1].sort_by(f))", "[1].sort_by(f)"
     };
     for (size_t i = 0; i < COUNT(unsupported); ++i) {
         char buf[256];
@@ -967,6 +1078,7 @@ int main(void) {
     matches();
     deep_match();
     interpolation();
+    tasks();
     repl_and_unsupported();
     large_body();
 #ifdef RDC_TEST_ALLOC
@@ -978,6 +1090,8 @@ int main(void) {
     body_failures(valid_match, false, 0);
     body_failures(invalid_interp, false, 16);
     body_failures(valid_interp, false, 0);
+    body_failures(invalid_tasks, false, 21);
+    body_failures(valid_tasks, false, 0);
     body_failures("fn only(a: i64) -> ![str] { a = false }", false, 4);
     body_failures("fn main() -> !void {\n"
                   "let xs: [[str]] = []\nvar m: {str: [str]} = {}\n"
