@@ -8,14 +8,14 @@ fail() {
 }
 
 install_rodeo() (
-    version=0.1.0
+    version=0.1.1
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64)
             target=x86_64-unknown-linux-musl
-            digest=6f4d3a3bcc141d705487fac45146be0e6b40619702365faca819a42ad9e0324b ;;
+            digest=20401dc5bc3092f28bcb9ade8ef113db12395a5121469e99807b26d07035b5ad ;;
         Darwin-arm64)
             target=aarch64-apple-darwin
-            digest=bdc6166846f58b23dcbac8f0d09aba88422ac988f9bec85ff517e5228d20838a ;;
+            digest=068ef049e201e60703d8866d08fc8dc884b4b8066a7b869577cf1369e3558a39 ;;
         *) fail "no binary for this platform. See https://github.com/colesmcintosh/rodeo/blob/main/INSTALL.md#build-from-source" ;;
     esac
 

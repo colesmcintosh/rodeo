@@ -1,6 +1,6 @@
 # Install Rodeo
 
-Use a prebuilt compiler on [Linux x86-64](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-x86_64-unknown-linux-musl.tar.gz) or [Apple silicon macOS](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/rodeo-aarch64-apple-darwin.tar.gz). Neither needs Rust, Cargo, or a checkout.
+Use a prebuilt compiler on [Linux x86-64](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.1/rodeo-x86_64-unknown-linux-musl.tar.gz) or [Apple silicon macOS](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.1/rodeo-aarch64-apple-darwin.tar.gz). Neither needs Rust, Cargo, or a checkout.
 
 ## Quick install
 
@@ -32,7 +32,7 @@ You can run the resulting program without Rodeo, Rust, or the C compiler on a co
 
 ## Manual download
 
-Download your archive and [SHA256SUMS](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.0/SHA256SUMS) into a fresh directory. The Linux compiler is static. The macOS executable is ad hoc signed and has no Apple notarization. If your device blocks it, follow your organization's software policy or use the source build.
+Download your archive and [SHA256SUMS](https://github.com/colesmcintosh/rodeo/releases/download/v0.1.1/SHA256SUMS) into a fresh directory. The Linux compiler is static. The macOS executable is ad hoc signed and has no Apple notarization. If your device blocks it, follow your organization's software policy or use the source build.
 
 ```sh
 # Linux x86-64
