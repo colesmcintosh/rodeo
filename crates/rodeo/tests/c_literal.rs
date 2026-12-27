@@ -118,7 +118,10 @@ fn c_literals_match_reference() {
     check("Error", &record(8, "ignored", &[("msg", &text)]));
     check("!i64", &record(11, "Error", &[("code", &text)]));
     check("!i64", &record(8, "Error", &[("code", &text)]));
-    check("fs.Entry", &record(8, "", &[("is_dir", flag), ("size", int)]));
+    check(
+        "fs.Entry",
+        &record(8, "", &[("is_dir", flag), ("size", int)]),
+    );
     check("proc.Output", &record(8, "", &[("stderr", &text)]));
     check("http.Response", &record(8, "", &[("ok", flag)]));
     check("Row", &record(8, "", &[("missing", &text)]));
