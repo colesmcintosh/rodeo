@@ -29,9 +29,13 @@ failures leave the output empty. A nested error discards any partial literal.
 - Snapshot strings escape braces directly. Lexer tokens instead use bytes
   1 and 2 for escaped braces. The formatter shares the output buffer,
   decimal conversion and escaping logic while keeping those inputs distinct.
-- The reference can emit text that will not parse back, including `NaN.0`,
-  `inf.0` and `-9223372036854775808`. The last case exceeds the lexer's
-  positive integer range before unary negation. Preserve those spellings.
+- For `i64` values and map keys, restore the minimum as
+  `(-9223372036854775807 - 1)`. The reference writes `-9223372036854775808`.
+  Its positive magnitude exceeds the lexer's range before unary negation.
+  The frozen REPL can silently restore zero or reject an enclosing list
+  with `E0301`. The grouped subtraction is a single expression of type
+  `i64` in every enclosing context. Binary snapshot bytes are unchanged.
+  The reference spellings `NaN.0` and `inf.0` still do not round-trip.
 - The decoder's 256-tag safety limit also bounds literal recursion. The
   implicit error struct adds no wire tag. Type traversal is separately
   limited to 256 nodes on a path.
