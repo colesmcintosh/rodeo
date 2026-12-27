@@ -7,7 +7,8 @@
 
 /* Start with {.file = ...}. Populate scopes with locals, variants with
  * nullary variants mapped to their enum type, and functions with collected
- * signatures (including builtins). The latter two use only the root scope.
+ * signatures (including builtins). Use an unknown type in variants to mark
+ * payload constructors as unimplemented. Both tables use only the root scope.
  * Names and types follow scopes.h. Keep file alive until rdc_checker_free. */
 typedef struct {
     RdcText file;
@@ -24,10 +25,11 @@ typedef enum {
 } RdcCheckStatus;
 
 /* Check a parsed expression. OK includes semantic errors, in traversal
- * order, without deduplication. The checker owns inferred collection nodes
- * until rdc_checker_free. Results may also borrow declared and expected type
- * graphs. Keep those immutable and alive while using the result.
- * Unsupported nodes (including interpolation) and allocation failures leave
+ * order, without deduplication. The checker owns inferred collection and
+ * method result nodes until rdc_checker_free. Results may also borrow declared
+ * and expected type graphs. Keep those immutable and alive while using the result.
+ * Unported calls (task helpers, sort_by, json.parse and Ok/Err), standalone
+ * fields, struct literals, interpolation and allocation failures leave
  * out NULL and roll back diagnostics from this call. */
 RdcCheckStatus rdc_check_expr(RdcChecker *checker, const RdcExpr *expr, const RdcTy **out);
 
