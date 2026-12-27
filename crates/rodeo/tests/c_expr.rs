@@ -1,4 +1,4 @@
-//! Test-only oracle for the standalone C parsers.
+//! Test-only oracle for the standalone C parsers and checker.
 use rodeo::ast::{Expr, ExprKind, Type, TypeKind};
 use rodeo::span::Span;
 use std::fmt::Write;
@@ -8,6 +8,8 @@ use std::process::Command;
 
 #[path = "c_expr/block.rs"]
 mod block;
+#[path = "c_expr/check.rs"]
+mod check;
 #[path = "c_expr/program.rs"]
 mod program;
 #[path = "c_expr/repl.rs"]

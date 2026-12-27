@@ -1,5 +1,5 @@
 checker_deps += builtins.c builtins.h program.c
-helpers += collect.c
+helpers += collect.c check_dump.c
 
 .PHONY: test-collect
 test: test-collect
