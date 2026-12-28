@@ -14,7 +14,11 @@ def http_group(arg):
     total=0
     try:
         for i in range(worker,500,8):
-            conn.request('GET',f'/{i}'); res=conn.getresponse(); assert res.status==200; total+=int(res.read())
+            conn.request('GET', f'/{i}')
+            res = conn.getresponse()
+            if res.status != 200:
+                raise RuntimeError(f'GET /{i} returned HTTP {res.status}')
+            total += int(res.read())
     finally: conn.close()
     return total
 
