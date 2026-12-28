@@ -11,6 +11,20 @@ Interactive: `rodeo saddle` keeps a session. Definitions and bindings accumulate
 
 Agent REPL: `rodeo saddle --json` reads one input per line, or `{"input":"..."}` per line, and writes one object per result: `{ok, value, type, stdout, diagnostics}`. Failed inputs do not change the session.
 
+## Checking results from an agent
+
+Use `rodeo rope --json file.rodeo` before `rodeo ride file.rodeo`. Read stdout as one JSON document, including when the check exits 1. A successful check exits 0 with `ok: true` and an empty `diagnostics` array. On failure inspect each diagnostic's `code`, `span`, `message` and `fix`. A missing file (E0400) needs a path or permission fix. A type mismatch (E0301) includes `expected` and `actual`. Recheck the edited file before running it.
+
+In `saddle --json`, check `ok` on every response. The session can exit 0 after an individual input fails. For example, send these three lines in one session:
+
+```jsonl
+{"input":"let n: i64 = 42"}
+{"input":"n = 43"}
+{"input":"n"}
+```
+
+The second response has `ok: false` and code E0220 because `let` is immutable. The third still returns `"value":"42"` and `"type":"i64"`. Read printed text from `stdout` separately from the expression value.
+
 ## Minimal program
 
 ```
