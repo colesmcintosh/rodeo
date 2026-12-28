@@ -27,7 +27,11 @@ fn check_url(url: str) -> Check {
         }
         Err(error: Error) => {
             let latency_ms: i64 = time.now_ms() - started
-            return Check { url: url, status: 0, latency_ms: latency_ms, up: false, detail: "timeout" }
+            var detail: str = "error"
+            if error.msg == "Timeout was reached" {
+                detail = "timeout"
+            }
+            return Check { url: url, status: 0, latency_ms: latency_ms, up: false, detail: detail }
         }
     }
 }

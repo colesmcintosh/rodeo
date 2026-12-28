@@ -311,6 +311,15 @@ fn cookbook_uptime_check() {
         normalize_uptime(&stdout, &base),
         expected("04-uptime-check")
     );
+
+    // An invalid port fails before connecting, independently of network timing.
+    fs::write(&urls, "http://127.0.0.1:invalid/\n").unwrap();
+    let (code, stdout, stderr) = ride("04-uptime-check", &[urls.to_str().unwrap()], &[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        normalize_uptime(&stdout, "http://127.0.0.1:invalid"),
+        "url  status  latency_ms  result\n{{BASE}}/  0  {{LATENCY}}  error\nchecked: 1\ndown: 1\n"
+    );
 }
 
 #[test]

@@ -8,6 +8,11 @@ rodeo ride cookbook/04-uptime-check/main.rodeo -- cookbook/04-uptime-check/urls.
 
 Pass `400ms` as a second argument to use a shorter timeout. Tests do that so the local `/slow` endpoint still counts as down. Latency varies, so `expected.txt` uses `{{LATENCY}}`.
 
+Status `0` means the request failed before returning an HTTP response. Rodeo v0.1.1
+exposes libcurl's error text, so the recipe labels `Timeout was reached` as
+`timeout` and other failures (such as a refused connection) as `error`.
+Both count as down.
+
 Sample output from a local run:
 
 ```
