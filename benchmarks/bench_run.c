@@ -16,6 +16,7 @@ int main(int argc,char **argv){
     while(wait4(pid,&status,0,&usage)<0){if(errno!=EINTR)return 126;}
     clock_gettime(CLOCK_MONOTONIC,&b);
     double ms=(b.tv_sec-a.tv_sec)*1000.0+(b.tv_nsec-a.tv_nsec)/1000000.0;
-    fprintf(stderr,"BENCH %.6f %ld\n",ms,usage.ru_maxrss);
+    /* Child stderr may end without a newline. Start a separate record. */
+    fprintf(stderr,"\nBENCH %.6f %ld\n",ms,usage.ru_maxrss);
     return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }

@@ -89,7 +89,7 @@ def run_one(wrapper,cmd,expected,env):
         os.killpg(proc.pid,signal.SIGKILL);proc.communicate();raise RuntimeError(f'timeout: {cmd}')
     if proc.returncode or stdout!=expected:
         raise RuntimeError(f'{cmd}: status={proc.returncode}, expected={expected[:500]!r}, actual={stdout[:500]!r}, stderr={stderr[-1000:]!r}')
-    timing=[x for x in stderr.decode().splitlines() if x.startswith('BENCH ')]
+    timing=[x for x in stderr.splitlines() if x.startswith(b'BENCH ')]
     if len(timing)!=1: raise RuntimeError(f'invalid timing {stderr!r}')
     _,ms,rss=timing[0].split();return {'ms':float(ms),'rss_kib':int(rss)}
 
