@@ -120,7 +120,13 @@ def main():
     parser.add_argument('--rodeo-bin', type=pathlib.Path, help='prebuilt compiler for all three Rodeo programs')
     parser.add_argument('--rodeo-source', help='user-supplied compiler origin')
     parser.add_argument('--rodeo-tree', help='user-supplied compiler Git tree ID')
-    a=parser.parse_args();assert a.trials>0 and a.startup_trials>0 and a.warmups>=0
+    a = parser.parse_args()
+    if a.trials < 1 or a.startup_trials < 1:
+        parser.error('--trials and --startup-trials must be positive')
+    if a.warmups < 0:
+        parser.error('--warmups must be nonnegative')
+    if len(set(a.modes)) != len(a.modes):
+        parser.error('--modes must not repeat a workload')
     work=a.workdir.resolve();work.mkdir(parents=True,exist_ok=True);out=work/'bin';folder=work/'fixtures';env=os.environ.copy();env.update(RODEO_CACHE=str(work/'cache'),GOCACHE=str(work/'gocache'),CGO_ENABLED='0',LC_ALL='C',PYTHONHASHSEED='0');
     compiler = None
     if a.rodeo_bin is None:
