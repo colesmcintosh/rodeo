@@ -65,10 +65,12 @@ fn compare(probe: &Path, source: &[u8]) {
     let mut child = Command::new(probe)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(source).unwrap();
     let output = child.wait_with_output().unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
     let (status, text) = reference(source);
     assert_eq!(output.status.code(), Some(status), "{source:?}");
     assert_eq!(
@@ -116,30 +118,23 @@ fn c_lexer_matches_reference() {
             }
         }
     }
-    for src in [
-        "",
-        "let var fn struct enum match for in where if else while break continue return true false",
-        "let2 extern _ _9 falsey A0  // λ\r\n\t\r // EOF",
-        "( ) { } [ ] , : . .. -> ? ! + - * / % = == != < <= > >= && ||\n",
-        "0 0001 1..2 1. 1.foo 0.125 1.2e3 1.2.3 2msX 2mX 2s0 2h_ 1ms 1h 2m 3s",
-        "9223372036854775807 9223372036854775808 9223372036854775808ms",
-        "9223372036854775s 9223372036854776s 153722867280912m 153722867280913m",
-        "2562047788015h 2562047788016h -1 9007199254740993.0",
-        "\"\" \"🐎\\n\\t\\r\\\\\\\"\\{\\}\" \"{x.contains(\"a\")}\" \"{{}}\"",
-        "\0 & | ; @\n\"a\0b\\q\\🐎\" \"unterminated\nlet\n\"ends\\",
-        "\"escape\\\nnewline\" \"missing {brace\"",
-    ] {
-        compare(&probe, src.as_bytes());
+    let generator = work.join("lexer-cases");
+    build(&root, "tests/lexer_cases.c", &generator);
+    let cases = work.join("cases");
+    fs::create_dir(&cases).unwrap();
+    assert!(Command::new(generator)
+        .current_dir(&cases)
+        .status()
+        .unwrap()
+        .success());
+    let mut inputs: Vec<_> = fs::read_dir(cases)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    inputs.sort();
+    assert_eq!(inputs.len(), 14);
+    for path in inputs {
+        compare(&probe, &fs::read(path).unwrap());
     }
-    compare(&probe, b"// invalid UTF-8 \xed\xa0\x80");
-    let long = format!("{} 0.{}1", "9".repeat(4096), "0".repeat(500));
-    compare(&probe, long.as_bytes());
-    let mut mixed = String::new();
-    for c in '\0'..='\u{7f}' {
-        for next in ['=', '.', 'm', '/', '\n', '🐎'] {
-            mixed.extend([c, next, '\n']);
-        }
-    }
-    compare(&probe, mixed.as_bytes());
     fs::remove_dir_all(work).unwrap();
 }
