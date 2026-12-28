@@ -131,7 +131,15 @@ pub(super) fn block(out: &mut String, b: &Block) {
     }
 }
 
-fn compare(probe: &Path, src: &str) {
+struct Scratch<'a>(&'a Path);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.0);
+    }
+}
+
+fn compare(probe: &Path, src: &str, transcript: &mut String) -> i32 {
     // Prefix tokens only. The block keeps its own scalar offsets and columns.
     let lexed = rodeo::lexer::lex("block", src);
     assert!(lexed.diagnostics.is_empty(), "{src:?}");
@@ -149,9 +157,12 @@ fn compare(probe: &Path, src: &str) {
         record(&mut expected, d.span, &tag);
     }
     check_probe(probe, src, &expected, status);
+    // Pin the native corpus to the Rust parser's own records.
+    write!(transcript, "{src}\0{status}\0{expected}\0").unwrap();
+    status
 }
 
-fn compare_bodies(root: &Path, probe: &Path) {
+fn compare_bodies(root: &Path, probe: &Path, transcript: &mut String) {
     for file in super::FILES.lines() {
         let src = fs::read_to_string(root.join(file)).unwrap();
         let lexed = rodeo::lexer::lex(file, &src);
@@ -163,7 +174,7 @@ fn compare_bodies(root: &Path, probe: &Path) {
             if let Item::Fn(f) = item {
                 let s = f.body.span;
                 let body: String = chars[s.start..s.end].iter().collect();
-                compare(probe, &body);
+                compare(probe, &body, transcript);
             }
         }
     }
@@ -178,65 +189,59 @@ fn c_blocks_match_reference() {
         .as_nanos();
     let work = std::env::temp_dir().join(format!("rodeo-block-{}-{now}", std::process::id()));
     fs::create_dir(&work).unwrap();
+    let _cleanup = Scratch(&work);
+    let mut transcript = String::new();
     let tests = work.join("tests");
     build(&root, &["block.c", "tests/block.c"], &tests);
     assert!(Command::new(tests).status().unwrap().success());
     let probe = work.join("probe");
     build(&root, &["block.c", "tests/block_dump.c"], &probe);
 
-    compare_bodies(&root, &probe);
-    for src in [
-        "{}",
-        "{\n// 🐴\r\nlet x: ![T] = make<T>(\"🐴\")\r\nvar b: bool = false\nx[2].a = 1\nreturn}",
-        "{if flag {} else if ok() { return x } else { f() }}",
-        "{if row { k: 1 }\nlet r: Row = Row { k: 1 }}",
-        "{while active { if done {break} else {continue} }}",
-        "{for i: i64 in 1 + a..xs.len() where i > 2 { xs[i] = i }}",
-        "{for x: T in items where x.ready { ping(x) }}",
-        "{match val { Pair(\nx: i64,\ny: !T,\n) => n = x, None => return 0,\n_ => { return } }}",
-        "{match x { true => y false => z, None() => f(), }}",
-        "{match y {}}",
-        "{match x { true => break, false => continue, _ => { return } }\nf()}",
-        "{let n: i64 = match x { true => 1, false => 2 }\nreturn n}",
-        "{let z: T = f(match x { _ => 0 })?\nvar missing = 2\nreturn}",
-        "x",
-        "{return",
-        "{a b\nlet : i64 = 1\nvar n = false\nlet value: i64 3\nreturn}",
-        "{let long_binding_name = 1\nif ok\nwhile x\nreturn}",
-        "{for 1\nfor v in xs\nfor z: i64 xs\nreturn}",
-        "{match x\nreturn}",
-        "{match x { Ok(v: i64) > 1\nreturn}",
-        "{match x { Ok(v: i64) = 1\nreturn}",
-        "{match x { _ => return 1",
-        "{match x { Pair(1) => 2\nreturn}",
-        "{match x { Pair(x: T, y) => 2\nreturn}",
-        "{match x { Pair(x: T => 2\nreturn}",
-        "{match x { 0 => 1\nreturn}",
-        "{let bad: [T = 1\nf(x. )\nprint(\"🐴\") foo\nreturn}",
-    ] {
-        compare(&probe, src);
+    compare_bodies(&root, &probe, &mut transcript);
+    for line in include_str!("block_cases.txt").lines() {
+        let (want, source) = line.split_once(':').unwrap();
+        let src = source.replace(r"\r", "\r").replace(r"\n", "\n");
+        let status = compare(&probe, &src, &mut transcript);
+        assert_eq!(status, want.parse::<i32>().unwrap(), "{src:?}");
     }
 
-    std::thread::Builder::new()
+    let transcript = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
             for n in [252, 253, 254] {
                 let prefix = "!".repeat(n);
-                compare(&probe, &format!("{{{prefix}x\nreturn}}"));
-                compare(&probe, &format!("{{if {prefix}x {{}}\nreturn}}"));
+                let src = format!("{{{prefix}x\nreturn}}");
+                compare(&probe, &src, &mut transcript);
+                let src = format!("{{if {prefix}x {{}}\nreturn}}");
+                compare(&probe, &src, &mut transcript);
             }
             // Recovery after a rejected nesting entry reduces the remaining budget.
             let too_deep = "!".repeat(254);
             let at_limit = "!".repeat(253);
-            compare(&probe, &format!("{{{too_deep}x\n{at_limit}x\nreturn}}"));
+            let src = format!("{{{too_deep}x\n{at_limit}x\nreturn}}");
+            compare(&probe, &src, &mut transcript);
             let opens = "if x {".repeat(255);
             let closes = "}".repeat(256);
             for stmt in ["return", "f()"] {
-                compare(&probe, &format!("{{{opens}{stmt}{closes}"));
+                let src = format!("{{{opens}{stmt}{closes}");
+                compare(&probe, &src, &mut transcript);
             }
+            transcript
         })
         .unwrap()
         .join()
         .unwrap();
-    fs::remove_dir_all(work).unwrap();
+
+    fs::write(work.join("block.out"), transcript).unwrap();
+    let manifest = root.join("crates/rodeo/tests/c_expr/block.sha256");
+    let verify = |tool: &str, args: &[&str]| {
+        Command::new(tool)
+            .args(args)
+            .arg("-c")
+            .arg(&manifest)
+            .current_dir(&work)
+            .status()
+    };
+    let result = verify("sha256sum", &[]).or_else(|_| verify("shasum", &["-a", "256"]));
+    assert!(result.unwrap().success());
 }
