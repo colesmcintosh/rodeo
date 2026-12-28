@@ -330,7 +330,8 @@ json.parse<T>(s: str) -> !T
 json.stringify<T>(value: T) -> str
 ```
 
-- `T` may be a primitive, list, map with `str` keys, struct, or a combination.
+- Use `i64`, `f64`, `bool`, and `str` for JSON scalars. Combine them in lists, maps with `str` keys, and structs.
+- In v0.1.1, `json.stringify(5s)` produces `null`. To send a duration as an integer number of milliseconds, use `json.stringify(time.duration_ms(5s))`, which produces `5000`.
 - Unknown or extra JSON object fields are ignored when parsing into a struct. Real APIs send extra fields.
 - A declared struct field that is missing is an `Error`.
 - JSON `null` is an `Error` for a declared field (no optional type). Extra fields may be `null`.
