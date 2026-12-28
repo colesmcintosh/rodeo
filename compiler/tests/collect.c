@@ -3,7 +3,7 @@
  * src="$src compiler/diagnostic.c compiler/types.c compiler/builtins.c compiler/methods.c"
  * cc $CFLAGS $src compiler/scopes.c compiler/check.c compiler/tests/collect.c -o collect-test
  * for f in lexer expr block scopes check; do
- *   cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -c compiler/$f.c -o $f.o
+ *   cc $CFLAGS -Dmalloc=test_malloc -Drealloc=test_realloc -Dfree=test_free -c compiler/$f.c -o $f.o
  * done
  * src="compiler/program.c compiler/diagnostic.c compiler/types.c compiler/builtins.c compiler/methods.c"
  * cc $CFLAGS -DRDC_TEST_ALLOC $src lexer.o expr.o block.o scopes.o check.o compiler/tests/collect.c -o collect-fail-test
@@ -1054,14 +1054,29 @@ static void large_body(void) {
 }
 
 #ifdef RDC_TEST_ALLOC
-static size_t calls, fail_at = SIZE_MAX;
+static size_t calls, live, fail_at = SIZE_MAX;
 
 void *test_malloc(size_t size) {
-    return calls++ == fail_at ? NULL : malloc(size);
+    if (calls++ == fail_at) return NULL;
+    void *p = malloc(size);
+    if (p) live++;
+    return p;
 }
 
 void *test_realloc(void *ptr, size_t size) {
-    return calls++ == fail_at ? NULL : realloc(ptr, size);
+    if (calls++ == fail_at) return NULL;
+    bool fresh = !ptr;
+    void *p = realloc(ptr, size);
+    if (fresh && p) live++;
+    return p;
+}
+
+void test_free(void *ptr) {
+    if (ptr) {
+        assert(live);
+        live--;
+    }
+    free(ptr);
 }
 
 static void failures(void) {
@@ -1100,13 +1115,19 @@ static void failures(void) {
 static void body_failures(const char *source, bool repl, size_t diagnostics) {
     RdcLexed lex;
     RdcParsedProgram p;
+    /* Guard against silently dropping either frontend from fault injection. */
+    assert(!live);
     assert(rdc_lex(source, strlen(source), &lex) == RDC_LEX_OK && !lex.error_count);
+    size_t tokens = live;
+    assert(tokens);
     assert(rdc_parse_program(&lex, &p) == RDC_PARSE_OK && !p.errors);
+    assert(live > tokens);
     RdcChecker c = {.file = TEXT("test.rd")};
     check(&c, "struct Old {} fn keep() -> ![Old] { return Ok([]) }\n"
               "fn main() -> void { let y: bool = 1\nkeep() }", REPL);
     const RdcTy *saved = c.last_expr_ty;
     const RdcTy *fn = signature(&c, "keep");
+    size_t held = live;
     for (size_t i = 0;; ++i) {
         calls = 0;
         fail_at = i;
@@ -1118,6 +1139,7 @@ static void body_failures(const char *source, bool repl, size_t diagnostics) {
             break;
         }
         assert(status == RDC_CHECK_NO_MEMORY && c.last_expr_ty == saved);
+        assert(live == held);
         assert(c.diagnostics.count == 1 && signature(&c, "keep") == fn);
         same(c.diagnostics.items[0].message, "expected bool, got i64");
         display(saved, "![Old]");
@@ -1127,6 +1149,7 @@ static void body_failures(const char *source, bool repl, size_t diagnostics) {
     if (repl) display(c.last_expr_ty, "fn(i64) -> ![str]");
     else assert(!c.last_expr_ty);
     rdc_checker_free(&c);
+    assert(!live);
 }
 #endif
 
