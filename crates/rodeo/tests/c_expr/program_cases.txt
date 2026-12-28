@@ -1,0 +1,30 @@
+0:
+0:\n// 🐴\r\n
+0:// 🐴\r\nstruct S { x: T y: ![mod.Row<A, B>], z:\n{str: i64} }
+0:struct Empty {}enum E {}fn f() -> void {}
+0:enum E { None() One(x: !T) Pair(\na: T,\nb: [{str: U}],\n), }
+0:fn f(\nx: ![T], y: mod.U<V>,\n) ->\n!T { return x[0] }
+0:enum E { A B(x: T) }\nfn f(e: E) -> T { match e { B(x: T) => return x, A => f(e) } }
+1:let x: i64 = 1\nreturn x\nstruct S {}
+1:struct enum fn
+1:struct S ( x: T ) enum X {}
+1:struct S { , }
+1:struct S { x T } fn kept() -> T {}
+1:struct S { x: T
+1:enum E ( X )
+1:enum E { 1 }
+1:enum E { X(0: T) }
+1:enum E { X(v T) }
+1:enum E { X(v: T w: U) }
+1:enum E { X(v: T)
+1:fn f -> void {}
+1:fn f(1: i64) -> void {}
+1:fn f(x T) -> void {}
+1:fn f(x: T y: U) -> void {}
+1:fn f() T {} fn kept() -> void {}
+1:fn f() -> Bad. {} struct Next {}
+1:fn f() -> void\n{ return }\nfn g() -> void {}
+1:fn f() -> T {let x = 1\nreturn x} bad enum E { A }
+1:fn f() -> void { if flag { return }
+1:fn f() -> void { let n: T = match x { _ => 1 } }\nstruct S { z: } enum E {}
+1:struct S { a: [T } enum E { A(v: {str T}) } fn f() -> void {return}
