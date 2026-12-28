@@ -38,6 +38,9 @@ fn add(a: i64, b: i64) -> i64 { return a + b }
 
 fn load(url: str) -> !User {        // !T = returns T or an Error
     let res: http.Response = http.get(url)?   // ? passes the error up to the caller
+    if !res.ok {
+        return Err(error: Error("HTTP {res.status}"))
+    }
     return json.parse<User>(res.body)?
 }
 
@@ -48,6 +51,8 @@ fn main() -> !void {
     }
 }
 ```
+
+`http.get(url)?` propagates transport errors. A 404 still returns a response, so check `res.ok` before decoding the body.
 
 Construct errors with `Error("message")`. Match `!T` as `Ok(value: T)` / `Err(error: Error)`.
 Returning a plain `T` from a `!T` function is treated as `Ok`.
