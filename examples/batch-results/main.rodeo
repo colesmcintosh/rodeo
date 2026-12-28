@@ -1,0 +1,28 @@
+struct Finding { id: i64 }
+
+struct Report { ids: [i64], failed_lines: [i64] }
+
+fn decode(line: str) -> !Finding {
+    return json.parse<Finding>(line)
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    if args.len() != 1 {
+        return Err(error: Error("expected a JSON Lines file"))
+    }
+    let source: str = fs.read(args[0])?
+    let results: [!Finding] = task.map(source.lines(), decode, 2)
+    let ids: [i64] = []
+    let failed: [i64] = []
+    for i: i64 in 0..results.len() {
+        match results[i] {
+            Ok(value: Finding) => ids.push(value.id)
+            Err(error: Error) => failed.push(i + 1)
+        }
+    }
+    print(json.stringify(Report { ids: ids, failed_lines: failed }))
+    if failed.len() > 0 {
+        return Err(error: Error("invalid findings"))
+    }
+}
