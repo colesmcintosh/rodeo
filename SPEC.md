@@ -147,7 +147,7 @@ match status {
 
 - Escapes: `\\`, `\"`, `\n`, `\t`, `\r`, `\{`, `\}`.
 - Interpolation: `{expr}` inside a string. `expr` is an identifier, field access, index, or a call. The value is converted with the same rules as `str(...)`.
-- Literal braces: `\{` and `\}`. `"{{"` is not an escape; write `"\{{"`.
+- Escape each literal brace with `\{` or `\}`. For example, `print("\{\{")` prints `{{`.
 - `s.len()` is the length in bytes.
 - `s + t` concatenates. Reassigning `s = s + t` in a loop is amortized: the runtime grows a dedicated string buffer with capacity doubling. A slice of a string that later grows is copied, so the slice stays valid.
 - Indexing `s[i]` is not supported. Use `s.slice(start, end)` with byte offsets. For UTF-8 text, choose offsets at code point boundaries. For example, `"aéZ".slice(1, 3)` selects `"é"`.
