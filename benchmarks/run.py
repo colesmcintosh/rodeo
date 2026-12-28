@@ -129,6 +129,9 @@ def main():
     else:
         if not a.rodeo_bin.is_file() or not os.access(a.rodeo_bin, os.X_OK):
             parser.error('--rodeo-bin must name an executable file')
+        destination = a.output.resolve()
+        if destination.exists() and destination.samefile(a.rodeo_bin):
+            parser.error('--output must not refer to --rodeo-bin')
         if a.rodeo_tree is not None and (len(a.rodeo_tree) not in (40, 64) or
                                          any(c not in '0123456789abcdef' for c in a.rodeo_tree)):
             parser.error('--rodeo-tree requires a full lowercase hexadecimal Git tree ID')

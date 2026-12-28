@@ -173,6 +173,10 @@ def main():
         p.error('trial counts must be positive')
     if a.rodeo_source is not None and a.rodeo_bin is None:
         p.error('--rodeo-source requires --rodeo-bin')
+    if a.rodeo_bin is not None and a.rodeo_bin.is_file():
+        destination = a.output.resolve()
+        if destination.exists() and destination.samefile(a.rodeo_bin):
+            p.error('--output must not refer to --rodeo-bin')
     work = a.workdir.resolve()
     work.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
