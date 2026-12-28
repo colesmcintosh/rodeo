@@ -30,10 +30,14 @@ fn main() -> !void {
     for name: str in names {
         if !before.has(name) {
             print("+ {name} {after[name]}")
-        } else if !after.has(name) {
-    print("- {name} {before[name]}")
-} else if before[name] != after[name] {
-    print("~ {name} {before[name]} -> {after[name]}")
-}
+            continue
+        }
+        if !after.has(name) {
+            print("- {name} {before[name]}")
+            continue
+        }
+        if before[name] != after[name] {
+            print("~ {name} {before[name]} -> {after[name]}")
+        }
     }
 }
