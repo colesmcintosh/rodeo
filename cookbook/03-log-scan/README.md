@@ -6,7 +6,9 @@ Count log levels, list the top error messages and IPs, and exit nonzero when the
 rodeo ride cookbook/03-log-scan/main.rodeo -- cookbook/03-log-scan/app.log 50
 ```
 
-The second argument is the error-rate percent. Default is `50`. The fixture is `33.33`, so `50` succeeds and `10` exits 1.
+The second argument is a percentage from `0` through `100` (default `50`). The gate compares the unrounded rate and allows equality. The fixture has 4 errors in 12 lines. It displays `33.33`, but a threshold of `33.33` fails and `33.34` passes.
+
+For a CI check, read the exit status. When the rate exceeds the threshold, the recipe still prints the report to stdout, writes the counts and limit to stderr, and exits 1. An invalid threshold exits 1 before the scan.
 
 Sample output:
 
