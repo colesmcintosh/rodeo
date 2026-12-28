@@ -72,6 +72,28 @@ static void keys(void) {
     free(unique.items);
 }
 
+static void out_of_order(void) {
+    /* A later pass can revisit both an old offset and the current maximum.
+     * Distinct messages at the same position must remain in first-seen order. */
+    const size_t offsets[] = {0, 7, 7, 2, 7, 2, 0, SIZE_MAX, 7, SIZE_MAX};
+    RdcDiagnostic ds[COUNT(offsets)] = {0};
+    for (size_t i = 0; i < COUNT(ds); ++i) {
+        ds[i].span.start.offset = ds[i].span.end.offset = offsets[i];
+        ds[i].file = TEXT("later");
+    }
+    ds[1].file = TEXT("first");
+    ds[2].message = ds[8].message = TEXT("other");
+    RdcDiagnostics unique;
+    assert(rdc_dedupe(ds, COUNT(ds), &unique) == RDC_DIAG_OK);
+    assert(unique.count == 5);
+    assert(unique.items[0].span.start.offset == 0);
+    assert(unique.items[1].file.data == ds[1].file.data);
+    assert(unique.items[2].message.data == ds[2].message.data);
+    assert(unique.items[3].span.start.offset == 2);
+    assert(unique.items[4].span.start.offset == SIZE_MAX);
+    free(unique.items);
+}
+
 static void emit(RdcRendered r) {
     assert(r.data && !r.data[r.len]);
     if (fwrite(r.data, 1, r.len, stdout) != r.len) exit(1);
@@ -89,6 +111,7 @@ static void compare(const RdcDiagnostic *ds, size_t n) {
 int main(void) {
     invalid();
     keys();
+    out_of_order();
     RdcRendered r;
     assert(rdc_render_human(NULL, 0, &r) == RDC_DIAG_OK);
     check(r, TEXT(""));

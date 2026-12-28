@@ -36,9 +36,9 @@ static bool same_position(RdcPosition a, RdcPosition b) {
 }
 
 static bool duplicate(const RdcDiagnostic *a, const RdcDiagnostic *b) {
-    return same_text(a->code, b->code) &&
-           same_position(a->span.start, b->span.start) &&
+    return same_position(a->span.start, b->span.start) &&
            same_position(a->span.end, b->span.end) &&
+           same_text(a->code, b->code) &&
            same_text(a->message, b->message) && same_text(a->fix, b->fix);
 }
 
@@ -50,7 +50,7 @@ RdcDiagStatus rdc_dedupe(const RdcDiagnostic *items, size_t count, RdcDiagnostic
     if (count > SIZE_MAX / sizeof *items) return RDC_DIAG_NO_MEMORY;
     RdcDiagnostic *unique = malloc(count * sizeof *items);
     if (!unique) return RDC_DIAG_NO_MEMORY;
-    size_t used = 0;
+    size_t used = 0, max_start = 0, first_max = 0;
     for (size_t i = 0; i < count; ++i) {
         const RdcDiagnostic *d = &items[i];
         RdcText fields[] = {d->code, d->file, d->message, d->expected, d->actual, d->fix};
@@ -61,7 +61,15 @@ RdcDiagStatus rdc_dedupe(const RdcDiagnostic *items, size_t count, RdcDiagnostic
                 return status;
             }
         }
-        size_t j = 0;
+        /* A new maximum start offset cannot match an earlier span. For
+         * ties, search from its first occurrence. Diagnostics can arrive
+         * out of order across phases, so earlier offsets need a full scan. */
+        size_t start = d->span.start.offset;
+        if (start > max_start) {
+            max_start = start;
+            first_max = used;
+        }
+        size_t j = start == max_start ? first_max : 0;
         while (j < used && !duplicate(&unique[j], d)) ++j;
         if (j == used) unique[used++] = *d;
     }
