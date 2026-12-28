@@ -47,7 +47,7 @@ bool rdc_fmt_bytes(Fmt *f, const char *data, size_t len) {
     return true;
 }
 
-static bool put(Fmt *f, const char *s) {
+static inline bool put(Fmt *f, const char *s) {
     return rdc_fmt_bytes(f, s, strlen(s));
 }
 
