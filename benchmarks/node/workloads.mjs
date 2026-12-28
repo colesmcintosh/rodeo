@@ -13,6 +13,6 @@ case 'dirwalk':console.log(...walk(arg));break;
 case 'strbuild':{let s='';for(let i=0;i<500000;i++)s+=`line-${i}-abcdefghijklmnopqrstuvwxyz0123456789\n`;console.log(s.length,s.slice(0,6),s.slice(-5,-1));break;}
 case 'mapheavy':{const values=new Map();for(let i=0;i<1000000;i++)values.set(`key-${i}`,i*3+1);let sum=0;for(let i=0;i<1000000;i++)sum+=values.get(`key-${i}`);console.log(values.size,sum);break;}
 case 'subproc':{let total=0;for(let i=0;i<200;i++)total+=Number(execFileSync('/bin/echo',[String(i)],{encoding:'utf8'}));console.log(total);break;}
-case 'http':{const totals=await Promise.all(Array.from({length:8},(_,worker)=>(async()=>{let sum=0;for(let i=worker;i<500;i+=8){const res=await fetch(`${arg}/${i}`);if(!res.ok)throw Error('bad status');sum+=Number(await res.text());}return sum;})()));console.log(totals.reduce((s,x)=>s+x,0));break;}
+case 'http':{const totals=await Promise.all(Array.from({length:8},(_,worker)=>(async()=>{let sum=0;for(let i=worker;i<500;i+=8){const res=await fetch(`${arg}/${i}`, { redirect: 'manual' });if(res.status!==200)throw Error(`GET /${i} returned HTTP ${res.status}`);sum+=Number(await res.text());}return sum;})()));console.log(totals.reduce((s,x)=>s+x,0));break;}
 case 'cpu_conc':{const results=await Promise.all(Array.from({length:8},(_,i)=>new Promise((resolve,reject)=>{const w=new Worker(new URL(import.meta.url),{workerData:150000+i*1000});w.on('message',resolve).on('error',reject); })));console.log(results.reduce((s,x)=>s+x,0));break;}
 default:throw Error(mode);}}
