@@ -68,15 +68,19 @@ def make_fixtures(folder):
 
 
 def build(out,env,rodeo=None):
+    if __package__:
+        from .cargo_artifact import build_binary
+    else:
+        from cargo_artifact import build_binary
     out.mkdir(parents=True,exist_ok=True)
     if rodeo is None:
-        command(['cargo','build','--locked','--release','--manifest-path',ROOT/'Cargo.toml'],env=env)
-        rodeo=ROOT/'target/release/rodeo'
+        rodeo = build_binary(ROOT/'Cargo.toml', 'rodeo', env)
     for n,source in [('rodeo-hello','hello'),('rodeo-workloads','workloads'),('rodeo-http','http')]:
         command([rodeo,'brand',HERE/'rodeo'/f'{source}.rodeo','-o',out/n],env=env)
     command(['rustc','-C','opt-level=3',HERE/'rust/hello.rs','-o',out/'rust-hello'],env=env)
-    command(['cargo','build','--locked','--release','--manifest-path',HERE/'rust/Cargo.toml','--target-dir',out/'rust-target'],env=env)
-    shutil.copy2(out/'rust-target/release/rodeo-bench-reference',out/'rust-workloads')
+    reference = build_binary(HERE/'rust/Cargo.toml', 'rodeo-bench-reference', env,
+                             target_dir=out/'rust-target')
+    shutil.copy2(reference, out/'rust-workloads')
     for n,source in [('go-hello','hello'),('go-workloads','workloads'),('server','server')]:
         command(['go','build','-trimpath','-o',out/n,HERE/'go'/f'{source}.go'],env=env)
     command(['cc','-std=c11','-O2',HERE/'bench_run.c','-o',out/'bench_run'])

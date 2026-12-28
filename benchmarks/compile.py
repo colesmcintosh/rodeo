@@ -191,9 +191,12 @@ def main():
 
 
 def comparative(a, work, env, expected):
-    rodeo = ROOT / 'target/release/rodeo'
+    if __package__:
+        from .cargo_artifact import build_binary
+    else:
+        from cargo_artifact import build_binary
     # Setup compilation is not measured. The runner uses the user's chosen toolchains.
-    checked(['cargo','build','--locked','--release','--manifest-path',ROOT/'Cargo.toml'],env)
+    rodeo = build_binary(ROOT/'Cargo.toml', 'rodeo', env, timeout=180)
     kinds=['rodeo_brand_cold','rodeo_brand_warm','rustc_optimized','go_build_cold','go_build_warm','rodeo_ride_cold']
     samples={k:[] for k in kinds};rng=random.Random(5111)
     with tempfile.TemporaryDirectory(prefix='compile-',dir=work) as temp:
