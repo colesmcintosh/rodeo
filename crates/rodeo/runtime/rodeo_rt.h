@@ -65,7 +65,11 @@ RdStr rd_list_get_str(RdVal list, int64_t index);
 
 typedef struct {
     RdStr key_s;
-    int64_t key_i;
+    /* String keys can keep their hash in the unused integer key slot. */
+    union {
+        int64_t key_i;
+        uint64_t key_hash;
+    };
     int key_is_str;
     RdVal value;
 } RdMapEntry;

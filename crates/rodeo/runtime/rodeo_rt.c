@@ -782,8 +782,11 @@ RdVal rd_map_new(void) {
     RdVal v; v.tag = RD_MAP; v.as.map = m; return v;
 }
 
-static int key_eq(RdMapEntry *e, RdVal key) {
-    if (key.tag == RD_STR) return e->key_is_str && e->key_s.len == key.as.s.len && memcmp(e->key_s.ptr, key.as.s.ptr, (size_t)key.as.s.len) == 0;
+static int key_eq(RdMapEntry *e, RdVal key, uint64_t hash) {
+    if (key.tag == RD_STR) {
+        return e->key_is_str && e->key_hash == hash && e->key_s.len == key.as.s.len &&
+               memcmp(e->key_s.ptr, key.as.s.ptr, (size_t)key.as.s.len) == 0;
+    }
     if (key.tag == RD_I64) return !e->key_is_str && e->key_i == key.as.i;
     return 0;
 }
@@ -810,8 +813,7 @@ static void map_rehash(RdMap *m, int64_t nbuckets) {
     for (int64_t i = 0; i < nbuckets; i++) m->buckets[i] = -1;
     for (int64_t i = 0; i < m->len; i++) {
         RdMapEntry *e = &m->data[i];
-        RdVal key = e->key_is_str ? (RdVal){.tag = RD_STR, .as.s = e->key_s} : rd_i64(e->key_i);
-        uint64_t h = map_hash(key);
+        uint64_t h = e->key_is_str ? e->key_hash : map_hash(rd_i64(e->key_i));
         int64_t slot = (int64_t)(h & (uint64_t)(nbuckets - 1));
         while (m->buckets[slot] >= 0) slot = (slot + 1) & (nbuckets - 1);
         m->buckets[slot] = i;
@@ -825,7 +827,7 @@ static int64_t map_find(RdMap *m, RdVal key) {
     for (int64_t n = 0; n < m->nbuckets; n++) {
         int64_t i = m->buckets[slot];
         if (i < 0) return -1;
-        if (key_eq(&m->data[i], key)) return i;
+        if (key_eq(&m->data[i], key, h)) return i;
         slot = (slot + 1) & (m->nbuckets - 1);
     }
     return -1;
@@ -849,6 +851,7 @@ static RdVal map_insert(RdMap *m, RdVal key, RdVal value) {
     else rd_abort("map key must be str or i64");
     e->value = value;
     uint64_t h = map_hash(key);
+    if (e->key_is_str) e->key_hash = h;
     int64_t slot = (int64_t)(h & (uint64_t)(m->nbuckets - 1));
     while (m->buckets[slot] >= 0) slot = (slot + 1) & (m->nbuckets - 1);
     m->buckets[slot] = m->len;
