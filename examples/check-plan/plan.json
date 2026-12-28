@@ -1,0 +1,5 @@
+[
+  {"name":"build","needs":[]},
+  {"name":"test","needs":["build"]},
+  {"name":"package","needs":["build","test"]}
+]

@@ -1,0 +1,29 @@
+struct Step { name: str, needs: [str] }
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    if args.len() != 1 {
+        return Err(error: Error("expected a plan file"))
+    }
+    let plan: [Step] = json.parse<[Step]>(fs.read(args[0])?)?
+    if plan.len() == 0 {
+        return Err(error: Error("empty plan"))
+    }
+    var edges: i64 = 0
+    let seen: {str: bool} = {}
+    for step: Step in plan {
+        let name: str = step.name
+        if name.trim() == "" || name.trim() != name {
+            return Err(error: Error("expected a nonempty, trimmed step name"))
+        }
+        if seen.has(name) {
+            return Err(error: Error("duplicate step {name}"))
+        }
+        for need: str in step.needs where !seen.has(need) {
+            return Err(error: Error("{name} requires an earlier step named {need}"))
+        }
+        seen.set(name, true)
+        edges = edges + step.needs.len()
+    }
+    print("valid plan: {plan.len()} steps, {edges} prerequisites")
+}
