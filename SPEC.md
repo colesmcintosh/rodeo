@@ -376,20 +376,29 @@ task.map<T, U>(xs: [T], f: fn(T) -> U, workers: i64) -> [U]
 ## 16. Diagnostics
 
 `rodeo rope file.rodeo` prints human diagnostics.
-`rodeo rope --json file.rodeo` prints one JSON object:
+For example, save this type mismatch as `file.rodeo`.
 
+```rodeo
+fn main() -> void {
+    let n: i64 = "7"
+}
 ```
+
+`rodeo rope --json file.rodeo` exits with status 1 and prints this object to stdout:
+
+```json
 {
   "ok": false,
+  "file": "file.rodeo",
   "diagnostics": [
     {
       "code": "E0301",
       "severity": "error",
-      "span": { "file": "file.rodeo", "start_line": 1, "start_col": 10, "end_line": 1, "end_col": 13 },
+      "span": { "file": "file.rodeo", "start_line": 2, "start_col": 5, "end_line": 2, "end_col": 21 },
       "message": "expected i64, got str",
       "expected": "i64",
       "actual": "str",
-      "fix": "change the binding type to str, or convert with i64.parse(...)"
+      "fix": "convert the value with `i64.parse(...)`, or change the declared type to `str`"
     }
   ]
 }
