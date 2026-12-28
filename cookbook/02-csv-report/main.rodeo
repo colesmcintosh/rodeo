@@ -8,8 +8,11 @@ fn group_key(group: Group) -> str {
 
 fn parse_sale(line: str) -> !Sale {
     let cols: [str] = line.split(",")
-    if cols.len() < 4 {
+    if cols.len() != 4 {
         return Err(error: Error("expected region,product,units,amount"))
+    }
+    if cols[0].contains("|") || cols[1].contains("|") {
+        return Err(error: Error("region and product cannot contain |"))
     }
     let amount: f64 = f64.parse(cols[3].trim())?
     return Sale { region: cols[0].trim(), product: cols[1].trim(), amount: amount }
@@ -26,10 +29,14 @@ fn main() -> !void {
         report_path = args[1]
     }
     let body: str = fs.read(csv_path)?
+    let lines: [str] = body.lines()
+    if lines.len() == 0 || lines[0].trim() != "region,product,units,amount" {
+        return Err(error: Error("expected header region,product,units,amount"))
+    }
     var groups: {str: Group} = {}
     var rows: i64 = 0
     var line_no: i64 = 0
-    for line: str in body.lines() {
+    for line: str in lines {
         line_no = line_no + 1
         if line_no == 1 {
             continue

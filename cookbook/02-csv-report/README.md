@@ -6,6 +6,10 @@ Read a sales CSV, group by region and product, and write totals plus averages wi
 rodeo ride cookbook/02-csv-report/main.rodeo -- cookbook/02-csv-report/sales.csv sales-report.txt
 ```
 
+Use the header `region,product,units,amount` in that order. Each nonblank row needs four unquoted, comma-separated fields. The last field is the total for that sale, so the recipe sums it directly. Counts and averages are per row, regardless of units.
+
+The recipe splits on commas and uses `|` between region and product in the grouping key. Keep commas out of values and pipes out of both labels. A missing header, a wrong field count or a pipe in a label stops the run before it writes the report. Check the exit status before reading an existing report.
+
 Sample output:
 
 ```
