@@ -10,14 +10,19 @@ import unittest
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
-    disable_nagle_algorithm = True
+    wbufsize = 4096  # Flush the short headers and body together.
 
     def do_GET(self):
         n = int(self.path[1:])
         # Even a failed request has the expected numeric body. Checking the
         # final sum alone cannot detect this failure.
         body = str(n * 3 + 7).encode('ascii')
-        self.send_response(503 if n == self.server.failed_request else 200)
+        if n == self.server.failed_request:
+            self.send_response(503)
+            # The client may stop reading as soon as it receives the status.
+            self.send_header('Connection', 'close')
+        else:
+            self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
