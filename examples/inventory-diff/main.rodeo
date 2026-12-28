@@ -1,0 +1,39 @@
+fn inventory(path: str) -> !{str: str} {
+    let versions: {str: str} = {}
+    let text: str = fs.read(path)?
+    for line: str in text.lines() {
+        let fields: [str] = line.split("=")
+        if fields.len() != 2 || fields[0].trim() == "" || fields[1].trim() == "" {
+            return Err(error: Error("expected name=version in {path}"))
+        }
+        let name: str = fields[0].trim()
+        if versions.has(name) {
+            return Err(error: Error("duplicate {name} in {path}"))
+        }
+        versions.set(name, fields[1].trim())
+    }
+    return versions
+}
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    if args.len() != 2 {
+        return Err(error: Error("expected before and after files"))
+    }
+    let before: {str: str} = inventory(args[0])?
+    let after: {str: str} = inventory(args[1])?
+    let names: [str] = before.keys()
+    for name: str in after.keys() where !before.has(name) {
+        names.push(name)
+    }
+    names.sort()
+    for name: str in names {
+        if !before.has(name) {
+            print("+ {name} {after[name]}")
+        } else if !after.has(name) {
+    print("- {name} {before[name]}")
+} else if before[name] != after[name] {
+    print("~ {name} {before[name]} -> {after[name]}")
+}
+    }
+}
