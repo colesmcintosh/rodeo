@@ -130,7 +130,15 @@ fn tree(out: &mut String, e: &Expr) {
     }
 }
 
-fn compare(probe: &Path, src: &str) {
+struct Scratch<'a>(&'a Path);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.0);
+    }
+}
+
+fn compare(probe: &Path, src: &str, transcript: &mut String) -> i32 {
     let lexed = rodeo::lexer::lex("expr", src);
     assert!(lexed.diagnostics.is_empty(), "{src:?}");
     let parsed = rodeo::parser::parse_expression("expr", lexed.tokens);
@@ -144,11 +152,15 @@ fn compare(probe: &Path, src: &str) {
         record(&mut expected, d.span, &tag);
     }
     check_probe(probe, src, &expected, status);
+    // Pin the native corpus to the Rust parser's own records.
+    write!(transcript, "{src}\0{status}\0{expected}\0").unwrap();
+    status
 }
 
 fn check_probe(probe: &Path, src: &str, expected: &str, status: i32) {
     let output = Command::new(probe).arg(src).output().unwrap();
     assert_eq!(output.status.code(), Some(status), "{src:?} {output:?}");
+    assert!(output.stderr.is_empty(), "{src:?} {output:?}");
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual, expected, "{src:?}");
 }
@@ -176,6 +188,8 @@ fn c_expression_matches_reference() {
         .as_nanos();
     let work = std::env::temp_dir().join(format!("rodeo-expr-{}-{now}", std::process::id()));
     fs::create_dir(&work).unwrap();
+    let _cleanup = Scratch(&work);
+    let mut transcript = String::new();
     let tests = work.join("tests");
     build(&root, &["tests/expr.c"], &tests);
     assert!(Command::new(tests).status().unwrap().success());
@@ -185,72 +199,46 @@ fn c_expression_matches_reference() {
     let ops = "+ - * / % < <= > >= == != && ||";
     for a in ops.split_whitespace() {
         for b in ops.split_whitespace() {
-            compare(&probe, &format!("x {a} y {b} z"));
+            compare(&probe, &format!("x {a} y {b} z"), &mut transcript);
         }
     }
-    for src in [
-        "",
-        "1.25 + -3 * 5s",
-        "(!flag || !!false) && true",
-        "-x.y[1 + n]?.method(key: 2, -z,)?",
-        "f()()(true)??.x",
-        "a +\n -b",
-        "\n-1",
-        "x\ny",
-        "x y",
-        "f(\n \"🐴\", // comment\r\n next: 5ms,\n)",
-        "a < b > (c)",
-        "a < b > c",
-        "a < b == c > (d)",
-        "a <\n b > (c)",
-        "a < b >\n(c)",
-        "a < b < c > (d)",
-        "f<>()",
-        "json.parse<task.Handle<![{str: mod.Item}]>, T,>(x)?",
-        "mod.Row { xs: [1, 2,], data: {\"x\": 3}, }",
-        "Point {}.x",
-        "[[], {}, f({x: y})]",
-        "f<[T>(x)",
-        "f<{T}>(x)",
-        "f<{K:V>(x)",
-        "f<,>(x)",
-        "f<T.>(x)",
-        "f<A<T V>>(x)",
-        "a.",
-        "xs[1",
-        "f(x",
-        "a.b.c { x: 1 }",
-        "T { x: 1, 2 }",
-        "T { x }",
-        "T { x: 1",
-        "(x",
-        "[1",
-        "{a}",
-        "{a: b",
-        "a +",
-        "f<T U>(x)",
-        "a +\n (x\n)",
-    ] {
-        compare(&probe, src);
+    for line in include_str!("c_expr/expr_cases.txt").lines() {
+        let (want, source) = line.split_once(':').unwrap();
+        let src = source.replace(r"\r", "\r").replace(r"\n", "\n");
+        let status = compare(&probe, &src, &mut transcript);
+        assert_eq!(status, want.parse::<i32>().unwrap(), "{src:?}");
     }
 
     // The debug Rust parser needs more than the test thread's default stack
     // to reach its own limit on nested parentheses.
-    std::thread::Builder::new()
+    let transcript = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
             for n in [127, 128] {
                 let src = format!("{}x{}", "(".repeat(n), ")".repeat(n));
-                compare(&probe, &src);
+                compare(&probe, &src, &mut transcript);
             }
             for n in [253, 254, 255] {
                 let prefix = "!".repeat(n);
-                compare(&probe, &format!("{prefix}x"));
-                compare(&probe, &format!("f<{prefix}T>()"));
+                compare(&probe, &format!("{prefix}x"), &mut transcript);
+                compare(&probe, &format!("f<{prefix}T>()"), &mut transcript);
             }
+            transcript
         })
         .unwrap()
         .join()
         .unwrap();
-    fs::remove_dir_all(work).unwrap();
+
+    fs::write(work.join("expr.out"), transcript).unwrap();
+    let manifest = root.join("crates/rodeo/tests/c_expr/expr.sha256");
+    let verify = |tool: &str, args: &[&str]| {
+        Command::new(tool)
+            .args(args)
+            .arg("-c")
+            .arg(&manifest)
+            .current_dir(&work)
+            .status()
+    };
+    let result = verify("sha256sum", &[]).or_else(|_| verify("shasum", &["-a", "256"]));
+    assert!(result.unwrap().success());
 }

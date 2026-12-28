@@ -1,0 +1,41 @@
+1:
+0:1.25 + -3 * 5s
+0:(!flag || !!false) && true
+0:-x.y[1 + n]?.method(key: 2, -z,)?
+0:f()()(true)??.x
+0:a +\n -b
+1:\n-1
+0:x\ny
+1:x y
+0:f(\n "🐴", // comment\r\n next: 5ms,\n)
+0:a < b > (c)
+0:a < b > c
+0:a < b == c > (d)
+0:a <\n b > (c)
+0:a < b >\n(c)
+0:a < b < c > (d)
+0:f<>()
+0:json.parse<task.Handle<![{str: mod.Item}]>, T,>(x)?
+0:mod.Row { xs: [1, 2,], data: {"x": 3}, }
+0:Point {}.x
+0:[[], {}, f({x: y})]
+1:f<[T>(x)
+1:f<{T}>(x)
+1:f<{K:V>(x)
+1:f<,>(x)
+1:f<T.>(x)
+1:f<A<T V>>(x)
+1:a.
+1:xs[1
+1:f(x
+1:a.b.c { x: 1 }
+1:T { x: 1, 2 }
+1:T { x }
+1:T { x: 1
+1:(x
+1:[1
+1:{a}
+1:{a: b
+1:a +
+1:f<T U>(x)
+1:a +\n (x\n)
