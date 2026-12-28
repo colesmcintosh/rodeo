@@ -59,3 +59,8 @@ Regenerate the scoreboard directly from the raw JSON:
 ```sh
 python3 benchmarks/report.py benchmarks/results/linux-x86_64-d520074.json benchmarks/results/compile-linux-x86_64-d520074.json
 ```
+
+When combining runtime and build results, use the same checkout commit for both
+runs or the same prebuilt Rodeo executable for both. The report checks the
+recorded commit or executable SHA-256 before printing. A source label alone
+cannot establish identity. Check the host and toolchain details separately.
