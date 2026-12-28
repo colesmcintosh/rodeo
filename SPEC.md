@@ -304,7 +304,7 @@ proc.run(args: [str]) -> !proc.Output
 
 - `args[0]` is the executable. Remaining items are arguments.
 - No shell is invoked. `"git status"` as a single string is not a command; pass `["git", "status"]`.
-- A nonzero exit is an `Error` whose `msg` includes the exit code and stderr.
+- A nonzero exit returns an `Error`. Its `msg` includes the exit code and may contain only a prefix of the command's stderr.
 - Failure to spawn is an `Error`.
 
 `proc.Output`:
