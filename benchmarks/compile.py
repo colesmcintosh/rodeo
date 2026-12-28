@@ -105,21 +105,32 @@ def prebuilt_ride(args, work, env, expected):
     source = HERE / 'rodeo/hello.rodeo'
     ride = [rodeo, 'ride', source]
     cc = env.get('CC', 'cc')
-    versions = {name: checked([tool, '--version'], env).decode().strip()
-                for name, tool in [('rodeo', rodeo), ('cc', cc)]}
+    # Pin the inputs before the version probe. Recheck outside all timed regions.
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
     compiler = {
         'path': str(rodeo),
         'sha256': hashlib.sha256(rodeo.read_bytes()).hexdigest(),
         'bytes': rodeo.stat().st_size,
         'source_label': args.rodeo_source,
     }
+
+    def verify_inputs():
+        if hashlib.sha256(rodeo.read_bytes()).hexdigest() != compiler['sha256']:
+            raise RuntimeError('Prebuilt compiler changed during benchmark')
+        if hashlib.sha256(source.read_bytes()).hexdigest() != source_sha:
+            raise RuntimeError('Hello fixture changed during benchmark')
+
+    versions = {name: checked([tool, '--version'], env).decode().strip()
+                for name, tool in [('rodeo', rodeo), ('cc', cc)]}
     samples = {'rodeo_ride_cold': [], 'rodeo_ride_runtime_only': [], 'rodeo_ride_warm': []}
     rng = random.Random(5111)
     with tempfile.TemporaryDirectory(prefix='compile-', dir=work) as temp:
         root = pathlib.Path(temp)
         if args.preflight_only:
+            controls = preflight(ride, root, env, expected)
+            verify_inputs()
             return {'mode': 'preflight', 'compiler': compiler, 'versions': versions, 'cc': cc,
-                    **preflight(ride, root, env, expected)}
+                    **controls}
         warm = root / 'primed'
         primed = env | {'RODEO_CACHE': str(warm)}
         checked(ride, primed, expected)
@@ -146,12 +157,13 @@ def prebuilt_ride(args, work, env, expected):
             if file_stamp(exe) != before:
                 raise RuntimeError('Cached executable changed during warm trial')
 
+    verify_inputs()
     return {
         'timestamp_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'mode': 'prebuilt', 'backend': backend, 'compiler': compiler, 'versions': versions, 'cc': cc,
         'platform': platform.platform(), 'cache_bytes': sizes,
         'workload': 'standalone hello world',
-        'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
+        'source_sha256': source_sha,
         'trials': args.trials, 'ride_trials': args.ride_trials,
         'units': 'ms', 'samples': samples,
     }

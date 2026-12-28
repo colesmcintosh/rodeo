@@ -16,6 +16,12 @@ Each `--trials` round times two `ride hello` runs in shuffled order, one with an
 
 The JSON contains raw milliseconds, cache sizes, tool versions and separate SHA-256 hashes for the executable and hello fixture. `--rodeo-source` is an optional user-supplied origin label (null if omitted). The checkout revision is never attributed to a supplied compiler.
 
+Both the timed run and `--preflight-only` compare the prebuilt compiler and
+hello fixture hashes before the version probe and after the last run.
+The harness discards the result if either hash differs. Keep both files fixed
+throughout a run. The endpoint checks cannot detect a temporary replacement
+that is restored before the final check.
+
 ## Reproduce the comparative benchmarks
 
 Install `rustc`/`cargo` (tested 1.101.0), Go (tested 1.27.3), Python 3 (standard library only; tested 3.12.16), Node.js (tested 24.24.0), a C compiler, `strip` (binutils), and libcurl development headers. Linux x86-64 is the measured platform; other Linux architectures may work. No benchmark setup changes the user's package manager or global environment. The Rust comparison uses `serde_json` with its independent lockfile; the Go, Python and Node references use standard libraries. Build and fixture generation may require several GB of scratch disk and several minutes. Use a quiet machine and a dedicated temporary directory, never point this at a directory with existing user data.
