@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -2036,9 +2037,14 @@ static RdVal json_parse_number(JsonParser *j, JsonType *ty) {
         double v = strtod(j->p, &end);
         if (end == j->p) { j->err = "invalid JSON number"; return rd_void(); }
         j->p = end;
+        if (!isfinite(v)) {
+            rd_json_fail_got(j, "f64", "number outside f64 range");
+            return rd_void();
+        }
         return rd_f64(v);
     }
     const char *start = j->p;
+    errno = 0;
     long long v = strtoll(j->p, &end, 10);
     if (end == j->p) { j->err = "invalid JSON number"; return rd_void(); }
     int is_float = (*end == '.' || *end == 'e' || *end == 'E');
@@ -2050,6 +2056,10 @@ static RdVal json_parse_number(JsonParser *j, JsonType *ty) {
         return rd_void();
     }
     j->p = end;
+    if (ty->kind == JT_I64 && (errno == ERANGE || v < INT64_MIN || v > INT64_MAX)) {
+        rd_json_fail_got(j, "i64", "number outside i64 range");
+        return rd_void();
+    }
     if (ty->kind == JT_I64 || ty->kind == JT_ANY) return rd_i64((int64_t)v);
     if (ty->kind == JT_F64) return rd_f64((double)v);
     rd_json_fail_got(j, ty->desc ? ty->desc : "value", "number");
