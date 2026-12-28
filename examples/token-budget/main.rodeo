@@ -1,0 +1,21 @@
+struct Usage { input_tokens: i64, output_tokens: i64 }
+
+struct Budget { remaining: i64, accepted: bool }
+
+fn main() -> !void {
+    let args: [str] = env.args()
+    if args.len() != 2 {
+        return Err(error: Error("expected a token limit and a usage file"))
+    }
+    let limit: i64 = i64.parse(args[0])?
+    let usage: Usage = json.parse<Usage>(fs.read(args[1])?)?
+    if limit < 0 || usage.input_tokens < 0 || usage.output_tokens < 0 {
+        return Err(error: Error("token counts must be nonnegative"))
+    }
+    if usage.input_tokens > limit || usage.output_tokens > limit - usage.input_tokens {
+        print(json.stringify(Budget { remaining: 0, accepted: false }))
+        return Err(error: Error("token budget exceeded"))
+    }
+    let left: i64 = limit - usage.input_tokens - usage.output_tokens
+    print(json.stringify(Budget { remaining: left, accepted: true }))
+}
