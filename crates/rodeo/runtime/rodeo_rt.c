@@ -1749,7 +1749,8 @@ static void json_set_err(JsonParser *j, const char *msg) {
     size_t n = strlen(msg) + 1;
     char *buf = (char *)malloc(n);
     if (!buf) {
-        j->err = msg;
+        /* The formatted message belongs to the caller's stack. */
+        j->err = "out of memory";
         return;
     }
     memcpy(buf, msg, n);
@@ -2226,10 +2227,7 @@ RdVal rd_json_parse(RdVal s, const char *desc) {
     rd_json_init(&j, s);
     JsonType *ty = json_compile_desc(desc ? desc : "any");
     RdVal v = json_parse_typed(&j, ty);
-    json_skip(&j);
-    if (!j.err && *j.p != 0) j.err = "trailing JSON input";
-    if (j.err) return rd_err(rd_error(rd_str_lit(j.err, (int64_t)strlen(j.err))));
-    return rd_ok(v);
+    return rd_json_finish(&j, v);
 }
 
 void rd_json_init(RdJson *j, RdVal s) {
@@ -2245,7 +2243,13 @@ void rd_json_init(RdJson *j, RdVal s) {
 RdVal rd_json_finish(RdJson *j, RdVal v) {
     json_skip(j);
     if (!j->err && *j->p != 0) j->err = "trailing JSON input";
-    if (j->err) return rd_err(rd_error(rd_str_lit(j->err, (int64_t)strlen(j->err))));
+    if (j->err) {
+        RdVal message = rd_str_lit(j->err, (int64_t)strlen(j->err));
+        free(j->err_buf);
+        j->err_buf = NULL;
+        j->err = message.as.s.ptr;
+        return rd_err(rd_error(message));
+    }
     return rd_ok(v);
 }
 
