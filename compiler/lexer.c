@@ -73,16 +73,17 @@ static void *grow(void *ptr, size_t *capacity, size_t item_size) {
     return result;
 }
 
-static bool emit(Lexer *l, RdcPosition start, RdcToken token) {
+/* Fill any payload before the next emit, which may move the array. */
+static RdcToken *emit(Lexer *l, RdcPosition start, RdcTokenKind kind) {
     RdcLexed *out = l->out;
     if (out->token_count == l->token_cap) {
         void *p = grow(out->tokens, &l->token_cap, sizeof *out->tokens);
-        if (!p) return false;
+        if (!p) return NULL;
         out->tokens = p;
     }
-    token.span = (RdcSpan){start, l->pos};
-    out->tokens[out->token_count++] = token;
-    return true;
+    RdcToken *token = &out->tokens[out->token_count++];
+    *token = (RdcToken){.span = {start, l->pos}, .kind = kind};
+    return token;
 }
 
 /* A spelling can be arbitrarily long and can include an embedded NUL. */
@@ -142,10 +143,13 @@ static bool identifier(Lexer *l, RdcPosition start) {
         const char *word = keywords[i].name;
         if (word[0] == name.data[0] && strlen(word) == name.len &&
             memcmp(word, name.data, name.len) == 0) {
-            return emit(l, start, (RdcToken){.kind = keywords[i].kind});
+            return emit(l, start, keywords[i].kind) != NULL;
         }
     }
-    return emit(l, start, (RdcToken){.kind = RDC_IDENT, .as.text = name});
+    RdcToken *token = emit(l, start, RDC_IDENT);
+    if (!token) return false;
+    token->as.text = name;
+    return true;
 }
 
 /* Decoding never expands a literal. Float spellings share this buffer
@@ -186,8 +190,11 @@ static bool number(Lexer *l, RdcPosition start) {
             return error_text(l, start, "E0004", "invalid float literal `", raw, "`",
                               "write a float like `1.0` or `0.5`");
         }
-        return emit(l, start, (RdcToken){.kind = RDC_FLOAT, .as.floating = v,
-                                         .as.spelling = buf});
+        RdcToken *token = emit(l, start, RDC_FLOAT);
+        if (!token) return false;
+        token->as.floating = v;
+        token->as.spelling = buf;
+        return true;
     }
 
     /* Only the one-letter suffixes require an identifier boundary. */
@@ -205,7 +212,10 @@ static bool number(Lexer *l, RdcPosition start) {
             return error_text(l, start, "E0004", "integer literal `", raw, "` does not fit in i64",
                               "use a smaller integer that fits in i64");
         }
-        return emit(l, start, (RdcToken){.kind = RDC_INT, .as.integer = value});
+        RdcToken *token = emit(l, start, RDC_INT);
+        if (!token) return false;
+        token->as.integer = value;
+        return true;
     }
     if (overflow) {
         return error_text(l, start, "E0004", "invalid duration literal `", raw, "`",
@@ -215,7 +225,11 @@ static bool number(Lexer *l, RdcPosition start) {
     if (value > INT64_MAX / scale[unit]) {
         return error(l, start, "E0005", "duration literal is too large", "use a smaller duration");
     }
-    return emit(l, start, (RdcToken){.kind = RDC_DURATION, .as.duration = {value, unit}});
+    RdcToken *token = emit(l, start, RDC_DURATION);
+    if (!token) return false;
+    token->as.duration.amount = value;
+    token->as.duration.unit = unit;
+    return true;
 }
 
 static bool string_literal(Lexer *l, RdcPosition start) {
@@ -225,7 +239,10 @@ static bool string_literal(Lexer *l, RdcPosition start) {
     size_t used = 0, depth = 0;
     while (l->byte < l->len) {
         if (!depth && consume(l, '"')) {
-            return emit(l, start, (RdcToken){.kind = RDC_STR, .as.text = {buf, used}});
+            RdcToken *token = emit(l, start, RDC_STR);
+            if (!token) return false;
+            token->as.text = (RdcText){buf, used};
+            return true;
         }
         if (peek(l, 0) == '\n') {
             return error(l, start, "E0006", "unterminated string literal",
@@ -318,7 +335,7 @@ static bool lex_one(Lexer *l) {
                               (RdcText){l->source + at, l->byte - at}, "`",
                               "delete this character or replace it with a valid Rodeo token");
     }
-    return emit(l, start, (RdcToken){.kind = kind});
+    return emit(l, start, kind) != NULL;
 }
 
 RdcLexStatus rdc_lex(const char *source, size_t len, RdcLexed *out) {
@@ -336,7 +353,7 @@ RdcLexStatus rdc_lex(const char *source, size_t len, RdcLexed *out) {
             goto failed;
         }
     }
-    if (emit(&l, l.pos, (RdcToken){.kind = RDC_EOF})) return RDC_LEX_OK;
+    if (emit(&l, l.pos, RDC_EOF)) return RDC_LEX_OK;
 failed:
     rdc_lex_free(out);
     return RDC_LEX_NO_MEMORY;

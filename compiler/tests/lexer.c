@@ -30,6 +30,33 @@ static void check_literals(void) {
     rdc_lex_free(&out);
 }
 
+static void check_token_growth(void) {
+    /* Seven tokens per group shift the payload kinds across growth boundaries. */
+    static const char group[] = "let x 1 2.50 3ms \"ok\" + ";
+    enum { width = sizeof group - 1, groups = 10 };
+    char src[groups * width];
+    for (size_t i = 0; i < groups; ++i) memcpy(src + i * width, group, width);
+    RdcLexed out;
+    assert(rdc_lex(src, sizeof src, &out) == RDC_LEX_OK);
+    assert(!out.error_count && out.token_count == 7 * groups + 1);
+    for (size_t i = 0; i < groups; ++i) {
+        const RdcToken *t = out.tokens + 7 * i;
+        assert(t[0].kind == RDC_LET && t[0].span.start.offset == i * width);
+        assert(t[1].kind == RDC_IDENT && t[1].as.text.len == 1);
+        assert(t[1].as.text.data == src + i * width + 4);
+        assert(t[2].kind == RDC_INT && t[2].as.integer == 1);
+        assert(t[3].kind == RDC_FLOAT && t[3].as.floating == 2.5);
+        assert(!strcmp(t[3].as.spelling, "2.50"));
+        assert(t[4].kind == RDC_DURATION && t[4].as.duration.amount == 3);
+        assert(t[4].as.duration.unit == RDC_MS);
+        assert(t[5].kind == RDC_STR && t[5].as.text.len == 2);
+        assert(!memcmp(t[5].as.text.data, "ok", 2));
+        assert(t[6].kind == RDC_PLUS);
+    }
+    assert(out.tokens[7 * groups].kind == RDC_EOF);
+    rdc_lex_free(&out);
+}
+
 static void check_recovery(void) {
     const char src[] = "// \xf0\x9f\x90\x8e\r\n\"\xc3\xa9\\q\"; 9223372036854775808 2562047788016h 1..2";
     RdcLexed out;
@@ -70,6 +97,7 @@ static void check_utf8(void) {
 
 int main(void) {
     check_literals();
+    check_token_growth();
     check_recovery();
     check_utf8();
 }
