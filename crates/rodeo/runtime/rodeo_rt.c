@@ -1098,6 +1098,9 @@ RdVal rd_i64_parse(RdVal s) { return parse_i64_str(rd_as_str(s)); }
 RdVal rd_f64_parse(RdVal s) { return parse_f64_str(rd_as_str(s)); }
 RdVal rd_i64_from_f64(RdVal v) {
     if (v.tag != RD_F64) rd_abort("from_f64 needs f64");
+    /* INT64_MAX rounds up to 2^63 in binary64. Use an exclusive upper
+     * bound and require both comparisons so NaN also fails before the cast. */
+    if (!(v.as.f >= -0x1p63 && v.as.f < 0x1p63)) rd_abort("integer overflow");
     return rd_i64((int64_t)v.as.f);
 }
 RdVal rd_f64_from_i64(RdVal v) { return rd_f64((double)rd_as_i64(v)); }
