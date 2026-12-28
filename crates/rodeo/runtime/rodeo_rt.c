@@ -745,14 +745,29 @@ RdVal rd_list_slice(RdVal list, RdVal start, RdVal end) {
     if (list.tag != RD_LIST) rd_abort("slice needs a list");
     int64_t a = rd_as_i64(start), b = rd_as_i64(end);
     if (a < 0 || b < a || b > list.as.list->len) rd_abort("list slice out of bounds");
-    RdVal out = list.as.list->elem == 1 ? rd_list_new_i64()
-        : list.as.list->elem == 2 ? rd_list_new_str()
-        : rd_list_new();
-    for (int64_t i = a; i < b; i++) {
-        if (list.as.list->elem == 1) rd_list_push_i64(out, list.as.list->idata[i]);
-        else if (list.as.list->elem == 2) rd_list_push_str(out, list.as.list->sdata[i]);
-        else rd_list_push(out, list.as.list->data[i]);
+    RdList *src = list.as.list;
+    if (src->elem == 1 || src->elem == 2) {
+        RdVal out = src->elem == 1 ? rd_list_new_i64() : rd_list_new_str();
+        if (a == b) return out;
+
+        /* Keep the capacity that repeated pushes would reach, without
+         * retaining each intermediate buffer in the arena. */
+        size_t stride = src->elem == 1 ? sizeof *src->idata : sizeof *src->sdata;
+        uint64_t cap = 4;
+        while (cap < (uint64_t)(b - a)) cap *= 2;
+        if (cap > SIZE_MAX / stride) rd_abort("list slice too large");
+
+        RdList *dst = out.as.list;
+        dst->len = b - a;
+        dst->cap = (int64_t)cap;
+        void *data = rd_alloc((size_t)cap * stride);
+        size_t bytes = (size_t)dst->len * stride;
+        if (src->elem == 1) dst->idata = memcpy(data, src->idata + a, bytes);
+        else dst->sdata = memcpy(data, src->sdata + a, bytes);
+        return out;
     }
+    RdVal out = rd_list_new();
+    for (int64_t i = a; i < b; i++) rd_list_push(out, src->data[i]);
     return out;
 }
 
