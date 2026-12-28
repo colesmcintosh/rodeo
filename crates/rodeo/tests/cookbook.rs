@@ -328,4 +328,12 @@ fn cookbook_git_stats() {
     let (code, stdout, stderr) = ride("06-git-stats", &[repo.to_str().unwrap()], &[]);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(stdout, expected("06-git-stats"));
+
+    commit(&repo, "Alice|Ops", "2026-03-02T13:00:00", "f.txt", "six");
+    let (code, stdout, stderr) = ride("06-git-stats", &[repo.to_str().unwrap()], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "commits: 6\nauthors: 4\n  3  Alice\n  1  Alice|Ops\n  1  Bob\n  1  Cara\nbusiest_day: 2026-03-02 (4)\n"
+    );
 }

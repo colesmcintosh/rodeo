@@ -6,6 +6,8 @@ Run `git log` through `proc.run` with an argument list, then print commits per a
 rodeo ride cookbook/06-git-stats/main.rodeo -- .
 ```
 
+The log format puts the date first. Everything after the first `|` belongs to the author name, so `Alice` and `Alice|Ops` count separately.
+
 Tests build a tiny repo with Alice, Bob, and Cara commits. Pass that repo path as the argument.
 
 Sample output:
