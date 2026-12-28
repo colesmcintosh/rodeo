@@ -94,6 +94,59 @@ static void check_recovery(void) {
     assert(!parsed.root && parsed.next == lexed.tokens);
 }
 
+static const RdcBlockError *expect_error(const RdcBlockError *e, size_t offset, size_t line,
+                                         size_t col, size_t width, const char *code,
+                                         const char *message, const char *fix) {
+    assert(e);
+    RdcSpan span = e->diagnostic.span;
+    assert(span.start.offset == offset && span.end.offset == offset + width);
+    assert(span.start.line == line && span.end.line == line);
+    assert(span.start.column == col && span.end.column == col + width);
+    same(e->diagnostic.code, code);
+    same(e->diagnostic.message, message);
+    same(e->diagnostic.fix, fix);
+    return e->next;
+}
+
+static void check_interpolation(void) {
+    /* The checker stops an embedded expression at its first closing brace.
+     * A complete match passed directly can also recover into the next operand. */
+    static const char source[] =
+        "match true {\n  true => break,\n  false => continue,\n} + match false { _ => 0 }";
+    const char *message = "`match` is a statement, not an expression";
+    const char *fix = "declare a typed mutable binding (e.g. `var n: i64 = 0`) before a standalone "
+                      "match, then assign to it in each arm";
+    RdcLexed tokens;
+    RdcParsedInterpolation result;
+    for (int complete = 0; complete < 2; ++complete) {
+        size_t len = complete ? strlen(source) : strcspn(source, "}");
+        assert(rdc_lex(source, len, &tokens) == RDC_LEX_OK && !tokens.error_count);
+        assert(rdc_parse_interpolation(&tokens, &result) == RDC_PARSE_OK);
+        const RdcBlockError *e = expect_error(result.errors, 0, 1, 1, 5, "E0163", message, fix);
+        e = expect_error(e, 23, 2, 11, 5, "E0163", "`break` needs a block in a match arm",
+                         "write `=> { break }`");
+        e = expect_error(e, 41, 3, 12, 8, "E0163", "`continue` needs a block in a match arm",
+                         "write `=> { continue }`");
+        if (complete) {
+            e = expect_error(e, 55, 4, 5, 5, "E0163", message, fix);
+        } else {
+            e = expect_error(e, 51, 4, 1, 0, "E0145", "expected `}` to close match", "insert `}`");
+        }
+        assert(!e);
+        rdc_interpolation_free(&result);
+        assert(!result.storage && !result.root && !result.errors);
+        rdc_lex_free(&tokens);
+    }
+
+    const char valid[] = "json.parse<i64>(\"1\")?\nignored";
+    assert(rdc_lex(valid, strlen(valid), &tokens) == RDC_LEX_OK && !tokens.error_count);
+    assert(rdc_parse_interpolation(&tokens, &result) == RDC_PARSE_OK);
+    assert(!result.errors && result.root && result.root->kind == RDC_EXPR_TRY);
+    assert(result.root->range.last[1].kind == RDC_NEWLINE);
+    rdc_interpolation_free(&result);
+    rdc_lex_free(&tokens);
+}
+
 static void check_limits(void) {
     static char buf[100000];
     const char branch[] = " else if x{}";
@@ -124,6 +177,7 @@ int main(void) {
     check_body();
     check_match();
     check_recovery();
+    check_interpolation();
     check_limits();
     rdc_block_free(&parsed);
     assert(!parsed.root && !parsed.storage && !parsed.next && !parsed.errors);
