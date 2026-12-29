@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/colesmcintosh/rodeo/security/advisories/new
+    about: Send security concerns directly to Rodeo’s maintainers through GitHub.
   - name: Installation guide
     url: https://github.com/colesmcintosh/rodeo/blob/main/INSTALL.md
     about: Check platform requirements and setup instructions.
