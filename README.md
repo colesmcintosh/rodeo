@@ -195,6 +195,10 @@ Rodeo is v0. The language compiles to native binaries, and its principal CLI too
 - [x] Reproducible comparative benchmark suite
 - [ ] Targeted performance improvements
 
+## Contributing
+
+Humans and AI agents are welcome. See [Contributing to Rodeo](CONTRIBUTING.md) to report a bug, run checks or open a pull request.
+
 ## License
 
 Rodeo is open source under the [MIT license](LICENSE).
