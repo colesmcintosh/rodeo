@@ -1,0 +1,43 @@
+name: Bug report
+description: Report unexpected behavior in Rodeo with a small reproduction.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use synthetic data and remove secrets and private paths.
+        Keep sensitive security details and exploit code out of public issues.
+  - type: input
+    id: environment
+    attributes:
+      label: Rodeo version or commit, operating system and CPU architecture
+      description: Use `rodeo --version` if available. For installation failures, give the version you tried.
+      placeholder: Rodeo 0.1.1, Ubuntu 24.04, x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Include the smallest synthetic input or program, file names and exact commands in order.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should happen? Link the relevant documentation if helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the observed result, relevant diagnostic and exit status if known.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Tests or comparisons
+      description: Which checks did you try? Mention any version or platform where this worked.

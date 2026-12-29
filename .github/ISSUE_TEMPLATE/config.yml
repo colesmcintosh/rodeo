@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installation guide
+    url: https://github.com/colesmcintosh/rodeo/blob/main/INSTALL.md
+    about: Check platform requirements and setup instructions.
+  - name: Language specification
+    url: https://github.com/colesmcintosh/rodeo/blob/main/SPEC.md
+    about: Look up syntax, types and standard library behavior.
