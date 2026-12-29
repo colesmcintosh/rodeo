@@ -19,6 +19,7 @@ rodeo --version
 `rodeo rope` checks types and `rodeo wrangle` formats source without a C compiler. Rodeo emits C for native execution. New builds with `ride`, `brand`, or the REPL need a C11 compiler, linker, system headers, and thread support. A cached `ride` reuses the existing executable.
 
 - On Debian or Ubuntu, use `build-essential`. HTTP programs also need `libcurl4-openssl-dev`.
+- On Fedora 45 (x86-64), use `gcc`. HTTP programs also need `libcurl-devel`.
 - On macOS, use Xcode Command Line Tools (`xcode-select --install`). The SDK includes curl headers.
 - If your compiler is named differently, set `CC` to its executable, for example `export CC=clang`.
 
