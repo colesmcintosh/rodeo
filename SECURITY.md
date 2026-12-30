@@ -15,3 +15,11 @@ Rodeo includes the compiler, CLI, runtime and the tools that build and distribut
 Contributors and reviewers should check that changes preserve compiler correctness
 and memory safety, justify new dependencies and permissions, and protect the
 integrity of CI workflows, build artifacts and releases.
+
+## Scope
+
+This policy covers the Rodeo compiler, CLI, runtime, installer, release archives, and the GitHub Actions workflows that build and publish them.
+
+## Supported versions
+
+Security fixes land on `main` and in the latest tagged release. Older tags are not maintained.
