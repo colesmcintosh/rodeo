@@ -1700,6 +1700,22 @@ struct JsonType {
 static JsonType *json_type_cache[64];
 static int json_type_cache_n = 0;
 
+enum { JSON_MAX_DEPTH = 256 };
+
+static int json_enter(JsonParser *j) {
+    if (j->err) return 0;
+    if (j->depth >= JSON_MAX_DEPTH) {
+        j->err = "json: nesting is too deep\nfix: reduce nested arrays or objects";
+        return 0;
+    }
+    j->depth++;
+    return 1;
+}
+
+static void json_leave(JsonParser *j) {
+    if (j->depth > 0) j->depth--;
+}
+
 static void json_skip(JsonParser *j) {
     while (*j->p == ' ' || *j->p == '\n' || *j->p == '\t' || *j->p == '\r') j->p++;
 }
@@ -1890,33 +1906,37 @@ static void json_skip_value(JsonParser *j) {
         return;
     }
     if (*j->p == '[') {
+        if (!json_enter(j)) return;
         j->p++;
         json_skip(j);
-        if (*j->p == ']') { j->p++; return; }
+        if (*j->p == ']') { j->p++; json_leave(j); return; }
         for (;;) {
             json_skip_value(j);
-            if (j->err) return;
+            if (j->err) { json_leave(j); return; }
             json_skip(j);
             if (*j->p == ',') { j->p++; continue; }
-            if (*j->p == ']') { j->p++; return; }
+            if (*j->p == ']') { j->p++; json_leave(j); return; }
             j->err = "expected `,` or `]` in JSON array";
+            json_leave(j);
             return;
         }
     }
     if (*j->p == '{') {
+        if (!json_enter(j)) return;
         j->p++;
         json_skip(j);
-        if (*j->p == '}') { j->p++; return; }
+        if (*j->p == '}') { j->p++; json_leave(j); return; }
         for (;;) {
             json_skip_string(j);
-            if (j->err) return;
-            if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; return; }
+            if (j->err) { json_leave(j); return; }
+            if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; json_leave(j); return; }
             json_skip_value(j);
-            if (j->err) return;
+            if (j->err) { json_leave(j); return; }
             json_skip(j);
             if (*j->p == ',') { j->p++; continue; }
-            if (*j->p == '}') { j->p++; return; }
+            if (*j->p == '}') { j->p++; json_leave(j); return; }
             j->err = "expected `,` or `}` in JSON object";
+            json_leave(j);
             return;
         }
     }
@@ -2061,6 +2081,7 @@ static RdVal json_parse_number(JsonParser *j, JsonType *ty) {
 
 static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
     if (!json_eat(j, '{')) { rd_json_fail(j, "object"); return rd_void(); }
+    if (!json_enter(j)) return rd_void();
     RdVal st = rd_struct_new(ty->struct_name ? ty->struct_name : "struct", ty->nfields);
     int64_t seen_words = (ty->nfields + 63) / 64;
     uint64_t seen_stack[4];
@@ -2075,7 +2096,7 @@ static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
         for (;;) {
             json_skip(j);
             int matched = -1;
-            if (*j->p != '"') { j->err = "expected JSON string"; return rd_void(); }
+            if (*j->p != '"') { j->err = "expected JSON string"; json_leave(j); return rd_void(); }
             const char *kstart = j->p + 1;
             const char *kp = kstart;
             int kesc = 0;
@@ -2087,7 +2108,7 @@ static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
                 }
                 kp++;
             }
-            if (*kp != '"') { j->err = "unterminated JSON string"; return rd_void(); }
+            if (*kp != '"') { j->err = "unterminated JSON string"; json_leave(j); return rd_void(); }
             if (!kesc) {
                 int64_t klen = (int64_t)(kp - kstart);
                 j->p = kp + 1;
@@ -2099,7 +2120,7 @@ static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
                 }
             } else {
                 RdVal key = json_parse_str(j);
-                if (j->err) return rd_void();
+                if (j->err) { json_leave(j); return rd_void(); }
                 for (int64_t i = 0; i < ty->nfields; i++) {
                     if (ty->fields[i].name_len == key.as.s.len && memcmp(key.as.s.ptr, ty->fields[i].name, (size_t)key.as.s.len) == 0) {
                         matched = (int)i;
@@ -2107,31 +2128,33 @@ static RdVal json_parse_struct(JsonParser *j, JsonType *ty) {
                     }
                 }
             }
-            if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; return rd_void(); }
+            if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; json_leave(j); return rd_void(); }
             if (matched >= 0) {
                 rd_json_path_field(j, ty->fields[matched].name, ty->fields[matched].name_len);
                 RdVal fv = json_parse_typed(j, ty->fields[matched].ty);
                 rd_json_path_pop(j);
-                if (j->err) return rd_void();
-                if (fv.tag == RD_NULL) { rd_json_fail_got(j, "value", "null"); return rd_void(); }
+                if (j->err) { json_leave(j); return rd_void(); }
+                if (fv.tag == RD_NULL) { rd_json_fail_got(j, "value", "null"); json_leave(j); return rd_void(); }
                 rd_struct_set(st, matched, ty->fields[matched].name, fv);
                 seen[matched / 64] |= (uint64_t)1 << (matched % 64);
             } else {
                 json_skip_value(j);
-                if (j->err) return rd_void();
+                if (j->err) { json_leave(j); return rd_void(); }
             }
             json_skip(j);
             if (*j->p == ',') { j->p++; continue; }
             break;
         }
     }
-    if (!json_eat(j, '}')) { j->err = "expected `}` in JSON object"; return rd_void(); }
+    if (!json_eat(j, '}')) { j->err = "expected `}` in JSON object"; json_leave(j); return rd_void(); }
     for (int64_t i = 0; i < ty->nfields; i++) {
         if ((seen[i / 64] & ((uint64_t)1 << (i % 64))) == 0) {
             rd_json_fail_missing(j, ty->fields[i].name, ty->fields[i].name_len);
+            json_leave(j);
             return rd_void();
         }
     }
+    json_leave(j);
     return st;
 }
 
@@ -2172,23 +2195,25 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
             rd_json_fail(j, ty->desc ? ty->desc : "array");
             return rd_void();
         }
+        if (!json_enter(j)) return rd_void();
         j->p++;
         JsonType *elem = ty->kind == JT_ANY ? json_type_any() : ty->inner;
         RdVal list = rd_list_new();
         json_skip(j);
-        if (*j->p == ']') { j->p++; return list; }
+        if (*j->p == ']') { j->p++; json_leave(j); return list; }
         int64_t index = 0;
         for (;;) {
             rd_json_path_index(j, index);
             RdVal item = json_parse_typed(j, elem);
             rd_json_path_pop(j);
-            if (j->err) return rd_void();
+            if (j->err) { json_leave(j); return rd_void(); }
             rd_list_push(list, item);
             index++;
             json_skip(j);
             if (*j->p == ',') { j->p++; continue; }
-            if (*j->p == ']') { j->p++; return list; }
+            if (*j->p == ']') { j->p++; json_leave(j); return list; }
             j->err = "expected `,` or `]` in JSON array";
+            json_leave(j);
             return rd_void();
         }
     }
@@ -2198,6 +2223,7 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
             rd_json_fail(j, ty->desc ? ty->desc : "object");
             return rd_void();
         }
+        if (!json_enter(j)) return rd_void();
         j->p++;
         JsonType *inner = ty->kind == JT_ANY ? json_type_any() : ty->inner;
         RdVal map = rd_map_new();
@@ -2205,19 +2231,20 @@ static RdVal json_parse_typed(JsonParser *j, JsonType *ty) {
         if (*j->p != '}') {
             for (;;) {
                 RdVal key = json_parse_str(j);
-                if (j->err) return rd_void();
-                if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; return rd_void(); }
+                if (j->err) { json_leave(j); return rd_void(); }
+                if (!json_eat(j, ':')) { j->err = "expected `:` in JSON object"; json_leave(j); return rd_void(); }
                 rd_json_path_field(j, key.as.s.ptr, key.as.s.len);
                 RdVal val = json_parse_typed(j, inner);
                 rd_json_path_pop(j);
-                if (j->err) return rd_void();
+                if (j->err) { json_leave(j); return rd_void(); }
                 rd_map_set(map, key, val);
                 json_skip(j);
                 if (*j->p == ',') { j->p++; continue; }
                 break;
             }
         }
-        if (!json_eat(j, '}')) { j->err = "expected `}` in JSON object"; return rd_void(); }
+        if (!json_eat(j, '}')) { j->err = "expected `}` in JSON object"; json_leave(j); return rd_void(); }
+        json_leave(j);
         return map;
     }
     j->err = "invalid JSON";
@@ -2243,6 +2270,7 @@ void rd_json_init(RdJson *j, RdVal s) {
     j->path[0] = 0;
     j->path_len = 0;
     j->path_depth = 0;
+    j->depth = 0;
 }
 
 RdVal rd_json_finish(RdJson *j, RdVal v) {
