@@ -1462,10 +1462,18 @@ static void curl_boot(void) {
 
 static size_t http_write(char *ptr, size_t size, size_t nmemb, void *userdata) {
     HttpBuf *buf = (HttpBuf *)userdata;
+    if (size != 0 && nmemb > SIZE_MAX / size) return 0;
     size_t n = size * nmemb;
+    if (n > SIZE_MAX - buf->len - 1) return 0;
     if (buf->len + n + 1 > buf->cap) {
         size_t cap = buf->cap ? buf->cap : 256;
-        while (cap < buf->len + n + 1) cap *= 2;
+        while (cap < buf->len + n + 1) {
+            if (cap > SIZE_MAX / 2) {
+                cap = buf->len + n + 1;
+                break;
+            }
+            cap *= 2;
+        }
         char *next = (char *)realloc(buf->data, cap);
         if (!next) return 0;
         buf->data = next;
