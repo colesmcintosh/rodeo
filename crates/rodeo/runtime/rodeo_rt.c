@@ -1485,6 +1485,12 @@ static size_t http_write(char *ptr, size_t size, size_t nmemb, void *userdata) {
     return n;
 }
 
+#ifdef RD_TEST_HTTP_WRITE
+size_t rd_test_http_write(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    return http_write(ptr, size, nmemb, userdata);
+}
+#endif
+
 static CURL *http_handle(void) {
     pthread_once(&curl_once, curl_boot);
     if (!tls_curl) {
