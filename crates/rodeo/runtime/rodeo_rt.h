@@ -322,6 +322,7 @@ typedef struct {
     int path_len;
     int path_mark[32];
     int path_depth;
+    int depth;
 } RdJson;
 
 void rd_json_init(RdJson *j, RdVal s);

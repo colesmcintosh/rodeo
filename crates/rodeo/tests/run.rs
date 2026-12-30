@@ -248,6 +248,37 @@ fn ride_fs_and_env() {
 }
 
 #[test]
+fn fs_read_rejects_path_with_interior_nul() {
+    let dir = std::env::temp_dir().join("rodeo-e2e-nul");
+    fs::create_dir_all(&dir).unwrap();
+    let secret = dir.join("secret");
+    fs::write(&secret, "classified").unwrap();
+    let path_file = dir.join("path.bin");
+    let mut raw = secret.display().to_string().into_bytes();
+    raw.push(0);
+    raw.extend_from_slice(b"ignored");
+    fs::write(&path_file, raw).unwrap();
+    let src = write_src(
+        "nul_path.rodeo",
+        &format!(
+            "fn main() -> !void {{\n    let raw: str = fs.read(\"{}\")?\n    let body: str = fs.read(raw)?\n    print(body)\n}}\n",
+            path_file.display()
+        ),
+    );
+    let output = rodeo()
+        .args(["ride", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("interior NUL"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("classified"));
+}
+
+#[test]
 fn ride_proc_and_time() {
     let path = write_src(
         "proc.rodeo",
