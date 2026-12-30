@@ -1101,10 +1101,10 @@ impl Parser {
                     span: tok.span,
                 })
             }
-            TokenKind::Float(v) => {
+            TokenKind::Float(v, raw) => {
                 self.bump();
                 Some(Expr {
-                    kind: ExprKind::Float(v),
+                    kind: ExprKind::Float(v, raw),
                     span: tok.span,
                 })
             }
@@ -1488,7 +1488,7 @@ fn token_text(kind: &TokenKind) -> &'static str {
         TokenKind::Eof => "end of file",
         TokenKind::Ident(_) => "identifier",
         TokenKind::Int(_) => "integer",
-        TokenKind::Float(_) => "float",
+        TokenKind::Float(_, _) => "float",
         TokenKind::Str(_) => "string",
         TokenKind::Duration { .. } => "duration",
     }

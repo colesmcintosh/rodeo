@@ -7,10 +7,16 @@ fn ride(name: &str, src: &str) -> std::process::Output {
     let path = dir.join(name);
     fs::write(&path, src).unwrap();
     Command::new(env!("CARGO_BIN_EXE_rodeo"))
-        .env(
-            "RODEO_CACHE",
-            std::env::temp_dir().join("rodeo-json-errors-cache"),
-        )
+        .env("RODEO_CACHE", {
+            let cache = std::env::temp_dir().join("rodeo-json-errors-cache");
+            fs::create_dir_all(&cache).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            cache
+        })
         .args(["ride", path.to_str().unwrap()])
         .output()
         .unwrap()
