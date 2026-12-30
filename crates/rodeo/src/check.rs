@@ -671,7 +671,7 @@ impl Checker {
     fn check_expr(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
         match &expr.kind {
             ExprKind::Int(_) => Ty::I64,
-            ExprKind::Float(_) => Ty::F64,
+            ExprKind::Float(_, _) => Ty::F64,
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Duration { .. } => Ty::Duration,
             ExprKind::Str(s) => {

@@ -111,16 +111,11 @@ fn c_formatter_matches_reference() {
     floats.push('}');
     compare(&probe, &floats);
 
-    // The reference prints overflow as inf.0, which fails a second parse.
+    // Overflowing decimal floats keep their original spelling so a second
+    // parse still succeeds.
     let digits = "9".repeat(310);
     let src = format!("fn f() -> void {{ {digits}.0 }}");
-    let overflow = format_source("input", &src).unwrap();
-    assert!(format_source("again", &overflow).is_err());
-    assert!(run(&probe, &overflow, 1).is_empty());
-    let fixed = format!("fn f() -> void {{\n    {digits}.0\n}}\n");
-    assert_eq!(run(&probe, &src, 0), fixed.as_bytes());
-    assert_eq!(run(&probe, &fixed, 0), fixed.as_bytes());
-    assert_eq!(format_source("again", &fixed).unwrap(), overflow);
+    compare(&probe, &src);
 
     fs::remove_dir_all(work).unwrap();
 }

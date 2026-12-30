@@ -57,7 +57,7 @@ fn tree(out: &mut String, e: &Expr) {
     let span = e.span;
     match &e.kind {
         Int(_) => record(out, span, "Int"),
-        Float(_) => record(out, span, "Float"),
+        Float(_, _) => record(out, span, "Float"),
         Bool(_) => record(out, span, "Bool"),
         Str(_) => record(out, span, "Str"),
         Duration { .. } => record(out, span, "Duration"),
