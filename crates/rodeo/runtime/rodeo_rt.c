@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -1278,6 +1279,106 @@ static void walk_push(WalkEntries *entries, RdVal entry) {
     entries->items[entries->len++] = entry.as.st;
 }
 
+static int walk_open_flags(int nofollow) {
+    int flags = O_RDONLY | O_CLOEXEC;
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+    if (nofollow) flags |= O_NOFOLLOW;
+    return flags;
+}
+
+static void walk_into(WalkEntries *entries, const char *path, int known_dir);
+static void walk_read_dir(WalkEntries *entries, DIR *d, const char *path);
+
+/* Stat a child through the open directory fd so the kernel does not
+ * re-resolve the full path for every file. */
+static int walk_stat_child(int dfd, const char *name, const char *child, struct stat *st, int nofollow) {
+    if (dfd >= 0) return fstatat(dfd, name, st, nofollow ? AT_SYMLINK_NOFOLLOW : 0) == 0;
+    return (nofollow ? lstat(child, st) : stat(child, st)) == 0;
+}
+
+static void walk_open_child_dir(WalkEntries *entries, int dfd, const char *name, const char *child) {
+    int cfd = dfd >= 0 ? openat(dfd, name, walk_open_flags(1)) : -1;
+    if (cfd >= 0) {
+        struct stat st;
+        int have_stat = fstat(cfd, &st) == 0;
+        walk_push(entries, entry_vals(child, 0, 1, have_stat ? (int64_t)st.st_size : 0));
+        DIR *d = fdopendir(cfd);
+        if (!d) {
+            close(cfd);
+            return;
+        }
+        walk_read_dir(entries, d, child);
+        closedir(d);
+        return;
+    }
+    struct stat cst;
+    int ok = walk_stat_child(dfd, name, child, &cst, 1);
+    walk_push(entries, entry_vals(child, 0, 1, ok ? (int64_t)cst.st_size : 0));
+}
+
+static void walk_read_dir(WalkEntries *entries, DIR *d, const char *path) {
+    int dfd = dirfd(d);
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char child[4096];
+        snprintf(child, sizeof child, "%s/%s", path, ent->d_name);
+#ifdef DT_DIR
+        if (ent->d_type == DT_DIR) {
+            walk_open_child_dir(entries, dfd, ent->d_name, child);
+            continue;
+        }
+        if (ent->d_type == DT_REG) {
+            struct stat cst;
+            int ok = walk_stat_child(dfd, ent->d_name, child, &cst, 0);
+            walk_push(entries, entry_vals(child, 1, 0, ok ? (int64_t)cst.st_size : 0));
+            continue;
+        }
+        if (ent->d_type != DT_UNKNOWN) {
+            struct stat cst;
+            int ok = walk_stat_child(dfd, ent->d_name, child, &cst, 0);
+            walk_push(entries, entry_vals(child, 0, 0, ok ? (int64_t)cst.st_size : 0));
+            continue;
+        }
+        /* Unknown type: classify without following so a symlink loop cannot recurse. */
+        {
+            struct stat cst;
+            int ok = walk_stat_child(dfd, ent->d_name, child, &cst, 1);
+            if (ok && S_ISLNK(cst.st_mode)) {
+                int followed = walk_stat_child(dfd, ent->d_name, child, &cst, 0);
+                walk_push(entries, entry_vals(child, 0, 0, followed ? (int64_t)cst.st_size : 0));
+                continue;
+            }
+            if (ok && S_ISDIR(cst.st_mode)) {
+                walk_open_child_dir(entries, dfd, ent->d_name, child);
+                continue;
+            }
+            walk_push(
+                entries,
+                entry_vals(child, ok && S_ISREG(cst.st_mode), 0, ok ? (int64_t)cst.st_size : 0)
+            );
+            continue;
+        }
+#endif
+        walk_into(entries, child, 0);
+    }
+}
+
+static void walk_listed_dir(WalkEntries *entries, int fd, const char *path) {
+    struct stat st;
+    int have_stat = fstat(fd, &st) == 0;
+    walk_push(entries, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
+    DIR *d = fdopendir(fd);
+    if (!d) {
+        close(fd);
+        return;
+    }
+    walk_read_dir(entries, d, path);
+    closedir(d);
+}
+
 static void walk_into(WalkEntries *entries, const char *path, int known_dir) {
     struct stat st;
     int have_stat = stat(path, &st) == 0;
@@ -1292,37 +1393,20 @@ static void walk_into(WalkEntries *entries, const char *path, int known_dir) {
             )
         );
         if (!have_stat || !S_ISDIR(st.st_mode)) return;
-    } else {
-        walk_push(entries, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
+        int fd = open(path, walk_open_flags(0));
+        if (fd < 0) return;
+        DIR *d = fdopendir(fd);
+        if (!d) {
+            close(fd);
+            return;
+        }
+        walk_read_dir(entries, d, path);
+        closedir(d);
+        return;
     }
-    DIR *d = opendir(path);
-    if (!d) return;
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        char child[4096];
-        snprintf(child, sizeof child, "%s/%s", path, ent->d_name);
-#ifdef DT_DIR
-        if (ent->d_type == DT_DIR) {
-            walk_into(entries, child, 1);
-            continue;
-        }
-        if (ent->d_type == DT_REG) {
-            struct stat cst;
-            int ok = stat(child, &cst) == 0;
-            walk_push(entries, entry_vals(child, 1, 0, ok ? (int64_t)cst.st_size : 0));
-            continue;
-        }
-        if (ent->d_type != DT_UNKNOWN) {
-            struct stat cst;
-            int ok = stat(child, &cst) == 0;
-            walk_push(entries, entry_vals(child, 0, 0, ok ? (int64_t)cst.st_size : 0));
-            continue;
-        }
-#endif
-        walk_into(entries, child, 0);
-    }
-    closedir(d);
+    int fd = open(path, walk_open_flags(0));
+    if (fd >= 0) walk_listed_dir(entries, fd, path);
+    else walk_push(entries, entry_vals(path, 0, 1, have_stat ? (int64_t)st.st_size : 0));
 }
 
 static int entry_path_cmp(const void *a, const void *b) {
