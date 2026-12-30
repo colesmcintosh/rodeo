@@ -42,7 +42,7 @@ fn reference(bytes: &[u8]) -> (i32, String) {
                 hex(&mut out, &s);
             }
             TokenKind::Int(n) => write!(out, "Int {n}").unwrap(),
-            TokenKind::Float(f) => write!(out, "Float {:016x}", f.to_bits()).unwrap(),
+            TokenKind::Float(f, _) => write!(out, "Float {:016x}", f.to_bits()).unwrap(),
             TokenKind::Duration { amount, unit } => {
                 write!(out, "Duration {amount}{}", unit.as_str()).unwrap();
             }

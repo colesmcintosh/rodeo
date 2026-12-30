@@ -17,10 +17,14 @@ fn cookbook_dir(name: &str) -> PathBuf {
 
 fn rodeo() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rodeo"));
-    cmd.env(
-        "RODEO_CACHE",
-        std::env::temp_dir().join(format!("rodeo-cookbook-cache-{}", std::process::id())),
-    );
+    let cache = std::env::temp_dir().join(format!("rodeo-cookbook-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    cmd.env("RODEO_CACHE", cache);
     cmd
 }
 

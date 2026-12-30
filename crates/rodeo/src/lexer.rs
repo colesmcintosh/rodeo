@@ -5,7 +5,7 @@ use crate::span::Span;
 pub enum TokenKind {
     Ident(String),
     Int(i64),
-    Float(f64),
+    Float(f64, String),
     Str(String),
     Duration { amount: i64, unit: DurationUnit },
     Let,
@@ -317,7 +317,7 @@ impl Lexer {
                 self.bump();
             }
             match raw.parse::<f64>() {
-                Ok(v) => self.push(TokenKind::Float(v), start),
+                Ok(v) => self.push(TokenKind::Float(v, raw), start),
                 Err(_) => self.error(
                     start,
                     "E0004",
@@ -640,7 +640,7 @@ mod tests {
                     amount: 1,
                     unit: DurationUnit::H
                 },
-                TokenKind::Float(0.5),
+                TokenKind::Float(0.5, "0.5".into()),
                 TokenKind::Eof,
             ]
         );

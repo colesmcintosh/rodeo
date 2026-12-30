@@ -214,12 +214,16 @@ fn format_pattern(p: &Pattern) -> String {
 fn format_expr(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Int(v) => v.to_string(),
-        ExprKind::Float(v) => {
-            let s = v.to_string();
-            if s.contains('.') {
-                s
+        ExprKind::Float(v, raw) => {
+            if !v.is_finite() {
+                raw.clone()
             } else {
-                format!("{s}.0")
+                let s = v.to_string();
+                if s.contains('.') {
+                    s
+                } else {
+                    format!("{s}.0")
+                }
             }
         }
         ExprKind::Bool(v) => v.to_string(),
@@ -401,5 +405,23 @@ mod tests {
         let src = "fn main() -> !void {\n    print(\"\\{ok\\}\")\n}\n";
         let out = format_source("t.rodeo", src).unwrap();
         assert!(out.contains("\\{ok\\}"), "{out}");
+    }
+
+    #[test]
+    fn overflow_float_keeps_parseable_spelling() {
+        let digits = "9".repeat(310);
+        let src = format!(
+            "fn main() -> void {{\n    let x: f64 = {digits}.0\n    let y: f64 = -{digits}.0\n}}\n"
+        );
+        let out = format_source("t.rodeo", &src).unwrap();
+        assert!(
+            out.contains(&format!("{digits}.0")),
+            "overflow float spelling was rewritten: {out}"
+        );
+        assert!(!out.contains("inf"), "{out}");
+        let again = format_source("t.rodeo", &out).unwrap();
+        assert_eq!(out, again);
+        let (diags, _) = crate::check::compile_check("t.rodeo", &out);
+        assert!(diags.is_empty(), "{diags:?}");
     }
 }
