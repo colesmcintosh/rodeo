@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose a focused improvement to Rodeo.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe one use case. Use synthetic examples and leave out secrets and private data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and use case
+      description: What are you trying to do, and where does the current workflow fall short?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired behavior
+      description: What would success look like? A small input and expected output can help.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What workarounds have you considered, and what tradeoffs do they involve?
