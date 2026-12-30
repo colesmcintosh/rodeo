@@ -12,6 +12,11 @@ fn parallel_ride_same_script_cold_cache() {
     let dir = std::env::temp_dir().join(format!("rodeo-cache-race-{stamp}"));
     let cache = dir.join("cache");
     fs::create_dir_all(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let src = dir.join("hello.rodeo");
     fs::write(&src, "fn main() -> !void {\n    print(\"cache-ok\")\n}\n").unwrap();
 
@@ -92,5 +97,30 @@ fn default_cache_is_private_and_rejects_symlinks() {
     let output = run();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("not a symlink"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn rodeocache_override_rejects_world_writable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rodeo-override-cache-{stamp}"));
+    let cache = dir.join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o777)).unwrap();
+    let src = dir.join("hello.rodeo");
+    fs::write(&src, "fn main() -> void {\n    print(\"private\")\n}\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
+        .env("RODEO_CACHE", &cache)
+        .args(["ride", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cache is not private"));
     fs::remove_dir_all(&dir).unwrap();
 }
