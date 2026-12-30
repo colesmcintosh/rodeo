@@ -710,11 +710,12 @@ RdVal rd_str_join(RdVal list, RdVal sep) {
     if (list.tag != RD_LIST) rd_abort("join needs a list");
     list_ensure_boxed(list.as.list);
     RdStr s = rd_as_str(sep);
-    RdVal out = rd_str_lit("", 0);
+    RdVal out = rd_str_static("", 0);
     for (int64_t i = 0; i < list.as.list->len; i++) {
         if (list.as.list->data[i].tag != RD_STR) rd_abort("join needs [str]");
-        if (i) out = rd_str_append(out, rd_str_lit(s.ptr, s.len));
-        out = rd_concat(out, list.as.list->data[i]);
+        if (i && s.len > 0) out = rd_str_append_bytes(out, s.ptr, s.len);
+        RdStr part = rd_as_str(list.as.list->data[i]);
+        out = rd_str_append_bytes(out, part.ptr, part.len);
     }
     return out;
 }
