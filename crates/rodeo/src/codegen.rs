@@ -2002,17 +2002,38 @@ fn sanitize(name: &str) -> String {
 }
 
 fn escape_c(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\u{1}' => out.push('{'),
-            '\u{2}' => out.push('}'),
-            c => out.push(c),
+    escape_c_bytes(s.as_bytes(), true)
+}
+
+/// Escape a filesystem path for a C string literal. Brace-marker bytes stay bytes.
+pub(crate) fn escape_c_path(path: &str) -> String {
+    escape_c_bytes(path.as_bytes(), false)
+}
+
+fn escape_c_bytes(bytes: &[u8], brace_markers: bool) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut after_hex = false;
+    for &b in bytes {
+        // A hex escape consumes every following hex digit, so split the literal
+        // before a raw digit: "\x00" "b" rather than "\x00b".
+        if after_hex && b.is_ascii_hexdigit() {
+            out.push_str("\" \"");
+        }
+        after_hex = false;
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            b'\r' => out.push_str("\\r"),
+            b'?' => out.push_str("\\?"),
+            0x01 if brace_markers => out.push('{'),
+            0x02 if brace_markers => out.push('}'),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\x{b:02x}");
+                after_hex = true;
+            }
         }
     }
     out
@@ -2524,4 +2545,46 @@ fn method_c(name: &str) -> Option<&'static str> {
         "to_f64" => "rd_str_to_f64",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::compile_check;
+
+    #[test]
+    fn escape_c_covers_controls_trigraphs_utf8_and_hex_run_on() {
+        assert_eq!(escape_c("a\"b\\c"), "a\\\"b\\\\c");
+        assert_eq!(escape_c("\n\t\r"), "\\n\\t\\r");
+        assert_eq!(escape_c("??/n??="), "\\?\\?/n\\?\\?=");
+        assert_eq!(escape_c("\0b"), "\\x00\" \"b");
+        assert_eq!(escape_c("\0g"), "\\x00g");
+        assert_eq!(escape_c("\u{7f}a"), "\\x7f\" \"a");
+        assert_eq!(escape_c("\u{1}ok\u{2}"), "{ok}");
+        assert_eq!(escape_c("é"), "\\xc3\\xa9");
+        assert_eq!(escape_c("é1"), "\\xc3\\xa9\" \"1");
+        assert_eq!(
+            escape_c_path("a\0b\"c\\d??/e\n"),
+            "a\\x00\" \"b\\\"c\\\\d\\?\\?/e\\n"
+        );
+        assert_eq!(escape_c_path("\u{1}"), "\\x01");
+    }
+
+    #[test]
+    fn emit_c_escapes_string_literals() {
+        let src = "fn main() -> void {\n    print(\"??/n\")\n    print(\"\\{ok\\}\")\n}\n";
+        let (diagnostics, program) = compile_check("escape.rodeo", src);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let generated = emit_c(&program);
+        assert!(
+            generated.contains(r#"rd_str_static("\?\?/n", 4)"#),
+            "{generated}"
+        );
+        assert!(!generated.contains("??/"), "{generated}");
+        assert!(
+            generated.contains(r#"rd_str_static("{ok}", 4)"#),
+            "{generated}"
+        );
+        assert!(!generated.as_bytes().contains(&0), "{generated}");
+    }
 }

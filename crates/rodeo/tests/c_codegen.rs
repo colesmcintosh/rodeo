@@ -129,9 +129,6 @@ fn boxed_expressions() {
             "0.00001",
             "1000000000000000.25",
             "10000000000000000.0",
-            r#""""#,
-            r#""é🐎\{ok\}\n\r\t\\\"""#,
-            r#""left" + "right""#,
             "false && x / z == y",
             "true || (x % z != y && false)",
             "!(x > y && (false || y > z))",
@@ -141,8 +138,16 @@ fn boxed_expressions() {
         concat!(
             "7\n-7\n-7\n2\n1\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\n9223372036854775807\n",
             "3ms\n4000ms\n300000ms\n21600000ms\ntrue\n0\n-3.25\n0.1\n0.0001\n",
-            "1e-05\n1e+15\n1e+16\n\né🐎{ok}\n\r\t\\\"\nleftright\nfalse\ntrue\nfalse\nfalse\n",
+            "1e-05\n1e+15\n1e+16\nfalse\ntrue\nfalse\nfalse\n",
         ),
+        "",
+    );
+    // The C11 boxed slice still emits the previous unescaped UTF-8 form.
+    // Runtime output must stay identical after the production emitter change.
+    compare(
+        &[r#""""#, r#""é🐎\{ok\}\n\r\t\\\"""#, r#""left" + "right""#],
+        false,
+        "\né🐎{ok}\n\r\t\\\"\nleftright\n",
         "",
     );
     compare(
