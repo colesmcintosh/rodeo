@@ -252,3 +252,32 @@ fn http_reads_a_body_larger_than_the_initial_buffer() {
         format!("{}\n", body.len())
     );
 }
+
+#[test]
+fn http_rejects_file_urls() {
+    let dir = std::env::temp_dir().join("rodeo-http-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("file.rodeo");
+    std::fs::write(
+        &path,
+        "fn main() -> !void {\n    let res: http.Response = http.get(\"file:///etc/passwd\")?\n    print(res.body)\n}\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
+        .env(
+            "RODEO_CACHE",
+            std::env::temp_dir().join("rodeo-http-file-cache"),
+        )
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Protocol")
+            || stderr.contains("protocol")
+            || stderr.contains("Unsupported"),
+        "{stderr}"
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("root:"));
+}
