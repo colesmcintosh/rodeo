@@ -151,6 +151,7 @@ http.get_timeout(url: str, timeout: Duration) -> !http.Response
 http.post(url: str, body: str) -> !http.Response
 http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
 // Response: status, body, ok. HTTP 404 is NOT an Error. Check res.ok.
+// Only http and https URLs are allowed. TLS certificates are verified.
 // Network failures return Error. The spec leaves redirect handling unspecified.
 // Every request sends User-Agent: rodeo/<version>. v0 has no custom headers.
 
