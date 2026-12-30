@@ -118,6 +118,11 @@ fn cold_brand_reuses_precompiled_runtime() {
     let dir = std::env::temp_dir().join(format!("rodeo-rt-cache-{stamp}"));
     let cache = dir.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let src = dir.join("hello.rodeo");
     std::fs::write(&src, "fn main() -> !void {\n    print(\"hello\")\n}\n").unwrap();
 
@@ -195,7 +200,16 @@ fn hello_binary_does_not_link_libcurl() {
     let bin = dir.join("hello");
     std::fs::write(&src, "fn main() -> !void {\n    print(\"hello\")\n}\n").unwrap();
     let output = rodeo()
-        .env("RODEO_CACHE", dir.join("cache"))
+        .env("RODEO_CACHE", {
+            let cache = dir.join("cache");
+            std::fs::create_dir_all(&cache).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            cache
+        })
         .args(["brand", src.to_str().unwrap(), "-o", bin.to_str().unwrap()])
         .output()
         .unwrap();

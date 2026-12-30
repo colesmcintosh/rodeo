@@ -452,8 +452,7 @@ fn cache_dir() -> std::io::Result<PathBuf> {
     // must choose a trusted directory because cached entries are executable.
     if let Some(dir) = std::env::var_os("RODEO_CACHE") {
         let dir = PathBuf::from(dir);
-        fs::create_dir_all(&dir)?;
-        return Ok(dir);
+        return ensure_private_cache_dir(&dir);
     }
 
     let base = std::env::var_os("XDG_CACHE_HOME")
@@ -467,7 +466,10 @@ fn cache_dir() -> std::io::Result<PathBuf> {
                 "no user cache directory; set HOME or RODEO_CACHE to a private writable path",
             )
         })?;
-    let dir = base.join("rodeo");
+    ensure_private_cache_dir(&base.join("rodeo"))
+}
+
+fn ensure_private_cache_dir(dir: &Path) -> std::io::Result<PathBuf> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -475,8 +477,8 @@ fn cache_dir() -> std::io::Result<PathBuf> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(&dir)?;
-    let meta = fs::symlink_metadata(&dir)?;
+    builder.create(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -493,7 +495,7 @@ fn cache_dir() -> std::io::Result<PathBuf> {
             ));
         }
     }
-    Ok(dir)
+    Ok(dir.to_path_buf())
 }
 
 fn io_diag(path: &Path, err: std::io::Error) -> Vec<Diagnostic> {

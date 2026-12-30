@@ -125,10 +125,16 @@ fn http_sends_rodeo_user_agent() {
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
-        .env(
-            "RODEO_CACHE",
-            std::env::temp_dir().join("rodeo-http-ua-cache"),
-        )
+        .env("RODEO_CACHE", {
+            let cache = std::env::temp_dir().join("rodeo-http-ua-cache");
+            std::fs::create_dir_all(&cache).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            cache
+        })
         .args(["ride", path.to_str().unwrap()])
         .output()
         .unwrap();
