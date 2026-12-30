@@ -277,16 +277,46 @@ RdVal rd_str_of(RdVal v) {
     }
 }
 
+/* Concatenated length plus the trailing NUL. Overflow would wrap the
+ * allocation size and then copy the original operand lengths. */
+static int64_t str_concat_need(int64_t xlen, int64_t ylen) {
+    int64_t total = 0;
+    int64_t need = 0;
+    if (xlen < 0 || ylen < 0) rd_abort("integer overflow");
+    if (__builtin_add_overflow(xlen, ylen, &total)) rd_abort("integer overflow");
+    if (__builtin_add_overflow(total, (int64_t)1, &need)) rd_abort("integer overflow");
+    if ((uint64_t)need > (uint64_t)SIZE_MAX) rd_abort("integer overflow");
+    return need;
+}
+
+static int64_t str_grown_cap(int64_t cap, int64_t need) {
+    int64_t grown = cap > 0 ? cap : 16;
+    if (cap > 0 && __builtin_mul_overflow(cap, (int64_t)2, &grown)) {
+        grown = need;
+    }
+    while (grown < need) {
+        if (__builtin_mul_overflow(grown, (int64_t)2, &grown)) {
+            grown = need;
+            break;
+        }
+    }
+    if (grown < need || (uint64_t)grown > (uint64_t)SIZE_MAX) {
+        rd_abort("integer overflow");
+    }
+    return grown;
+}
+
 RdVal rd_concat(RdVal a, RdVal b) {
     RdStr x = rd_as_str(rd_str_of(a));
     RdStr y = rd_as_str(rd_str_of(b));
-    int64_t need = x.len + y.len + 1;
+    int64_t need = str_concat_need(x.len, y.len);
+    int64_t total = need - 1;
     int64_t cap = need < 16 ? 16 : need;
     char *p = (char *)rd_alloc((size_t)cap);
     if (x.len > 0) memcpy(p, x.ptr, (size_t)x.len);
     if (y.len > 0) memcpy(p + x.len, y.ptr, (size_t)y.len);
-    p[x.len + y.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len; v.as.s.cap = cap;
+    p[total] = 0;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = total; v.as.s.cap = cap;
     return v;
 }
 
@@ -294,7 +324,8 @@ RdVal rd_str_append(RdVal a, RdVal b) {
     if (a.tag != RD_STR) return rd_add(a, b);
     RdStr x = rd_as_str(rd_str_of(a));
     RdStr y = rd_as_str(rd_str_of(b));
-    int64_t need = x.len + y.len + 1;
+    int64_t need = str_concat_need(x.len, y.len);
+    int64_t total = need - 1;
     char ytmp[256];
     const char *ysrc = y.ptr;
     if (y.len > 0 && y.len < (int64_t)sizeof ytmp) {
@@ -305,8 +336,7 @@ RdVal rd_str_append(RdVal a, RdVal b) {
     int64_t cap = str_cap(x);
     int owned = str_is_malloc(x);
     if (!p || cap < need) {
-        int64_t grown = cap > 0 ? cap * 2 : 16;
-        while (grown < need) grown *= 2;
+        int64_t grown = str_grown_cap(cap, need);
         if (owned && p) {
             char *nbuf = (char *)realloc(p, (size_t)grown);
             if (!nbuf) rd_abort("out of memory");
@@ -321,8 +351,8 @@ RdVal rd_str_append(RdVal a, RdVal b) {
         owned = 1;
     }
     if (y.len > 0) memcpy(p + x.len, ysrc, (size_t)y.len);
-    p[x.len + y.len] = 0;
-    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = x.len + y.len;
+    p[total] = 0;
+    RdVal v; v.tag = RD_STR; v.as.s.ptr = p; v.as.s.len = total;
     v.as.s.cap = owned ? (cap | RD_STR_MALLOC) : cap;
     return v;
 }
