@@ -21,6 +21,100 @@ fn stdout_ok(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+fn generated_c(name: &str, src: &str) -> String {
+    let (diagnostics, program) = rodeo::check::compile_check(name, src);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    rodeo::codegen::emit_c(&program)
+}
+
+#[test]
+fn streamed_one_byte_splits_scan_with_memchr() {
+    let generated = generated_c(
+        "stream-memchr.rodeo",
+        r#"
+fn main() -> !void {
+    let body: str = "alpha beta\ngamma"
+    for line: str in body.lines() {
+        for word: str in line.split(" ") where word != "" {
+            print(word)
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        generated.contains("memchr("),
+        "one-byte streamed splits should scan with memchr:\n{generated}"
+    );
+    assert_eq!(
+        stdout_ok(&ride(
+            "stream-memchr.rodeo",
+            r#"
+fn main() -> !void {
+    let body: str = "alpha beta\ngamma"
+    for line: str in body.lines() {
+        for word: str in line.split(" ") where word != "" {
+            print(word)
+        }
+    }
+}
+"#
+        )),
+        "alpha\nbeta\ngamma\n"
+    );
+}
+
+#[test]
+fn streamed_splits_keep_empty_multibyte_and_runtime_separators() {
+    let output = ride(
+        "stream-split-edges.rodeo",
+        r#"
+fn show(label: str, text: str, sep: str) -> void {
+    print(label)
+    for part: str in text.split(sep) {
+        print("[{part}]")
+    }
+}
+fn main() -> !void {
+    show("empty-sep", "ab", "")
+    show("empty-text", "", ",")
+    show("edges", ",a,,b,", ",")
+    show("multi", "a<>b<><>c<>", "<>")
+    show("overlap", "aaaa", "aa")
+    show("runtime-one", "x y", " ")
+    let body: str = "keep\n\nlast\n"
+    for line: str in body.lines() {
+        print("line[{line}]")
+    }
+}
+"#,
+    );
+    assert_eq!(
+        stdout_ok(&output),
+        "empty-sep\n[ab]\nempty-text\n[]\nedges\n[]\n[a]\n[]\n[b]\n[]\nmulti\n[a]\n[b]\n[]\n[c]\n[]\noverlap\n[]\n[]\n[]\nruntime-one\n[x]\n[y]\nline[keep]\nline[]\nline[last]\n"
+    );
+}
+
+#[test]
+fn streamed_word_frequency_counts_match_manual_totals() {
+    let output = ride(
+        "stream-wordfreq.rodeo",
+        r#"
+fn main() -> !void {
+    let body: str = "red blue red\nblue red green\n"
+    let counts: {str: i64} = {}
+    for line: str in body.lines() {
+        for word: str in line.split(" ") where word != "" {
+            counts.set(word, counts.get_or(word, 0) + 1)
+        }
+    }
+    print("{counts["red"]} {counts["blue"]} {counts["green"]} {counts.len()}")
+}
+"#,
+    );
+    assert_eq!(stdout_ok(&output), "3 2 1 3\n");
+}
+
 #[test]
 fn continue_skips_lines_from_lines() {
     let output = ride(

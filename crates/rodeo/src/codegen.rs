@@ -1776,7 +1776,7 @@ impl Gen {
         let start = self.fresh("start");
         let i = self.fresh("i");
         let at_end = self.fresh("at_end");
-        let match_sep = self.fresh("match_sep");
+        let hit = self.fresh("hit");
         let _ = writeln!(self.out, "    RdStr {source} = rd_as_str({text});");
         let _ = writeln!(self.out, "    RdStr {needle} = rd_as_str({sep});");
         let _ = writeln!(self.out, "    int64_t {start} = 0;");
@@ -1784,15 +1784,33 @@ impl Gen {
             self.out,
             "    for (int64_t {i} = 0; {i} <= {source}.len; ) {{"
         );
+        // Jump to the next separator instead of probing every byte with memcmp.
+        // One-byte needles, including lines(), use memchr. An empty needle still
+        // yields the whole remaining string as a single part.
+        let _ = writeln!(self.out, "        if ({i} < {source}.len) {{");
+        let _ = writeln!(self.out, "            if ({needle}.len == 1) {{");
+        let _ = writeln!(
+            self.out,
+            "                const char *{hit} = (const char *)memchr({source}.ptr + {i}, (unsigned char){needle}.ptr[0], (size_t)({source}.len - {i}));"
+        );
+        let _ = writeln!(
+            self.out,
+            "                {i} = {hit} ? (int64_t)({hit} - {source}.ptr) : {source}.len;"
+        );
+        let _ = writeln!(self.out, "            }} else if ({needle}.len > 1) {{");
+        let _ = writeln!(
+            self.out,
+            "                while ({i} + {needle}.len <= {source}.len && memcmp({source}.ptr + {i}, {needle}.ptr, (size_t){needle}.len) != 0) {i}++;"
+        );
+        let _ = writeln!(
+            self.out,
+            "                if ({i} + {needle}.len > {source}.len) {i} = {source}.len;"
+        );
+        let _ = writeln!(self.out, "            }} else {{");
+        let _ = writeln!(self.out, "                {i} = {source}.len;");
+        let _ = writeln!(self.out, "            }}");
+        let _ = writeln!(self.out, "        }}");
         let _ = writeln!(self.out, "        int {at_end} = {i} == {source}.len;");
-        let _ = writeln!(
-            self.out,
-            "        int {match_sep} = !{at_end} && {needle}.len > 0 && {i} + {needle}.len <= {source}.len && memcmp({source}.ptr + {i}, {needle}.ptr, (size_t){needle}.len) == 0;"
-        );
-        let _ = writeln!(
-            self.out,
-            "        if (!{at_end} && !{match_sep}) {{ {i}++; continue; }}"
-        );
         if src.lines {
             let _ = writeln!(
                 self.out,
