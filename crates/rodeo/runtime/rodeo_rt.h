@@ -59,8 +59,6 @@ struct RdList {
 RdVal rd_list_new_i64(void);
 RdVal rd_list_push_i64(RdVal list, int64_t item);
 int64_t rd_list_get_i64(RdVal list, int64_t index);
-RdVal rd_list_new_str(void);
-RdVal rd_list_push_str(RdVal list, RdStr item);
 RdStr rd_list_get_str(RdVal list, int64_t index);
 
 typedef struct {
@@ -89,12 +87,18 @@ void rd_init(int argc, char **argv);
 void *rd_alloc(size_t n);
 void rd_abort(const char *msg);
 
-RdVal rd_void(void);
 RdVal rd_i64(int64_t v);
 RdVal rd_f64(double v);
 RdVal rd_bool(int v);
 RdVal rd_dur(int64_t ms);
 RdVal rd_str_lit(const char *s, int64_t len);
+
+static inline RdVal rd_void(void) {
+    RdVal v;
+    v.tag = RD_VOID;
+    v.as.i = 0;
+    return v;
+}
 
 /* Generated C literals live for the entire program and are NUL-terminated.
  * This flag marks immutable storage, never writable string capacity. */
@@ -113,8 +117,29 @@ static inline RdVal rd_ok_value(RdVal v) {
 RdVal rd_err(RdVal err);
 RdVal rd_error(RdVal msg);
 
-RdStr rd_as_str(RdVal v);
 int64_t rd_as_i64(RdVal v);
+
+static inline RdStr rd_as_str(RdVal v) {
+    if (v.tag != RD_STR) rd_abort("expected str");
+    return v.as.s;
+}
+
+/* String-list helpers used by split/lines. Kept inline so CSV-style scans
+ * do not pay an out-of-line call for every field. */
+static inline RdVal rd_list_new_str(void) {
+    RdList *l = (RdList *)rd_alloc(sizeof(RdList));
+    l->data = NULL;
+    l->idata = NULL;
+    l->sdata = NULL;
+    l->len = 0;
+    l->cap = 0;
+    l->elem = 2;
+    RdVal v;
+    v.tag = RD_LIST;
+    v.as.list = l;
+    return v;
+}
+
 int rd_truthy_err(RdVal v);
 
 RdVal rd_print(RdVal v);
@@ -141,6 +166,26 @@ RdVal rd_or(RdVal a, RdVal b);
 
 RdVal rd_list_new(void);
 RdVal rd_list_push(RdVal list, RdVal item);
+
+static inline RdVal rd_list_push_str(RdVal list, RdStr item) {
+    if (list.tag != RD_LIST) rd_abort("push needs a list");
+    RdList *l = list.as.list;
+    if (l->elem != 2) {
+        RdVal v;
+        v.tag = RD_STR;
+        v.as.s = item;
+        return rd_list_push(list, v);
+    }
+    if (l->len == l->cap) {
+        int64_t cap = l->cap ? l->cap * 2 : 4;
+        RdStr *data = (RdStr *)rd_alloc(sizeof(RdStr) * (size_t)cap);
+        if (l->len) memcpy(data, l->sdata, sizeof(RdStr) * (size_t)l->len);
+        l->sdata = data;
+        l->cap = cap;
+    }
+    l->sdata[l->len++] = item;
+    return rd_void();
+}
 RdVal rd_list_sort(RdVal list);
 typedef RdVal (*RdFn1)(RdVal);
 RdVal rd_list_sort_by(RdVal list, RdFn1 key);
@@ -172,13 +217,65 @@ RdVal rd_enum_fields(const char *name, int n, const char **fields, RdVal *vals);
 
 RdVal rd_str_len(RdVal s);
 RdVal rd_str_lines(RdVal s);
-RdVal rd_str_split(RdVal s, RdVal sep);
+
+/* Split a string into borrowed field views. A one-byte separator uses memchr
+ * so CSV-style scans do not call memcmp at every byte. */
+static inline RdVal rd_split_into(RdVal s, RdVal sep, RdVal out) {
+    RdStr a = rd_as_str(s);
+    RdStr b = rd_as_str(sep);
+    if (b.len == 0) {
+        rd_list_push_str(out, a);
+        return out;
+    }
+    int64_t start = 0;
+    if (b.len == 1) {
+        int64_t i = 0;
+        while (i < a.len) {
+            const char *hit = (const char *)memchr(
+                a.ptr + i, (unsigned char)b.ptr[0], (size_t)(a.len - i));
+            if (!hit) break;
+            int64_t at = (int64_t)(hit - a.ptr);
+            RdStr part = {a.ptr + start, at - start, 0};
+            rd_list_push_str(out, part);
+            i = at + 1;
+            start = i;
+        }
+    } else {
+        for (int64_t i = 0; i + b.len <= a.len;) {
+            if (memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) {
+                RdStr part = {a.ptr + start, i - start, 0};
+                rd_list_push_str(out, part);
+                i += b.len;
+                start = i;
+            } else {
+                i++;
+            }
+        }
+    }
+    RdStr tail = {a.ptr + start, a.len - start, 0};
+    rd_list_push_str(out, tail);
+    return out;
+}
+
+static inline RdVal rd_str_split(RdVal s, RdVal sep) {
+    return rd_split_into(s, sep, rd_list_new_str());
+}
+
 /* For indexed, non-escaping splits. The caller owns the initial list storage. */
 typedef struct {
     RdList list;
     RdStr fields[4];
 } RdLocalSplit;
-RdVal rd_str_split_local(RdVal s, RdVal sep, RdLocalSplit *storage);
+
+static inline RdVal rd_str_split_local(RdVal s, RdVal sep, RdLocalSplit *storage) {
+    /* rd_list_push_str spills larger lists into the arena as usual. */
+    storage->list = (RdList){
+        .sdata = storage->fields,
+        .cap = sizeof storage->fields / sizeof storage->fields[0],
+        .elem = 2
+    };
+    return rd_split_into(s, sep, (RdVal){.tag = RD_LIST, .as.list = &storage->list});
+}
 RdVal rd_str_trim(RdVal s);
 RdVal rd_str_contains(RdVal s, RdVal part);
 RdVal rd_str_starts_with(RdVal s, RdVal part);
