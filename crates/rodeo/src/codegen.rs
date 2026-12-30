@@ -159,7 +159,7 @@ fn cacheable_sort_key(f: &FnDecl) -> bool {
         match &expr.kind {
             ExprKind::Ident(name) => name == param,
             ExprKind::Int(_)
-            | ExprKind::Float(_)
+            | ExprKind::Float(_, _)
             | ExprKind::Bool(_)
             | ExprKind::Duration { .. } => true,
             ExprKind::Field { base, .. }
@@ -945,7 +945,7 @@ impl Gen {
     fn emit_expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Int(v) => format!("rd_i64({v})"),
-            ExprKind::Float(v) => format!("rd_f64({v:?})"),
+            ExprKind::Float(v, _) => format!("rd_f64({v:?})"),
             ExprKind::Bool(v) => format!("rd_bool({})", if *v { 1 } else { 0 }),
             ExprKind::Duration { amount, unit } => {
                 let ms = duration_ms(*amount, *unit);
@@ -1113,7 +1113,7 @@ impl Gen {
         if matches!(op, BinaryOp::Or | BinaryOp::And)
             || !matches!(
                 right.kind,
-                ExprKind::Ident(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+                ExprKind::Ident(_) | ExprKind::Int(_) | ExprKind::Float(_, _) | ExprKind::Bool(_)
             )
         {
             return None;
@@ -1629,7 +1629,7 @@ impl Gen {
     fn emit_native(&mut self, expr: &Expr) -> Option<(Native, String)> {
         match &expr.kind {
             ExprKind::Int(v) => Some((Native::I64, format!("{v}"))),
-            ExprKind::Float(v) => Some((Native::F64, format!("{v:?}"))),
+            ExprKind::Float(v, _) => Some((Native::F64, format!("{v:?}"))),
             ExprKind::Bool(v) => Some((Native::Bool, if *v { "1".into() } else { "0".into() })),
             ExprKind::Ident(name) => self
                 .natives
@@ -1869,7 +1869,7 @@ impl Gen {
     fn emit_native_peek(&self, expr: &Expr) -> Option<Native> {
         match &expr.kind {
             ExprKind::Int(_) => Some(Native::I64),
-            ExprKind::Float(_) => Some(Native::F64),
+            ExprKind::Float(_, _) => Some(Native::F64),
             ExprKind::Bool(_) => Some(Native::Bool),
             ExprKind::Ident(name) => self.natives.get(name).copied(),
             ExprKind::Group(inner) => self.emit_native_peek(inner),
@@ -2378,7 +2378,10 @@ fn count_value_uses(expr: &Expr, uses: &mut ValueUses) {
             }
             count_value_uses(index, uses);
         }
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Duration { .. } => {}
+        ExprKind::Int(_)
+        | ExprKind::Float(_, _)
+        | ExprKind::Bool(_)
+        | ExprKind::Duration { .. } => {}
     }
 }
 

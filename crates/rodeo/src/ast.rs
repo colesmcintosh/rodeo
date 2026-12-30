@@ -162,7 +162,7 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Int(i64),
-    Float(f64),
+    Float(f64, String),
     Bool(bool),
     Str(String),
     Duration {
