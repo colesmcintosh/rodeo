@@ -515,10 +515,7 @@ fn snapshot_epilogue(
 }
 
 fn escape_c_path(path: &std::path::Path) -> String {
-    path.display()
-        .to_string()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
+    crate::codegen::escape_c_path(&path.display().to_string())
 }
 
 fn ty_ast(ty: &Ty) -> Type {
