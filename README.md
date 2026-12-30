@@ -187,13 +187,7 @@ Measured on Linux x86-64 at Rodeo [`d520074`](https://github.com/colesmcintosh/r
 
 Rodeo is v0. The language compiles to native binaries, and its principal CLI tools and REPL work today. Package management is not implemented yet; v0 programs use the built-in standard library.
 
-- [x] Language specification, lexer, parser, and AST
-- [x] Type checker with structured JSON diagnostics
-- [x] Native backend and compiled-script cache
-- [x] Automation standard library
-- [x] CLI, formatter, and REPL
-- [x] Reproducible comparative benchmark suite
-- [ ] Targeted performance improvements
+The maintained checklist lives in [ROADMAP.md](ROADMAP.md).
 
 ## License
 
