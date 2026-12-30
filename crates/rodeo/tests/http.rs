@@ -181,3 +181,74 @@ fn http_status_200_404_500() {
         "200\ntrue\n404\nfalse\n500\nfalse\n"
     );
 }
+
+fn start_sized_server(body: String) -> (u16, mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        loop {
+            if rx.try_recv().is_ok() {
+                break;
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    loop {
+                        match stream.read(&mut tmp) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 8192 {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    });
+    (port, tx)
+}
+
+#[test]
+fn http_reads_a_body_larger_than_the_initial_buffer() {
+    let body = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(20);
+    let (port, stop) = start_sized_server(body.clone());
+    let dir = std::env::temp_dir().join("rodeo-http-large");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("large.rodeo");
+    std::fs::write(
+        &path,
+        format!(
+            "fn main() -> !void {{\n    let res: http.Response = http.get(\"http://127.0.0.1:{port}/large\")?\n    print(str(res.body.len()))\n}}\n"
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rodeo"))
+        .args(["ride", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = stop.send(());
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{}\n", body.len())
+    );
+}
