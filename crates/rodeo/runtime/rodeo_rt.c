@@ -179,6 +179,9 @@ static RdVal str_view(const char *p, int64_t len) {
 
 static const char *rd_cstr(RdStr s) {
     if (s.len == 0) return "";
+    if (s.ptr && memchr(s.ptr, 0, (size_t)s.len)) {
+        rd_abort("string contains an interior NUL");
+    }
     if ((s.cap & RD_STR_STATIC) || (str_cap(s) > s.len && s.ptr[s.len] == 0)) return s.ptr;
     char *p = (char *)rd_alloc((size_t)s.len + 1);
     memcpy(p, s.ptr, (size_t)s.len);
