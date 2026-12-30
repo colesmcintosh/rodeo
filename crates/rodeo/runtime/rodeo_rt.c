@@ -203,7 +203,6 @@ static RdStr str_copy(const char *s, int64_t len) {
     return out;
 }
 
-RdVal rd_void(void) { RdVal v; v.tag = RD_VOID; v.as.i = 0; return v; }
 RdVal rd_i64(int64_t x) { RdVal v; v.tag = RD_I64; v.as.i = x; return v; }
 RdVal rd_f64(double x) { RdVal v; v.tag = RD_F64; v.as.f = x; return v; }
 RdVal rd_bool(int x) { RdVal v; v.tag = RD_BOOL; v.as.b = x ? 1 : 0; return v; }
@@ -230,11 +229,6 @@ RdVal rd_error(RdVal msg) {
     rd_struct_set(st, 0, "msg", rd_str_of(msg));
     rd_struct_set(st, 1, "code", rd_str_lit("error", 5));
     return st;
-}
-
-RdStr rd_as_str(RdVal v) {
-    if (v.tag != RD_STR) rd_abort("expected str");
-    return v.as.s;
 }
 
 int64_t rd_as_i64(RdVal v) {
@@ -536,35 +530,6 @@ RdVal rd_list_push_i64(RdVal list, int64_t item) {
         l->cap = cap;
     }
     l->idata[l->len++] = item;
-    return rd_void();
-}
-
-RdVal rd_list_new_str(void) {
-    RdList *l = (RdList *)rd_alloc(sizeof(RdList));
-    l->data = NULL;
-    l->idata = NULL;
-    l->sdata = NULL;
-    l->len = 0;
-    l->cap = 0;
-    l->elem = 2;
-    RdVal v; v.tag = RD_LIST; v.as.list = l; return v;
-}
-
-RdVal rd_list_push_str(RdVal list, RdStr item) {
-    if (list.tag != RD_LIST) rd_abort("push needs a list");
-    RdList *l = list.as.list;
-    if (l->elem != 2) {
-        RdVal v; v.tag = RD_STR; v.as.s = item;
-        return rd_list_push(list, v);
-    }
-    if (l->len == l->cap) {
-        int64_t cap = l->cap ? l->cap * 2 : 4;
-        RdStr *data = (RdStr *)rd_alloc(sizeof(RdStr) * (size_t)cap);
-        if (l->len) memcpy(data, l->sdata, sizeof(RdStr) * (size_t)l->len);
-        l->sdata = data;
-        l->cap = cap;
-    }
-    l->sdata[l->len++] = item;
     return rd_void();
 }
 
@@ -993,41 +958,6 @@ RdVal rd_enum_fields(const char *name, int n, const char **fields, RdVal *vals) 
 }
 
 RdVal rd_str_len(RdVal s) { return rd_i64(rd_as_str(s).len); }
-
-static RdVal split_into(RdVal s, RdVal sep, RdVal out) {
-    RdStr a = rd_as_str(s);
-    RdStr b = rd_as_str(sep);
-    if (b.len == 0) {
-        rd_list_push_str(out, a);
-        return out;
-    }
-    int64_t start = 0;
-    for (int64_t i = 0; i + b.len <= a.len; ) {
-        if (memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) {
-            RdStr part = { a.ptr + start, i - start };
-            rd_list_push_str(out, part);
-            i += b.len;
-            start = i;
-        } else i++;
-    }
-    RdStr tail = { a.ptr + start, a.len - start };
-    rd_list_push_str(out, tail);
-    return out;
-}
-
-RdVal rd_str_split(RdVal s, RdVal sep) {
-    return split_into(s, sep, rd_list_new_str());
-}
-
-RdVal rd_str_split_local(RdVal s, RdVal sep, RdLocalSplit *storage) {
-    /* rd_list_push_str spills larger lists into the arena as usual. */
-    storage->list = (RdList){
-        .sdata = storage->fields,
-        .cap = sizeof storage->fields / sizeof storage->fields[0],
-        .elem = 2
-    };
-    return split_into(s, sep, (RdVal){.tag = RD_LIST, .as.list = &storage->list});
-}
 
 RdVal rd_str_lines(RdVal s) {
     RdVal parts = rd_str_split(s, rd_str_lit("\n", 1));
