@@ -72,3 +72,10 @@ fn paths_with_interior_nul_abort() {
     assert!(SPEC.contains("A path with an interior NUL byte aborts."));
     assert!(LLMS.contains("A path with an interior NUL byte aborts."));
 }
+
+#[test]
+fn proc_run_closes_extra_parent_fds() {
+    assert!(RUNTIME.contains("proc_close_extra_fds"));
+    assert!(SPEC.contains("Extra file descriptors from the parent are closed before exec."));
+    assert!(LLMS.contains("Extra parent file descriptors are closed before exec."));
+}

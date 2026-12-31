@@ -18,6 +18,9 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #ifdef RD_WITH_CURL
 #include <curl/curl.h>
 #endif
@@ -1435,6 +1438,36 @@ RdVal rd_env_cwd(void) {
     if (!getcwd(buf, sizeof buf)) return io_err("cannot read cwd", ".");
     return rd_ok(rd_str_lit(buf, (int64_t)strlen(buf)));
 }
+static int proc_pipe(int fds[2]) {
+    if (pipe(fds) != 0) return -1;
+    if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) == -1 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) == -1) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    return 0;
+}
+
+static void proc_close_pipe(int fds[2]) {
+    close(fds[0]);
+    close(fds[1]);
+}
+
+/* Close every fd above stderr. fork+exec must not leak the parent's files,
+ * sockets, or pipes into the child. Only async-signal-safe calls: this can
+ * run in a multithreaded process between fork and exec. */
+static void proc_close_extra_fds(void) {
+#if defined(__linux__) && defined(__NR_close_range)
+    if (syscall(__NR_close_range, 3u, ~0u, 0) == 0) return;
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    closefrom(3);
+#else
+    int fd;
+    for (fd = 3; fd < 1048576; fd++) close(fd);
+#endif
+}
+
 static char *read_fd_all(int fd, int64_t *out_len) {
     size_t cap = 256, len = 0;
     char *buf = (char *)malloc(cap);
@@ -1473,15 +1506,22 @@ RdVal rd_proc_run(RdVal args) {
     argv[n] = NULL;
 
     int outp[2], errp[2];
-    if (pipe(outp) != 0 || pipe(errp) != 0) {
+    if (proc_pipe(outp) != 0) {
+        return rd_err(rd_error(rd_str_lit("proc.run failed to create pipes", 31)));
+    }
+    if (proc_pipe(errp) != 0) {
+        proc_close_pipe(outp);
         return rd_err(rd_error(rd_str_lit("proc.run failed to create pipes", 31)));
     }
     pid_t pid = fork();
-    if (pid < 0) return rd_err(rd_error(rd_str_lit("proc.run failed to fork", 23)));
+    if (pid < 0) {
+        proc_close_pipe(outp);
+        proc_close_pipe(errp);
+        return rd_err(rd_error(rd_str_lit("proc.run failed to fork", 23)));
+    }
     if (pid == 0) {
-        dup2(outp[1], STDOUT_FILENO);
-        dup2(errp[1], STDERR_FILENO);
-        close(outp[0]); close(outp[1]); close(errp[0]); close(errp[1]);
+        if (dup2(outp[1], STDOUT_FILENO) < 0 || dup2(errp[1], STDERR_FILENO) < 0) _exit(127);
+        proc_close_extra_fds();
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -1493,7 +1533,13 @@ RdVal rd_proc_run(RdVal args) {
     close(outp[0]);
     close(errp[0]);
     int status = 0;
-    waitpid(pid, &status, 0);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            free(out_buf);
+            free(err_buf);
+            return rd_err(rd_error(rd_str_lit("proc.run failed to wait", 24)));
+        }
+    }
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
     RdVal stdout_s = rd_str_lit(out_buf, out_len);
     RdVal stderr_s = rd_str_lit(err_buf, err_len);

@@ -136,6 +136,7 @@ env.cwd() -> !str
 
 proc.run(args: [str]) -> !proc.Output
 // argument list, no shell. nonzero exit is Error.
+// Extra parent file descriptors are closed before exec.
 // Output: stdout, stderr, status
 
 time.sleep(d: Duration) -> void
