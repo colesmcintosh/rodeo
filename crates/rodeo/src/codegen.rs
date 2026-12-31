@@ -1821,6 +1821,18 @@ impl Gen {
                 "        if ({at_end} && {source}.len == 0) break;"
             );
         }
+        // `where x != ""` is the word-frequency filter. Skip empty parts by
+        // length before boxing a substring or calling rd_ne on every token.
+        let skip_empty = filter.is_some_and(|f| is_nonempty_str_filter(f, name));
+        if skip_empty {
+            let _ = writeln!(self.out, "        if ({i} == {start}) {{");
+            let _ = writeln!(self.out, "            if ({at_end}) break;");
+            let _ = writeln!(
+                self.out,
+                "            {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i}; continue;"
+            );
+            let _ = writeln!(self.out, "        }}");
+        }
         let _ = writeln!(self.out, "        RdVal {};", sanitize(name));
         let _ = writeln!(self.out, "        {}.tag = RD_STR;", sanitize(name));
         let _ = writeln!(
@@ -1837,14 +1849,16 @@ impl Gen {
         let _ = writeln!(self.out, "        {}.as.s.cap = 0;", sanitize(name));
         self.locals.insert(name.to_string(), ty.clone());
         if let Some(filter) = filter {
-            let c = self.emit_expr(filter);
-            let _ = writeln!(self.out, "        if (!{c}.as.b) {{");
-            let _ = writeln!(self.out, "            if ({at_end}) break;");
-            let _ = writeln!(
-                self.out,
-                "            {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i}; continue;"
-            );
-            let _ = writeln!(self.out, "        }}");
+            if !skip_empty {
+                let c = self.emit_expr(filter);
+                let _ = writeln!(self.out, "        if (!{c}.as.b) {{");
+                let _ = writeln!(self.out, "            if ({at_end}) break;");
+                let _ = writeln!(
+                    self.out,
+                    "            {i} += {needle}.len > 0 ? {needle}.len : 1; {start} = {i}; continue;"
+                );
+                let _ = writeln!(self.out, "        }}");
+            }
         }
         self.loops.push(LoopKind::Stream {
             at_end: at_end.clone(),
@@ -2082,6 +2096,37 @@ fn is_i64_list(ty: &Type) -> bool {
 
 fn is_str_list(ty: &Type) -> bool {
     matches!(&ty.kind, TypeKind::List(inner) if matches!(&inner.kind, TypeKind::Named { name, .. } if name == "str"))
+}
+
+fn expr_ident(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Ident(n) => Some(n),
+        ExprKind::Group(inner) => expr_ident(inner),
+        _ => None,
+    }
+}
+
+fn expr_empty_str(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Str(s) => s.is_empty(),
+        ExprKind::Group(inner) => expr_empty_str(inner),
+        _ => false,
+    }
+}
+
+fn is_nonempty_str_filter(filter: &Expr, name: &str) -> bool {
+    match &filter.kind {
+        ExprKind::Group(inner) => is_nonempty_str_filter(inner, name),
+        ExprKind::Binary {
+            op: BinaryOp::Ne,
+            left,
+            right,
+        } => {
+            (expr_ident(left) == Some(name) && expr_empty_str(right))
+                || (expr_ident(right) == Some(name) && expr_empty_str(left))
+        }
+        _ => false,
+    }
 }
 
 fn stream_src(expr: &Expr) -> Option<StreamSrc> {

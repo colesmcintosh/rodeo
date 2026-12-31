@@ -65,6 +65,70 @@ fn main() -> !void {
 }
 
 #[test]
+fn streamed_nonempty_filter_skips_empty_parts_by_length() {
+    let src = format!(
+        r#"
+fn show(label: str, text: str, sep: str) -> void {{
+    print(label)
+    for part: str in text.split(sep) where part != "" {{
+        print("[{{part}}]")
+    }}
+}}
+fn main() -> !void {{
+    show("empty-text", "", " ")
+    show("empty-sep", "ab", "")
+    show("only-seps", "   ", " ")
+    show("spaces", "  a  b  ", " ")
+    show("newlines", "keep\n\nlast\n", "\n")
+    show("utf8", "café  日本語 ", " ")
+    show("nbsp", "a{nbsp}b  c", " ")
+    for part: str in "x,,y".split(",") where (part) != ("") {{
+        print("group[{{part}}]")
+    }}
+    for line: str in "".lines() where line != "" {{
+        print("empty-lines[{{line}}]")
+    }}
+    for line: str in "\n".lines() where line != "" {{
+        print("newline-lines[{{line}}]")
+    }}
+}}
+"#,
+        nbsp = '\u{a0}'
+    );
+    let generated = generated_c("stream-skip-empty.rodeo", &src);
+    assert!(
+        generated.contains("memchr("),
+        "one-byte nonempty splits should still scan with memchr:\n{generated}"
+    );
+    assert!(
+        !generated.contains("rd_ne("),
+        "where x != \"\" should not box and call rd_ne on every token:\n{generated}"
+    );
+    assert!(
+        generated.contains(" == ") && generated.contains("continue;"),
+        "empty parts should be skipped by comparing scan indices:\n{generated}"
+    );
+    let other = generated_c(
+        "stream-skip-other.rodeo",
+        r#"
+fn main() -> !void {
+    for word: str in "keep drop keep".split(" ") where word != "drop" {
+        print(word)
+    }
+}
+"#,
+    );
+    assert!(
+        other.contains("rd_ne("),
+        "where x != \"drop\" must keep rd_ne:\n{other}"
+    );
+    assert_eq!(
+        stdout_ok(&ride("stream-skip-empty.rodeo", &src)),
+        "empty-text\nempty-sep\n[ab]\nonly-seps\nspaces\n[a]\n[b]\nnewlines\n[keep]\n[last]\nutf8\n[café]\n[日本語]\nnbsp\n[a\u{a0}b]\n[c]\ngroup[x]\ngroup[y]\n"
+    );
+}
+
+#[test]
 fn streamed_splits_keep_empty_multibyte_and_runtime_separators() {
     let output = ride(
         "stream-split-edges.rodeo",
