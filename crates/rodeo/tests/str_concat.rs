@@ -1,6 +1,9 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static HARNESS_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn compile_harness() -> (std::path::PathBuf, std::path::PathBuf) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -8,7 +11,11 @@ fn compile_harness() -> (std::path::PathBuf, std::path::PathBuf) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("rodeo-str-concat-{}-{now}", std::process::id()));
+    let seq = HARNESS_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "rodeo-str-concat-{}-{now}-{seq}",
+        std::process::id()
+    ));
     fs::create_dir(&dir).unwrap();
     let harness = dir.join("str_concat_test.c");
     fs::write(
