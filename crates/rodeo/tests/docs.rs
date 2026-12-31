@@ -76,6 +76,8 @@ fn paths_with_interior_nul_abort() {
 #[test]
 fn proc_run_closes_extra_parent_fds() {
     assert!(RUNTIME.contains("proc_close_extra_fds"));
+    assert!(RUNTIME.contains("POSIX_SPAWN_CLOEXEC_DEFAULT"));
+    assert!(RUNTIME.contains("PROC_FD_CLOSE_CAP"));
     assert!(SPEC.contains("Extra file descriptors from the parent are closed before exec."));
     assert!(LLMS.contains("Extra parent file descriptors are closed before exec."));
 }

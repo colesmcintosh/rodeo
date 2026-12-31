@@ -21,6 +21,13 @@
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
+#if defined(__APPLE__)
+#include <spawn.h>
+#ifndef POSIX_SPAWN_CLOEXEC_DEFAULT
+#define POSIX_SPAWN_CLOEXEC_DEFAULT 0x4000
+#endif
+extern char **environ;
+#endif
 #ifdef RD_WITH_CURL
 #include <curl/curl.h>
 #endif
@@ -1453,13 +1460,16 @@ static void proc_close_pipe(int fds[2]) {
     close(fds[1]);
 }
 
+enum { PROC_FD_CLOSE_CAP = 65536 };
+
+/* Fallback only. Darwin uses posix_spawn; Linux prefers close_range.
+ * Never walk RLIM_INFINITY or a multi-million soft limit. */
 static int proc_fd_limit(void) {
     struct rlimit nofile;
-    if (getrlimit(RLIMIT_NOFILE, &nofile) == 0 && nofile.rlim_cur >= 3) {
-        if (nofile.rlim_cur == RLIM_INFINITY || nofile.rlim_cur > 1048576) return 1048576;
-        return (int)nofile.rlim_cur;
-    }
-    return 1024;
+    if (getrlimit(RLIMIT_NOFILE, &nofile) != 0 || nofile.rlim_cur < 3 ||
+        nofile.rlim_cur == RLIM_INFINITY || nofile.rlim_cur > PROC_FD_CLOSE_CAP)
+        return PROC_FD_CLOSE_CAP;
+    return (int)nofile.rlim_cur;
 }
 
 /* Close every fd above stderr. fork+exec must not leak the parent's files,
@@ -1469,8 +1479,71 @@ static void proc_close_extra_fds(int max_fd) {
 #if defined(__linux__) && defined(__NR_close_range)
     if (syscall(__NR_close_range, 3u, ~0u, 0) == 0) return;
 #endif
+    if (max_fd > PROC_FD_CLOSE_CAP) max_fd = PROC_FD_CLOSE_CAP;
+    if (max_fd < 3) max_fd = 3;
     int fd;
     for (fd = 3; fd < max_fd; fd++) close(fd);
+}
+
+static pid_t proc_fork_exec(char **argv, int outp[2], int errp[2]) {
+    int max_fd = proc_fd_limit();
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        if (dup2(outp[1], STDOUT_FILENO) < 0 || dup2(errp[1], STDERR_FILENO) < 0) _exit(127);
+        proc_close_extra_fds(max_fd);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    return pid;
+}
+
+#if defined(__APPLE__)
+static int proc_actions_close(posix_spawn_file_actions_t *fa, int fd) {
+    if (fd <= STDERR_FILENO) return 0;
+    return posix_spawn_file_actions_addclose(fa, fd);
+}
+
+/* CLOEXEC_DEFAULT marks every inherited fd close-on-exec except those the
+ * file actions create or modify (here, stdout and stderr). */
+static pid_t proc_spawn_exec(char **argv, int outp[2], int errp[2]) {
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t fa;
+    if (posix_spawnattr_init(&attr) != 0) return -1;
+    if (posix_spawnattr_setflags(&attr, (short)POSIX_SPAWN_CLOEXEC_DEFAULT) != 0) {
+        posix_spawnattr_destroy(&attr);
+        return -1;
+    }
+    if (posix_spawn_file_actions_init(&fa) != 0) {
+        posix_spawnattr_destroy(&attr);
+        return -1;
+    }
+    /* CLOEXEC_DEFAULT would otherwise close stdin at exec. dup2 to self keeps it. */
+    int err = posix_spawn_file_actions_adddup2(&fa, STDIN_FILENO, STDIN_FILENO);
+    if (!err) err = posix_spawn_file_actions_adddup2(&fa, outp[1], STDOUT_FILENO);
+    if (!err) err = posix_spawn_file_actions_adddup2(&fa, errp[1], STDERR_FILENO);
+    if (!err) err = proc_actions_close(&fa, outp[0]);
+    if (!err) err = proc_actions_close(&fa, outp[1]);
+    if (!err) err = proc_actions_close(&fa, errp[0]);
+    if (!err) err = proc_actions_close(&fa, errp[1]);
+    pid_t pid = -1;
+    if (!err) err = posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
+    if (err) {
+        errno = err;
+        return -1;
+    }
+    return pid;
+}
+#endif
+
+static pid_t proc_exec(char **argv, int outp[2], int errp[2]) {
+#if defined(__APPLE__)
+    pid_t pid = proc_spawn_exec(argv, outp, errp);
+    if (pid >= 0) return pid;
+#endif
+    return proc_fork_exec(argv, outp, errp);
 }
 
 static char *read_fd_all(int fd, int64_t *out_len) {
@@ -1518,18 +1591,11 @@ RdVal rd_proc_run(RdVal args) {
         proc_close_pipe(outp);
         return rd_err(rd_error(rd_str_lit("proc.run failed to create pipes", 31)));
     }
-    int max_fd = proc_fd_limit();
-    pid_t pid = fork();
+    pid_t pid = proc_exec(argv, outp, errp);
     if (pid < 0) {
         proc_close_pipe(outp);
         proc_close_pipe(errp);
         return rd_err(rd_error(rd_str_lit("proc.run failed to fork", 23)));
-    }
-    if (pid == 0) {
-        if (dup2(outp[1], STDOUT_FILENO) < 0 || dup2(errp[1], STDERR_FILENO) < 0) _exit(127);
-        proc_close_extra_fds(max_fd);
-        execvp(argv[0], argv);
-        _exit(127);
     }
     close(outp[1]);
     close(errp[1]);

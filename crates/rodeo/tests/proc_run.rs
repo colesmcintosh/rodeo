@@ -56,14 +56,20 @@ static int run_leak(const char *self) {
     if (lseek(fd, 0, SEEK_SET) < 0) return fail("lseek failed");
     int flags = fcntl(fd, F_GETFD);
     if (flags < 0 || (flags & FD_CLOEXEC)) return fail("parent fd already cloexec");
+    /* Prefer a high fd so a tiny close loop cannot hide a Darwin rlimit hole. */
+    int probe = fcntl(fd, F_DUPFD, 200);
+    if (probe < 0) probe = fd;
+    flags = fcntl(probe, F_GETFD);
+    if (flags < 0 || (flags & FD_CLOEXEC)) return fail("probe fd already cloexec");
     char num[32];
-    int n = snprintf(num, sizeof num, "%d", fd);
+    int n = snprintf(num, sizeof num, "%d", probe);
     RdVal args = rd_list_new();
     rd_list_push(args, str_arg(self));
     rd_list_push(args, str_arg("--probe"));
     rd_list_push(args, rd_str_lit(num, n));
     RdVal r = rd_proc_run(args);
     unlink(path);
+    if (probe != fd) close(probe);
     close(fd);
     if (r.tag != RD_OK) {
         RdVal msg = rd_struct_get(r, "msg");
@@ -76,7 +82,7 @@ static int run_leak(const char *self) {
     fprintf(
         stderr,
         "child inherited fd %d: %.*s\n",
-        fd,
+        probe,
         (int)stdout_s.as.s.len,
         stdout_s.as.s.ptr
     );
