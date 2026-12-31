@@ -86,7 +86,7 @@ static void valid(void) {
     const struct { const char *source; RdcTyKind kind; } cases[] = {
         {"0", RDC_TY_I64}, {"-((1.5))", RDC_TY_F64}, {"true", RDC_TY_BOOL},
         {"1h", RDC_TY_DURATION}, {"\"\\{x\\}\" + \"🐴\"", RDC_TY_STR},
-        {"-(2 + 3) * 4 / 5 % 6 - 7", RDC_TY_I64}, {"3.0 % 1.0", RDC_TY_F64},
+        {"-(2 + 3) * 4 / 5 % 6 - 7", RDC_TY_I64}, {"3.0 / 1.0", RDC_TY_F64},
         {"!(false && true) || false", RDC_TY_BOOL}, {"1s <= 1ms", RDC_TY_BOOL},
         {"1 > 0", RDC_TY_BOOL}, {"\"a\" < \"b\"", RDC_TY_BOOL},
         {"3.0 >= 2.0", RDC_TY_BOOL}, {"true == false", RDC_TY_BOOL},
@@ -178,10 +178,13 @@ static void operators(void) {
     assert(check(&c, "2 - 1.0", RDC_CHECK_OK)->kind == RDC_TY_UNKNOWN);
     diagnostic(&c, 8, line(0, 7), "E0232", "cannot apply arithmetic to i64 and f64",
                "use matching i64 or f64 operands", "i64", "f64");
+    assert(check(&c, "3.0 % 1.0", RDC_CHECK_OK)->kind == RDC_TY_UNKNOWN);
+    diagnostic(&c, 9, line(0, 9), "E0232", "cannot apply `%` to f64 and f64",
+               "use i64 operands", "f64", "f64");
     assert(check(&c, "fs >= fs", RDC_CHECK_OK)->kind == RDC_TY_BOOL);
-    diagnostic(&c, 9, line(0, 8), "E0233", "cannot compare unknown and unknown",
+    diagnostic(&c, 10, line(0, 8), "E0233", "cannot compare unknown and unknown",
                "compare matching i64, f64, str, or Duration values", NULL, NULL);
-    assert(c.diagnostics.count == 10);
+    assert(c.diagnostics.count == 11);
     rdc_checker_free(&c);
 }
 

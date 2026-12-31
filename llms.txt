@@ -101,6 +101,7 @@ match s {
 `0..3` is 0,1,2. `where` filters a `for` loop. `break` / `continue` work.
 `match` is a statement, not an expression. Declare a typed `var` first and assign in each arm. In a match arm, write `=> { continue }` or `=> { break }`. If you match on a `var` of enum type, an arm can assign it another variant of that enum.
 `&&` and `||` short-circuit: the right operand runs only when the left operand does not already decide the result. `j > 0 && xs[j - 1] > x` does not read `xs[-1]`.
+`%` is remainder on `i64` only. Integer `/` truncates toward zero. Division or modulo by zero aborts.
 
 ## Strings
 

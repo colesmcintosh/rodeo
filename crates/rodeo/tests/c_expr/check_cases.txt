@@ -68,6 +68,7 @@ error operator-types.rodeo
 fn main() -> void {
     let d: Duration = 1ms + false
     let n: i64 = -true
+    let r: f64 = 3.0 % 1.0
     if !1 && "a" { print("🐴") }
 }
 ---
