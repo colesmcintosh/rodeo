@@ -6,6 +6,7 @@ Files end in `.rodeo`. Curly braces. No semicolons. EVERY binding, parameter, re
 CLI: `rodeo ride file.rodeo [-- args...]` (alias `run`), `rodeo rope file.rodeo` (alias `check`), `rodeo brand` (`build`), `rodeo wrangle` (`fmt`), `rodeo saddle` (alias `repl`).
 
 Arguments after the source file are passed unchanged (apart from one optional initial `--`) to `env.args()`, including `--help`.
+`RODEO_CACHE` overrides the compile cache and must be a private directory (mode `0700`, not a symlink).
 
 Interactive: `rodeo saddle` keeps a session. Definitions and bindings accumulate. Expressions print `=> value : type`. Earlier statements are not re-run; bindings are restored from a snapshot. Commands: `:help` `:type <expr>` `:defs` `:reset` `:load <file>` `:save <file>` `:quit`. Multi-line input continues while braces are open.
 
@@ -126,6 +127,7 @@ fs.mkdir(path: str) -> !void
 fs.walk(path: str) -> ![fs.Entry]   // Entry: path, is_file, is_dir, size
 // Recursive, sorted by path, includes the root. Filter on is_file for files only.
 // The spec leaves path prefix normalization unspecified.
+// A path with an interior NUL byte aborts.
 
 env.args() -> [str]                // does NOT include the program name
 env.get(name: str) -> !str
@@ -145,6 +147,7 @@ json.parse<T>(s: str) -> !T
 json.stringify<T>(value: T) -> str
 // extra JSON fields are ignored; missing or null declared fields are Error
 // decode errors name the path and value kind, e.g. json: field [3].language: expected str, got null
+// nested arrays and objects are capped at 256
 
 http.get(url: str) -> !http.Response
 http.get_timeout(url: str, timeout: Duration) -> !http.Response
@@ -152,7 +155,7 @@ http.post(url: str, body: str) -> !http.Response
 http.post_timeout(url: str, body: str, timeout: Duration) -> !http.Response
 // Response: status, body, ok. HTTP 404 is NOT an Error. Check res.ok.
 // Only http and https URLs are allowed. TLS certificates are verified.
-// Network failures return Error. The spec leaves redirect handling unspecified.
+// Redirects follow at most 10 hops. Network failures return Error.
 // Every request sends User-Agent: rodeo/<version>. v0 has no custom headers.
 
 task.spawn(f, arg) -> task.Handle<U>

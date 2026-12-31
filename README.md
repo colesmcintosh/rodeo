@@ -124,7 +124,7 @@ Pass script arguments after the source file, with an optional `--` separator:
 rodeo ride examples/wordcount.rodeo -- examples/wordcount.txt
 ```
 
-Compiled scripts are cached in a private user directory (`$XDG_CACHE_HOME/rodeo` or `$HOME/.cache/rodeo`). Cache keys include generated C and the runtime. Set `RODEO_CACHE` only to a trusted location: the compiler executes cached binaries directly.
+Compiled scripts are cached in a private user directory (`$XDG_CACHE_HOME/rodeo` or `$HOME/.cache/rodeo`). Cache keys include generated C and the runtime. `RODEO_CACHE` overrides that path and must be a private directory (mode `0700`, not a symlink, not group- or world-accessible): the compiler executes cached binaries directly.
 
 ## For agents
 
