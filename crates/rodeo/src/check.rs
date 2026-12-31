@@ -86,6 +86,31 @@ struct Checker {
     last_expr_ty: Option<Ty>,
 }
 
+/// Pending postfix/infix nodes while walking a left spine on the heap.
+/// Flat operator and field chains are unbounded in the parser.
+enum ExprFrame<'a> {
+    Unary {
+        op: UnaryOp,
+        span: Span,
+    },
+    Try {
+        span: Span,
+    },
+    Binary {
+        op: BinaryOp,
+        right: &'a Expr,
+        span: Span,
+    },
+    Field {
+        name: &'a str,
+        span: Span,
+    },
+    Index {
+        index: &'a Expr,
+        span: Span,
+    },
+}
+
 impl Checker {
     fn collect(&mut self, program: &Program) {
         for (name, fields) in builtin_structs() {
@@ -669,6 +694,228 @@ impl Checker {
     }
 
     fn check_expr(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
+        let mut stack = Vec::new();
+        let mut current = expr;
+        let mut expected = expected;
+        let mut ty = loop {
+            while let ExprKind::Group(inner) = &current.kind {
+                current = inner;
+            }
+            match &current.kind {
+                ExprKind::Unary { op, expr: inner } => {
+                    stack.push(ExprFrame::Unary {
+                        op: *op,
+                        span: current.span,
+                    });
+                    current = inner;
+                    expected = None;
+                }
+                ExprKind::Try { expr: inner } => {
+                    stack.push(ExprFrame::Try { span: current.span });
+                    current = inner;
+                    expected = None;
+                }
+                ExprKind::Binary { op, left, right } => {
+                    stack.push(ExprFrame::Binary {
+                        op: *op,
+                        right,
+                        span: current.span,
+                    });
+                    current = left;
+                    expected = None;
+                }
+                ExprKind::Field { base, name } => {
+                    if let Some(ty) = self.qualified_field_ty(base, name, current.span) {
+                        break ty;
+                    }
+                    stack.push(ExprFrame::Field {
+                        name,
+                        span: current.span,
+                    });
+                    current = base;
+                    expected = None;
+                }
+                ExprKind::Index { base, index } => {
+                    stack.push(ExprFrame::Index {
+                        index,
+                        span: current.span,
+                    });
+                    current = base;
+                    expected = None;
+                }
+                _ => break self.check_atom(current, expected),
+            }
+        };
+        while let Some(frame) = stack.pop() {
+            ty = match frame {
+                ExprFrame::Unary { op, span } => self.apply_unary(op, ty, span),
+                ExprFrame::Try { span } => self.apply_try(ty, span),
+                ExprFrame::Binary { op, right, span } => {
+                    let right_ty = self.check_expr(right, Some(&ty));
+                    self.apply_binary(op, ty, right_ty, span)
+                }
+                ExprFrame::Field { name, span } => self.apply_field(&ty, name, span),
+                ExprFrame::Index { index, span } => {
+                    let index_ty = self.check_expr(index, None);
+                    self.apply_index(ty, index_ty, index.span, span)
+                }
+            };
+        }
+        ty
+    }
+
+    fn qualified_field_ty(&mut self, base: &Expr, name: &str, span: Span) -> Option<Ty> {
+        let ExprKind::Ident(module) = &base.kind else {
+            return None;
+        };
+        let q = format!("{module}.{name}");
+        if let Some((params, ret)) = self.fns.get(&q).cloned() {
+            return Some(Ty::Fn {
+                params,
+                ret: Box::new(ret),
+            });
+        }
+        if !is_stdlib_module(module) {
+            return None;
+        }
+        let names: Vec<&str> = self.fns.keys().map(String::as_str).collect();
+        let suggestion = closest_within(&q, &names, 8);
+        let fix = if let Some(s) = suggestion {
+            format!("did you mean `{s}`?")
+        } else if let Some(s) = suggest_stdlib(&q) {
+            s.to_string()
+        } else {
+            format!("use a declared `{module}` function")
+        };
+        self.error(span, "E0224", format!("unknown stdlib member `{q}`"), fix);
+        Some(Ty::Unknown)
+    }
+
+    fn apply_unary(&mut self, op: UnaryOp, t: Ty, span: Span) -> Ty {
+        match op {
+            UnaryOp::Neg => {
+                if t.is_numeric() || t == Ty::Unknown {
+                    t
+                } else {
+                    self.error_ty(
+                        span,
+                        "E0231",
+                        format!("cannot negate {t}"),
+                        "negate an i64 or f64",
+                        "i64 or f64",
+                        t.to_string(),
+                    );
+                    Ty::Unknown
+                }
+            }
+            UnaryOp::Not => {
+                self.expect_ty(span, &Ty::Bool, &t, "!");
+                Ty::Bool
+            }
+        }
+    }
+
+    fn apply_try(&mut self, t: Ty, span: Span) -> Ty {
+        if !self.current_ret.is_result() {
+            self.error(
+                span,
+                "E0234",
+                "`?` requires the enclosing function to return `!T`",
+                "change the return type to `!void` or another `!T`",
+            );
+        }
+        match t {
+            Ty::Result(inner) => *inner,
+            other => {
+                self.error_ty(
+                    span,
+                    "E0235",
+                    format!("`?` needs a `!T` value, got {other}"),
+                    "use `?` only on a call or value whose type is `!T`",
+                    "!T",
+                    other.to_string(),
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn apply_binary(&mut self, op: BinaryOp, lt: Ty, rt: Ty, span: Span) -> Ty {
+        match op {
+            BinaryOp::Add if lt == Ty::Str && rt == Ty::Str => Ty::Str,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                if lt == rt && lt.is_numeric() {
+                    lt
+                } else {
+                    self.error_ty(
+                        span,
+                        "E0232",
+                        format!("cannot apply arithmetic to {lt} and {rt}"),
+                        "use matching i64 or f64 operands",
+                        lt.to_string(),
+                        rt.to_string(),
+                    );
+                    Ty::Unknown
+                }
+            }
+            BinaryOp::Eq | BinaryOp::Ne => {
+                self.expect_ty(span, &lt, &rt, "comparison");
+                Ty::Bool
+            }
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                if lt == rt && (lt.is_numeric() || lt == Ty::Duration || lt == Ty::Str) {
+                    Ty::Bool
+                } else {
+                    self.error(
+                        span,
+                        "E0233",
+                        format!("cannot compare {lt} and {rt}"),
+                        "compare matching i64, f64, str, or Duration values",
+                    );
+                    Ty::Bool
+                }
+            }
+            BinaryOp::And | BinaryOp::Or => {
+                self.expect_ty(span, &Ty::Bool, &lt, "logical operand");
+                self.expect_ty(span, &Ty::Bool, &rt, "logical operand");
+                Ty::Bool
+            }
+        }
+    }
+
+    fn apply_field(&mut self, recv: &Ty, name: &str, span: Span) -> Ty {
+        if let Some((params, ret)) = method_sig(recv, name) {
+            return Ty::Fn {
+                params,
+                ret: Box::new(ret),
+            };
+        }
+        self.field_ty(recv, name, span)
+    }
+
+    fn apply_index(&mut self, base: Ty, index_ty: Ty, index_span: Span, span: Span) -> Ty {
+        match base {
+            Ty::List(elem) => {
+                self.expect_ty(index_span, &Ty::I64, &index_ty, "index");
+                *elem
+            }
+            Ty::Map(k, v) => {
+                self.expect_ty(index_span, &k, &index_ty, "map key");
+                *v
+            }
+            other => {
+                self.error(
+                    span,
+                    "E0222",
+                    format!("cannot index {other}"),
+                    "index a list or map",
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn check_atom(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
         match &expr.kind {
             ExprKind::Int(_) => Ty::I64,
             ExprKind::Float(_, _) => Ty::F64,
@@ -814,167 +1061,17 @@ impl Checker {
                     Ty::Struct(name.clone())
                 }
             }
-            ExprKind::Unary { op, expr: inner } => {
-                let t = self.check_expr(inner, None);
-                match op {
-                    crate::ast::UnaryOp::Neg => {
-                        if t.is_numeric() || t == Ty::Unknown {
-                            t
-                        } else {
-                            self.error_ty(
-                                expr.span,
-                                "E0231",
-                                format!("cannot negate {t}"),
-                                "negate an i64 or f64",
-                                "i64 or f64",
-                                t.to_string(),
-                            );
-                            Ty::Unknown
-                        }
-                    }
-                    crate::ast::UnaryOp::Not => {
-                        self.expect_ty(expr.span, &Ty::Bool, &t, "!");
-                        Ty::Bool
-                    }
-                }
-            }
-            ExprKind::Binary { op, left, right } => {
-                let lt = self.check_expr(left, None);
-                let rt = self.check_expr(right, Some(&lt));
-                use crate::ast::BinaryOp::*;
-                match op {
-                    Add if lt == Ty::Str && rt == Ty::Str => Ty::Str,
-                    Add | Sub | Mul | Div | Rem => {
-                        if lt == rt && lt.is_numeric() {
-                            lt
-                        } else {
-                            self.error_ty(
-                                expr.span,
-                                "E0232",
-                                format!("cannot apply arithmetic to {lt} and {rt}"),
-                                "use matching i64 or f64 operands",
-                                lt.to_string(),
-                                rt.to_string(),
-                            );
-                            Ty::Unknown
-                        }
-                    }
-                    Eq | Ne => {
-                        self.expect_ty(expr.span, &lt, &rt, "comparison");
-                        Ty::Bool
-                    }
-                    Lt | Le | Gt | Ge => {
-                        if lt == rt && (lt.is_numeric() || lt == Ty::Duration || lt == Ty::Str) {
-                            Ty::Bool
-                        } else {
-                            self.error(
-                                expr.span,
-                                "E0233",
-                                format!("cannot compare {lt} and {rt}"),
-                                "compare matching i64, f64, str, or Duration values",
-                            );
-                            Ty::Bool
-                        }
-                    }
-                    And | Or => {
-                        self.expect_ty(expr.span, &Ty::Bool, &lt, "logical operand");
-                        self.expect_ty(expr.span, &Ty::Bool, &rt, "logical operand");
-                        Ty::Bool
-                    }
-                }
-            }
-            ExprKind::Field { base, name } => {
-                if let ExprKind::Ident(module) = &base.kind {
-                    let q = format!("{module}.{name}");
-                    if self.fns.contains_key(&q) {
-                        let (params, ret) = self.fns.get(&q).unwrap().clone();
-                        return Ty::Fn {
-                            params,
-                            ret: Box::new(ret),
-                        };
-                    }
-                    if is_stdlib_module(module) {
-                        let names: Vec<&str> = self.fns.keys().map(String::as_str).collect();
-                        let suggestion = closest_within(&q, &names, 8);
-                        let fix = if let Some(s) = suggestion {
-                            format!("did you mean `{s}`?")
-                        } else if let Some(s) = suggest_stdlib(&q) {
-                            s.to_string()
-                        } else {
-                            format!("use a declared `{module}` function")
-                        };
-                        self.error(
-                            expr.span,
-                            "E0224",
-                            format!("unknown stdlib member `{q}`"),
-                            fix,
-                        );
-                        return Ty::Unknown;
-                    }
-                }
-                let bty = self.check_expr(base, None);
-                if let Some((params, ret)) = method_sig(&bty, name) {
-                    return Ty::Fn {
-                        params,
-                        ret: Box::new(ret),
-                    };
-                }
-                self.field_ty(&bty, name, expr.span)
-            }
-            ExprKind::Index { base, index } => {
-                let bty = self.check_expr(base, None);
-                let ity = self.check_expr(index, None);
-                match bty {
-                    Ty::List(elem) => {
-                        self.expect_ty(index.span, &Ty::I64, &ity, "index");
-                        *elem
-                    }
-                    Ty::Map(k, v) => {
-                        self.expect_ty(index.span, &k, &ity, "map key");
-                        *v
-                    }
-                    other => {
-                        self.error(
-                            expr.span,
-                            "E0222",
-                            format!("cannot index {other}"),
-                            "index a list or map",
-                        );
-                        Ty::Unknown
-                    }
-                }
-            }
-            ExprKind::Try { expr: inner } => {
-                let t = self.check_expr(inner, None);
-                if !self.current_ret.is_result() {
-                    self.error(
-                        expr.span,
-                        "E0234",
-                        "`?` requires the enclosing function to return `!T`",
-                        "change the return type to `!void` or another `!T`",
-                    );
-                }
-                match t {
-                    Ty::Result(inner) => *inner,
-                    other => {
-                        self.error_ty(
-                            expr.span,
-                            "E0235",
-                            format!("`?` needs a `!T` value, got {other}"),
-                            "use `?` only on a call or value whose type is `!T`",
-                            "!T",
-                            other.to_string(),
-                        );
-                        Ty::Unknown
-                    }
-                }
-            }
             ExprKind::Call {
                 callee,
                 type_args,
                 args,
             } => self.check_call(expr, callee, type_args, args, expected),
-            ExprKind::Group(inner) => self.check_expr(inner, expected),
+            ExprKind::Unary { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Group(_) => unreachable!("expression spine is walked before atoms"),
         }
     }
 
@@ -1845,5 +1942,47 @@ mod tests {
             "struct Repo { name: str, stars: i64 }\nfn main() -> void {\n    var repos: [Repo] = []\n    repos.push(Repo { name: \"rodeo\", stars: 1 })\n    for repo: Repo in repos where repo.stars > 0 {\n        print(repo.name)\n    }\n}\n",
         );
         assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn long_infix_chain_type_checks() {
+        let sum = vec!["1"; 3000].join(" + ");
+        let d = diags(&format!(
+            "fn main() -> !void {{\n    let n: i64 = {sum}\n    print(str(n))\n}}\n"
+        ));
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn long_field_chain_is_a_diagnostic() {
+        let fields = ".x".repeat(3000);
+        let d = diags(&format!(
+            "fn main() -> !void {{\n    print(str(a{fields}))\n}}\n"
+        ));
+        assert!(d.iter().any(|x| x.code == "E0221"), "{d:?}");
+        let json = render_json("t.rodeo", &d);
+        assert!(json.contains("\"code\": \"E0221\""), "{json}");
+        assert!(json.contains("\"ok\": false"), "{json}");
+    }
+
+    #[test]
+    fn long_index_chain_is_a_diagnostic() {
+        let indexes = "[0]".repeat(3000);
+        let d = diags(&format!(
+            "fn main() -> !void {{\n    print(str(xs{indexes}))\n}}\n"
+        ));
+        assert!(
+            d.iter().any(|x| x.code == "E0221" || x.code == "E0222"),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn long_try_chain_is_a_diagnostic() {
+        let tries = "?".repeat(3000);
+        let d = diags(&format!(
+            "fn main() -> !void {{\n    let r: !i64 = Ok(1)\n    print(str(r{tries}))\n}}\n"
+        ));
+        assert!(d.iter().any(|x| x.code == "E0235"), "{d:?}");
     }
 }
