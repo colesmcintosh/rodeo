@@ -1453,24 +1453,24 @@ static void proc_close_pipe(int fds[2]) {
     close(fds[1]);
 }
 
-#if defined(__APPLE__)
-/* unistd.h omits this when _POSIX_C_SOURCE is 200809L. libc still has it. */
-void closefrom(int);
-#endif
+static int proc_fd_limit(void) {
+    struct rlimit nofile;
+    if (getrlimit(RLIMIT_NOFILE, &nofile) == 0 && nofile.rlim_cur >= 3) {
+        if (nofile.rlim_cur == RLIM_INFINITY || nofile.rlim_cur > 1048576) return 1048576;
+        return (int)nofile.rlim_cur;
+    }
+    return 1024;
+}
 
 /* Close every fd above stderr. fork+exec must not leak the parent's files,
  * sockets, or pipes into the child. Only async-signal-safe calls: this can
  * run in a multithreaded process between fork and exec. */
-static void proc_close_extra_fds(void) {
+static void proc_close_extra_fds(int max_fd) {
 #if defined(__linux__) && defined(__NR_close_range)
     if (syscall(__NR_close_range, 3u, ~0u, 0) == 0) return;
 #endif
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
-    closefrom(3);
-#else
     int fd;
-    for (fd = 3; fd < 1048576; fd++) close(fd);
-#endif
+    for (fd = 3; fd < max_fd; fd++) close(fd);
 }
 
 static char *read_fd_all(int fd, int64_t *out_len) {
@@ -1518,6 +1518,7 @@ RdVal rd_proc_run(RdVal args) {
         proc_close_pipe(outp);
         return rd_err(rd_error(rd_str_lit("proc.run failed to create pipes", 31)));
     }
+    int max_fd = proc_fd_limit();
     pid_t pid = fork();
     if (pid < 0) {
         proc_close_pipe(outp);
@@ -1526,7 +1527,7 @@ RdVal rd_proc_run(RdVal args) {
     }
     if (pid == 0) {
         if (dup2(outp[1], STDOUT_FILENO) < 0 || dup2(errp[1], STDERR_FILENO) < 0) _exit(127);
-        proc_close_extra_fds();
+        proc_close_extra_fds(max_fd);
         execvp(argv[0], argv);
         _exit(127);
     }
