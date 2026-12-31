@@ -42,8 +42,8 @@ fn ride_boxed_integer_overflow() {
 
 #[test]
 fn ride_map_updates_preserve_order_aliases_and_eager_defaults() {
-    // The first four strings collide in the initial eight buckets. Insert
-    // through growth, then update with equal keys from different slices.
+    // Insert through growth, including keys that share prefixes, then update
+    // with equal keys from different slices.
     let src = r#"
 fn seed(m: {str: i64}, k: str) -> i64 {
     m.set(k, 40)
