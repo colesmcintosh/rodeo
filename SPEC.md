@@ -191,7 +191,7 @@ match http.get(url) {
 - Returning a `T` from a function whose return type is `!T` wraps the value as `Ok`. `return Ok(value: x)` is equivalent.
 - There is one built-in `Error` type. User enums may still use their own variant names; do not use `Ok`/`Err` as user variant names.
 
-Runtime failures that are not `!T` (out-of-bounds index, missing map key, division by zero, integer overflow) abort the process with a diagnostic on stderr and exit status 1.
+Runtime failures that are not `!T` (out-of-bounds index, missing map key, division by zero, integer overflow, a path with an interior NUL) abort the process with a diagnostic on stderr and exit status 1.
 
 ## 11. Memory
 
@@ -285,7 +285,7 @@ fs.walk(path: str) -> ![fs.Entry]
 struct fs.Entry { path: str, is_file: bool, is_dir: bool, size: i64 }
 ```
 
-`fs.walk` returns every file and directory under `path`, recursive, sorted by path. `path` itself is included.
+`fs.walk` returns every file and directory under `path`, recursive, sorted by path. `path` itself is included. A path with an interior NUL byte aborts.
 
 ### `env`
 
@@ -335,6 +335,7 @@ json.stringify<T>(value: T) -> str
 - A declared struct field that is missing is an `Error`.
 - JSON `null` is an `Error` for a declared field (no optional type). Extra fields may be `null`.
 - Type mismatches are `Error`. Decode errors name the field path and the actual value kind, for example `json: field [3].language: expected str, got null`, and include a `fix:` hint.
+- Nested arrays and objects are capped at 256. Deeper input is an `Error`: `json: nesting is too deep`.
 - Struct field names match JSON object keys exactly.
 
 ### `http`
@@ -353,7 +354,7 @@ struct http.Response { status: i64, body: str, ok: bool }
 ```
 
 - Default timeout is `30s`.
-- Requests and redirects are limited to `http` and `https`. TLS certificates are verified.
+- Requests and redirects are limited to `http` and `https`. TLS certificates are verified. Redirects follow at most 10 hops.
 - Every request sends `User-Agent: rodeo/<version>`, for example `rodeo/0.1.0`. The v0 HTTP API does not take custom headers.
 - HTTP 4xx and 5xx are **not** errors. Check `res.ok` (`status` in 200..299) or `res.status`.
 - Network failure and timeout are `Error`. Handle these separately from a response with a non-success status.
@@ -409,7 +410,7 @@ The compiler reports every diagnostic it can in one pass and never panics on bad
 | `rodeo saddle [--json]` | `repl` | start an interactive session |
 | `rodeo corral` | `pkg` | package manager (stub in v0) |
 
-`ride` caches native binaries by content hash so a second run of an unchanged file starts immediately.
+`ride` caches native binaries by content hash so a second run of an unchanged file starts immediately. The cache is `$XDG_CACHE_HOME/rodeo` or `$HOME/.cache/rodeo`. `RODEO_CACHE` overrides that path and must be a private directory: created with mode `0700`, not a symlink, and not group- or world-accessible.
 All arguments after the source file are passed to `env.args()` in order. An optional initial `--` separator is consumed; any later `--` is a literal argument. `rodeo ride --help` shows tool help, while `rodeo ride file.rodeo --help` passes the flag to the program.
 
 ## 18. REPL
