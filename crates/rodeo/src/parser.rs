@@ -534,30 +534,45 @@ impl Parser {
     }
 
     fn parse_if(&mut self) -> Option<Stmt> {
-        let start = self.expect(TokenKind::If, "E0136", "expected `if`")?;
-        let cond = self.parse_expr_no_struct()?;
-        let then_block = self.parse_block()?;
-        let mut span = start.merge(then_block.span);
-        let else_branch = if self.check(&TokenKind::Else) {
+        // Else-if does not consume the nesting budget. Walk the chain on the
+        // heap so thousands of branches cannot overflow the native stack.
+        let mut keyword = self.expect(TokenKind::If, "E0136", "expected `if`")?;
+        let mut clauses = Vec::new();
+        let mut otherwise = None;
+        loop {
+            let cond = self.parse_expr_no_struct()?;
+            let then_block = self.parse_block()?;
+            clauses.push((keyword, cond, then_block));
+            if !self.check(&TokenKind::Else) {
+                break;
+            }
             self.bump();
             if self.check(&TokenKind::If) {
-                let elif = self.parse_if()?;
-                span = span.merge(stmt_span(&elif));
-                Some(ElseBranch::ElseIf(Box::new(elif)))
-            } else {
-                let block = self.parse_block()?;
-                span = span.merge(block.span);
-                Some(ElseBranch::Else(block))
+                keyword = self.bump().span;
+                continue;
             }
-        } else {
-            None
-        };
-        Some(Stmt::If {
-            cond,
-            then_block,
-            else_branch,
-            span,
-        })
+            otherwise = Some(self.parse_block()?);
+            break;
+        }
+        let mut else_branch = otherwise.map(ElseBranch::Else);
+        while let Some((keyword, cond, then_block)) = clauses.pop() {
+            let end = match &else_branch {
+                Some(ElseBranch::Else(block)) => block.span,
+                Some(ElseBranch::ElseIf(stmt)) => stmt_span(stmt),
+                None => then_block.span,
+            };
+            let stmt = Stmt::If {
+                span: keyword.merge(end),
+                cond,
+                then_block,
+                else_branch,
+            };
+            if clauses.is_empty() {
+                return Some(stmt);
+            }
+            else_branch = Some(ElseBranch::ElseIf(Box::new(stmt)));
+        }
+        None
     }
 
     fn parse_while(&mut self) -> Option<Stmt> {
@@ -1602,5 +1617,31 @@ mod tests {
         let lexed = lex("t.rodeo", "fn {{{ ???");
         let parsed = parse("t.rodeo", lexed.tokens);
         assert!(!parsed.diagnostics.is_empty() || !lexed.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn long_else_if_chain_parses() {
+        let mut src = String::from("fn main() -> void {\n    if false {\n    }");
+        for _ in 0..3000 {
+            src.push_str(" else if false {\n    }");
+        }
+        src.push_str("\n}\n");
+        let program = parse_ok(&src);
+        match &program.items[0] {
+            Item::Fn(f) => {
+                let mut stmt = &f.body.stmts[0];
+                let mut n = 0;
+                while let Stmt::If {
+                    else_branch: Some(ElseBranch::ElseIf(next)),
+                    ..
+                } = stmt
+                {
+                    n += 1;
+                    stmt = next;
+                }
+                assert_eq!(n, 3000);
+            }
+            _ => panic!("expected fn"),
+        }
     }
 }

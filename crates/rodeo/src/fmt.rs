@@ -110,28 +110,42 @@ fn format_stmt(out: &mut String, stmt: &Stmt, indent: usize) {
         Stmt::Continue { .. } => {
             let _ = writeln!(out, "{pad}continue");
         }
-        Stmt::If {
-            cond,
-            then_block,
-            else_branch,
-            ..
-        } => {
-            let _ = writeln!(out, "{pad}if {} {{", format_expr(cond));
-            format_block(out, then_block, indent + 1);
-            match else_branch {
-                Some(ElseBranch::Else(b)) => {
-                    let _ = writeln!(out, "{pad}}} else {{");
-                    format_block(out, b, indent + 1);
-                    let _ = writeln!(out, "{pad}}}");
-                }
-                Some(ElseBranch::ElseIf(s)) => {
-                    let _ = write!(out, "{pad}}} else ");
+        Stmt::If { .. } => {
+            let mut current = stmt;
+            let mut stmt_pad = pad.as_str();
+            let mut body_indent = indent + 1;
+            loop {
+                let Stmt::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                    ..
+                } = current
+                else {
                     let mut nested = String::new();
-                    format_stmt(&mut nested, s, 0);
+                    format_stmt(&mut nested, current, 0);
                     out.push_str(nested.trim_start());
-                }
-                None => {
-                    let _ = writeln!(out, "{pad}}}");
+                    break;
+                };
+                let _ = writeln!(out, "{stmt_pad}if {} {{", format_expr(cond));
+                format_block(out, then_block, body_indent);
+                match else_branch {
+                    Some(ElseBranch::Else(b)) => {
+                        let _ = writeln!(out, "{stmt_pad}}} else {{");
+                        format_block(out, b, body_indent);
+                        let _ = writeln!(out, "{stmt_pad}}}");
+                        break;
+                    }
+                    Some(ElseBranch::ElseIf(s)) => {
+                        let _ = write!(out, "{stmt_pad}}} else ");
+                        current = s;
+                        stmt_pad = "";
+                        body_indent = 1;
+                    }
+                    None => {
+                        let _ = writeln!(out, "{stmt_pad}}}");
+                        break;
+                    }
                 }
             }
         }
@@ -212,99 +226,187 @@ fn format_pattern(p: &Pattern) -> String {
 }
 
 fn format_expr(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Int(v) => v.to_string(),
-        ExprKind::Float(v, raw) => {
-            if !v.is_finite() {
-                raw.clone()
-            } else {
-                let s = v.to_string();
-                if s.contains('.') {
-                    s
-                } else {
-                    format!("{s}.0")
-                }
-            }
-        }
-        ExprKind::Bool(v) => v.to_string(),
-        ExprKind::Str(s) => format!("\"{}\"", escape_str(s)),
-        ExprKind::Duration { amount, unit } => {
-            format!("{amount}{}", unit_str(*unit))
-        }
-        ExprKind::Ident(n) => n.clone(),
-        ExprKind::List(items) => {
-            let inner = items.iter().map(format_expr).collect::<Vec<_>>().join(", ");
-            format!("[{inner}]")
-        }
-        ExprKind::Map(entries) => {
-            let inner = entries
-                .iter()
-                .map(|(k, v)| format!("{}: {}", format_expr(k), format_expr(v)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{{{inner}}}")
-        }
-        ExprKind::StructLit { name, fields } => {
-            let inner = fields
-                .iter()
-                .map(|(n, v)| format!("{n}: {}", format_expr(v)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{name} {{ {inner} }}")
-        }
-        ExprKind::Unary { op, expr } => {
-            let op = match op {
-                UnaryOp::Neg => "-",
-                UnaryOp::Not => "!",
-            };
-            format!("{op}{}", format_expr(expr))
-        }
-        ExprKind::Binary { op, left, right } => {
-            format!(
-                "{} {} {}",
-                format_expr(left),
-                bin_str(*op),
-                format_expr(right)
-            )
-        }
-        ExprKind::Call {
-            callee,
-            type_args,
-            args,
-        } => {
-            let mut s = format_expr(callee);
-            if !type_args.is_empty() {
-                s.push('<');
-                s.push_str(
-                    &type_args
-                        .iter()
-                        .map(format_type)
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                );
-                s.push('>');
-            }
-            s.push('(');
-            s.push_str(
-                &args
-                    .iter()
-                    .map(|a| {
-                        if let Some(n) = &a.name {
-                            format!("{n}: {}", format_expr(&a.value))
-                        } else {
-                            format_expr(&a.value)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-            s.push(')');
+    let mut out = String::new();
+    format_expr_into(&mut out, expr);
+    out
+}
+
+/// Pending postfix/infix nodes while walking a left spine on the heap.
+/// Flat operator and field chains are unbounded in the parser.
+enum ExprPending<'a> {
+    Group,
+    Binary {
+        op: BinaryOp,
+        right: &'a Expr,
+    },
+    Field {
+        name: &'a str,
+    },
+    Index {
+        index: &'a Expr,
+    },
+    Try,
+    Call {
+        type_args: &'a [Type],
+        args: &'a [Arg],
+    },
+}
+
+fn format_float(v: f64, raw: &str) -> String {
+    if !v.is_finite() {
+        raw.to_string()
+    } else {
+        let s = v.to_string();
+        if s.contains('.') {
             s
+        } else {
+            format!("{s}.0")
         }
-        ExprKind::Field { base, name } => format!("{}.{}", format_expr(base), name),
-        ExprKind::Index { base, index } => format!("{}[{}]", format_expr(base), format_expr(index)),
-        ExprKind::Try { expr } => format!("{}?", format_expr(expr)),
-        ExprKind::Group(inner) => format!("({})", format_expr(inner)),
+    }
+}
+
+fn format_expr_into(out: &mut String, mut expr: &Expr) {
+    let mut pending = Vec::new();
+    loop {
+        match &expr.kind {
+            ExprKind::Unary { op, expr: inner } => {
+                out.push(match op {
+                    UnaryOp::Neg => '-',
+                    UnaryOp::Not => '!',
+                });
+                expr = inner;
+            }
+            ExprKind::Group(inner) => {
+                out.push('(');
+                pending.push(ExprPending::Group);
+                expr = inner;
+            }
+            ExprKind::Binary { op, left, right } => {
+                pending.push(ExprPending::Binary { op: *op, right });
+                expr = left;
+            }
+            ExprKind::Field { base, name } => {
+                pending.push(ExprPending::Field { name });
+                expr = base;
+            }
+            ExprKind::Index { base, index } => {
+                pending.push(ExprPending::Index { index });
+                expr = base;
+            }
+            ExprKind::Try { expr: inner } => {
+                pending.push(ExprPending::Try);
+                expr = inner;
+            }
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } => {
+                pending.push(ExprPending::Call { type_args, args });
+                expr = callee;
+            }
+            ExprKind::Int(v) => {
+                let _ = write!(out, "{v}");
+                break;
+            }
+            ExprKind::Float(v, raw) => {
+                out.push_str(&format_float(*v, raw));
+                break;
+            }
+            ExprKind::Bool(v) => {
+                let _ = write!(out, "{v}");
+                break;
+            }
+            ExprKind::Str(s) => {
+                let _ = write!(out, "\"{}\"", escape_str(s));
+                break;
+            }
+            ExprKind::Duration { amount, unit } => {
+                let _ = write!(out, "{amount}{}", unit_str(*unit));
+                break;
+            }
+            ExprKind::Ident(n) => {
+                out.push_str(n);
+                break;
+            }
+            ExprKind::List(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    format_expr_into(out, item);
+                }
+                out.push(']');
+                break;
+            }
+            ExprKind::Map(entries) => {
+                out.push('{');
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    format_expr_into(out, k);
+                    out.push_str(": ");
+                    format_expr_into(out, v);
+                }
+                out.push('}');
+                break;
+            }
+            ExprKind::StructLit { name, fields } => {
+                let _ = write!(out, "{name} {{ ");
+                for (i, (n, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    let _ = write!(out, "{n}: ");
+                    format_expr_into(out, v);
+                }
+                out.push_str(" }");
+                break;
+            }
+        }
+    }
+    while let Some(suffix) = pending.pop() {
+        match suffix {
+            ExprPending::Group => out.push(')'),
+            ExprPending::Binary { op, right } => {
+                let _ = write!(out, " {} ", bin_str(op));
+                format_expr_into(out, right);
+            }
+            ExprPending::Field { name } => {
+                let _ = write!(out, ".{name}");
+            }
+            ExprPending::Index { index } => {
+                out.push('[');
+                format_expr_into(out, index);
+                out.push(']');
+            }
+            ExprPending::Try => out.push('?'),
+            ExprPending::Call { type_args, args } => {
+                if !type_args.is_empty() {
+                    out.push('<');
+                    for (i, ty) in type_args.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        out.push_str(&format_type(ty));
+                    }
+                    out.push('>');
+                }
+                out.push('(');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if let Some(n) = &a.name {
+                        let _ = write!(out, "{n}: ");
+                    }
+                    format_expr_into(out, &a.value);
+                }
+                out.push(')');
+            }
+        }
     }
 }
 
@@ -405,6 +507,30 @@ mod tests {
         let src = "fn main() -> !void {\n    print(\"\\{ok\\}\")\n}\n";
         let out = format_source("t.rodeo", src).unwrap();
         assert!(out.contains("\\{ok\\}"), "{out}");
+    }
+
+    #[test]
+    fn long_infix_chain_formats() {
+        let sum = vec!["1"; 3000].join(" + ");
+        let src = format!("fn main() -> void {{\n    let n: i64 = {sum}\n}}\n");
+        let out = format_source("t.rodeo", &src).unwrap();
+        assert!(out.contains("1 + 1"), "{out}");
+        assert_eq!(out.matches(" + ").count(), 2999);
+        let again = format_source("t.rodeo", &out).unwrap();
+        assert_eq!(out, again);
+    }
+
+    #[test]
+    fn long_else_if_chain_formats() {
+        let mut src = String::from("fn main() -> void {\n    if false {\n    }");
+        for _ in 0..3000 {
+            src.push_str(" else if false {\n    }");
+        }
+        src.push_str("\n}\n");
+        let out = format_source("t.rodeo", &src).unwrap();
+        assert_eq!(out.matches("else if").count(), 3000);
+        let again = format_source("t.rodeo", &out).unwrap();
+        assert_eq!(out, again);
     }
 
     #[test]

@@ -640,32 +640,48 @@ impl Gen {
             }
             Stmt::Break { .. } => self.out.push_str("    break;\n"),
             Stmt::Continue { .. } => self.emit_continue(),
-            Stmt::If {
-                cond,
-                then_block,
-                else_branch,
-                ..
-            } => {
-                if let Some((Native::Bool, c)) = self.emit_native(cond) {
-                    let _ = writeln!(self.out, "    if ({c}) {{");
-                } else {
-                    let c = self.emit_expr(cond);
-                    let _ = writeln!(self.out, "    if ({c}.as.b) {{");
+            Stmt::If { .. } => {
+                let mut current = stmt;
+                let mut extra_closes = 0;
+                loop {
+                    let Stmt::If {
+                        cond,
+                        then_block,
+                        else_branch,
+                        ..
+                    } = current
+                    else {
+                        self.emit_stmt(current);
+                        break;
+                    };
+                    if let Some((Native::Bool, c)) = self.emit_native(cond) {
+                        let _ = writeln!(self.out, "    if ({c}) {{");
+                    } else {
+                        let c = self.emit_expr(cond);
+                        let _ = writeln!(self.out, "    if ({c}.as.b) {{");
+                    }
+                    self.emit_block(then_block);
+                    self.out.push_str("    }");
+                    match else_branch {
+                        Some(ElseBranch::Else(b)) => {
+                            self.out.push_str(" else {\n");
+                            self.emit_block(b);
+                            self.out.push_str("    }\n");
+                            break;
+                        }
+                        Some(ElseBranch::ElseIf(s)) => {
+                            self.out.push_str(" else {\n");
+                            extra_closes += 1;
+                            current = s;
+                        }
+                        None => {
+                            self.out.push('\n');
+                            break;
+                        }
+                    }
                 }
-                self.emit_block(then_block);
-                self.out.push_str("    }");
-                match else_branch {
-                    Some(ElseBranch::Else(b)) => {
-                        self.out.push_str(" else {\n");
-                        self.emit_block(b);
-                        self.out.push_str("    }\n");
-                    }
-                    Some(ElseBranch::ElseIf(s)) => {
-                        self.out.push_str(" else {\n");
-                        self.emit_stmt(s);
-                        self.out.push_str("    }\n");
-                    }
-                    None => self.out.push('\n'),
+                for _ in 0..extra_closes {
+                    self.out.push_str("    }\n");
                 }
             }
             Stmt::While { cond, body, .. } => {
@@ -1030,14 +1046,11 @@ impl Gen {
             ExprKind::Binary { op, left, right } if matches!(op, BinaryOp::And | BinaryOp::Or) => {
                 self.emit_short_circuit(*op, left, right)
             }
-            ExprKind::Binary { op, left, right } => {
+            ExprKind::Binary { .. } => {
                 if let Some((native, cexpr)) = self.emit_native(expr) {
                     return box_native(native, &cexpr);
                 }
-                let a = self.emit_expr(left);
-                let b = self.emit_expr(right);
-                let f = binary_c(*op);
-                format!("{f}({a}, {b})")
+                self.emit_boxed_infix(expr)
             }
             ExprKind::Field { base, name } => {
                 if let ExprKind::Ident(module) = &base.kind {
@@ -1687,60 +1700,108 @@ impl Gen {
                     _ => None,
                 }
             }
-            ExprKind::Binary { op, left, right } if !matches!(op, BinaryOp::And | BinaryOp::Or) => {
-                let (ln, lv) = self.emit_native(left)?;
-                let (rn, rv) = self.emit_native(right)?;
-                if ln != rn {
-                    return None;
-                }
-                match (op, ln) {
-                    (BinaryOp::Add, Native::I64)
-                    | (BinaryOp::Sub, Native::I64)
-                    | (BinaryOp::Mul, Native::I64) => {
-                        let t = self.fresh("n");
-                        let builtin = match op {
-                            BinaryOp::Add => "__builtin_add_overflow",
-                            BinaryOp::Sub => "__builtin_sub_overflow",
-                            _ => "__builtin_mul_overflow",
-                        };
-                        let _ = writeln!(self.out, "    int64_t {t};");
-                        let _ = writeln!(
-                            self.out,
-                            "    if ({builtin}({lv}, {rv}, &{t})) rd_abort(\"integer overflow\");"
-                        );
-                        Some((Native::I64, t))
-                    }
-                    (BinaryOp::Div, Native::I64) | (BinaryOp::Rem, Native::I64) => {
-                        let t = self.fresh("n");
-                        let _ = writeln!(
-                            self.out,
-                            "    if (({rv}) == 0) rd_abort(\"division by zero\");"
-                        );
-                        let op_s = if *op == BinaryOp::Div { "/" } else { "%" };
-                        let _ = writeln!(self.out, "    int64_t {t} = ({lv}) {op_s} ({rv});");
-                        Some((Native::I64, t))
-                    }
-                    (BinaryOp::Add, Native::F64) => {
-                        Some((Native::F64, format!("(({lv}) + ({rv}))")))
-                    }
-                    (BinaryOp::Sub, Native::F64) => {
-                        Some((Native::F64, format!("(({lv}) - ({rv}))")))
-                    }
-                    (BinaryOp::Mul, Native::F64) => {
-                        Some((Native::F64, format!("(({lv}) * ({rv}))")))
-                    }
-                    (BinaryOp::Div, Native::F64) => {
-                        Some((Native::F64, format!("(({lv}) / ({rv}))")))
-                    }
-                    (BinaryOp::Eq, _) => Some((Native::Bool, format!("{lv} == {rv}"))),
-                    (BinaryOp::Ne, _) => Some((Native::Bool, format!("{lv} != {rv}"))),
-                    (BinaryOp::Lt, _) => Some((Native::Bool, format!("{lv} < {rv}"))),
-                    (BinaryOp::Le, _) => Some((Native::Bool, format!("{lv} <= {rv}"))),
-                    (BinaryOp::Gt, _) => Some((Native::Bool, format!("{lv} > {rv}"))),
-                    (BinaryOp::Ge, _) => Some((Native::Bool, format!("{lv} >= {rv}"))),
-                    _ => None,
-                }
+            ExprKind::Binary { op, .. } if !matches!(op, BinaryOp::And | BinaryOp::Or) => {
+                self.emit_native_infix(expr)
             }
+            _ => None,
+        }
+    }
+
+    fn emit_native_infix(&mut self, expr: &Expr) -> Option<(Native, String)> {
+        let mut stack = Vec::new();
+        let mut current = expr;
+        loop {
+            match &current.kind {
+                ExprKind::Group(inner) => current = inner,
+                ExprKind::Binary { op, left, right }
+                    if !matches!(op, BinaryOp::And | BinaryOp::Or) =>
+                {
+                    stack.push((*op, right.as_ref()));
+                    current = left;
+                }
+                _ => break,
+            }
+        }
+        let (mut native, mut acc) = self.emit_native(current)?;
+        while let Some((op, right)) = stack.pop() {
+            let (rn, rv) = self.emit_native(right)?;
+            if rn != native {
+                return None;
+            }
+            let (next_native, next) = self.emit_native_op(op, native, &acc, &rv)?;
+            native = next_native;
+            acc = next;
+        }
+        Some((native, acc))
+    }
+
+    fn emit_boxed_infix(&mut self, expr: &Expr) -> String {
+        let mut stack = Vec::new();
+        let mut current = expr;
+        loop {
+            match &current.kind {
+                ExprKind::Group(inner) => current = inner,
+                ExprKind::Binary { op, left, right }
+                    if !matches!(op, BinaryOp::And | BinaryOp::Or) =>
+                {
+                    stack.push((*op, right.as_ref()));
+                    current = left;
+                }
+                _ => break,
+            }
+        }
+        let mut acc = self.emit_expr(current);
+        while let Some((op, right)) = stack.pop() {
+            let b = self.emit_expr(right);
+            acc = format!("{}({acc}, {b})", binary_c(op));
+        }
+        acc
+    }
+
+    fn emit_native_op(
+        &mut self,
+        op: BinaryOp,
+        native: Native,
+        lv: &str,
+        rv: &str,
+    ) -> Option<(Native, String)> {
+        match (op, native) {
+            (BinaryOp::Add, Native::I64)
+            | (BinaryOp::Sub, Native::I64)
+            | (BinaryOp::Mul, Native::I64) => {
+                let t = self.fresh("n");
+                let builtin = match op {
+                    BinaryOp::Add => "__builtin_add_overflow",
+                    BinaryOp::Sub => "__builtin_sub_overflow",
+                    _ => "__builtin_mul_overflow",
+                };
+                let _ = writeln!(self.out, "    int64_t {t};");
+                let _ = writeln!(
+                    self.out,
+                    "    if ({builtin}({lv}, {rv}, &{t})) rd_abort(\"integer overflow\");"
+                );
+                Some((Native::I64, t))
+            }
+            (BinaryOp::Div, Native::I64) | (BinaryOp::Rem, Native::I64) => {
+                let t = self.fresh("n");
+                let _ = writeln!(
+                    self.out,
+                    "    if (({rv}) == 0) rd_abort(\"division by zero\");"
+                );
+                let op_s = if op == BinaryOp::Div { "/" } else { "%" };
+                let _ = writeln!(self.out, "    int64_t {t} = ({lv}) {op_s} ({rv});");
+                Some((Native::I64, t))
+            }
+            (BinaryOp::Add, Native::F64) => Some((Native::F64, format!("(({lv}) + ({rv}))"))),
+            (BinaryOp::Sub, Native::F64) => Some((Native::F64, format!("(({lv}) - ({rv}))"))),
+            (BinaryOp::Mul, Native::F64) => Some((Native::F64, format!("(({lv}) * ({rv}))"))),
+            (BinaryOp::Div, Native::F64) => Some((Native::F64, format!("(({lv}) / ({rv}))"))),
+            (BinaryOp::Eq, _) => Some((Native::Bool, format!("{lv} == {rv}"))),
+            (BinaryOp::Ne, _) => Some((Native::Bool, format!("{lv} != {rv}"))),
+            (BinaryOp::Lt, _) => Some((Native::Bool, format!("{lv} < {rv}"))),
+            (BinaryOp::Le, _) => Some((Native::Bool, format!("{lv} <= {rv}"))),
+            (BinaryOp::Gt, _) => Some((Native::Bool, format!("{lv} > {rv}"))),
+            (BinaryOp::Ge, _) => Some((Native::Bool, format!("{lv} >= {rv}"))),
             _ => None,
         }
     }
@@ -2062,17 +2123,20 @@ fn duration_ms(amount: i64, unit: DurationUnit) -> i64 {
 }
 
 fn flatten_add<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
-    match &expr.kind {
-        ExprKind::Group(inner) => flatten_add(inner, out),
-        ExprKind::Binary {
-            op: BinaryOp::Add,
-            left,
-            right,
-        } => {
-            flatten_add(left, out);
-            flatten_add(right, out);
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            ExprKind::Group(inner) => stack.push(inner),
+            ExprKind::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } => {
+                stack.push(right);
+                stack.push(left);
+            }
+            _ => out.push(expr),
         }
-        _ => out.push(expr),
     }
 }
 
@@ -2149,25 +2213,36 @@ fn collect_interp_lets(block: &Block, lets: &mut HashMap<String, ()>, other_uses
                 count_value_uses(target, other_uses);
                 count_value_uses(value, other_uses);
             }
-            Stmt::If {
-                cond,
-                then_block,
-                else_branch,
-                ..
-            } => {
-                count_value_uses(cond, other_uses);
-                collect_interp_lets(then_block, lets, other_uses);
-                match else_branch {
-                    Some(ElseBranch::Else(block)) => collect_interp_lets(block, lets, other_uses),
-                    Some(ElseBranch::ElseIf(stmt)) => collect_interp_lets(
-                        &Block {
-                            stmts: vec![(**stmt).clone()],
-                            span: stmt_span(stmt),
-                        },
-                        lets,
-                        other_uses,
-                    ),
-                    None => {}
+            Stmt::If { .. } => {
+                let mut current = stmt;
+                loop {
+                    let Stmt::If {
+                        cond,
+                        then_block,
+                        else_branch,
+                        ..
+                    } = current
+                    else {
+                        collect_interp_lets(
+                            &Block {
+                                stmts: vec![current.clone()],
+                                span: stmt_span(current),
+                            },
+                            lets,
+                            other_uses,
+                        );
+                        break;
+                    };
+                    count_value_uses(cond, other_uses);
+                    collect_interp_lets(then_block, lets, other_uses);
+                    match else_branch {
+                        Some(ElseBranch::Else(block)) => {
+                            collect_interp_lets(block, lets, other_uses);
+                            break;
+                        }
+                        Some(ElseBranch::ElseIf(next)) => current = next,
+                        None => break,
+                    }
                 }
             }
             Stmt::While { cond, body, .. } => {
@@ -2291,27 +2366,36 @@ fn collect_stream_lets(block: &Block, lets: &mut HashMap<String, ()>, value_uses
                     count_value_uses(value, value_uses);
                 }
             }
-            Stmt::If {
-                cond,
-                then_block,
-                else_branch,
-                ..
-            } => {
-                count_value_uses(cond, value_uses);
-                collect_stream_lets(then_block, lets, value_uses);
-                match else_branch {
-                    Some(ElseBranch::Else(block)) => collect_stream_lets(block, lets, value_uses),
-                    Some(ElseBranch::ElseIf(stmt)) => {
+            Stmt::If { .. } => {
+                let mut current = stmt;
+                loop {
+                    let Stmt::If {
+                        cond,
+                        then_block,
+                        else_branch,
+                        ..
+                    } = current
+                    else {
                         collect_stream_lets(
                             &Block {
-                                stmts: vec![(**stmt).clone()],
-                                span: stmt_span(stmt),
+                                stmts: vec![current.clone()],
+                                span: stmt_span(current),
                             },
                             lets,
                             value_uses,
                         );
+                        break;
+                    };
+                    count_value_uses(cond, value_uses);
+                    collect_stream_lets(then_block, lets, value_uses);
+                    match else_branch {
+                        Some(ElseBranch::Else(block)) => {
+                            collect_stream_lets(block, lets, value_uses);
+                            break;
+                        }
+                        Some(ElseBranch::ElseIf(next)) => current = next,
+                        None => break,
                     }
-                    None => {}
                 }
             }
             Stmt::While { cond, body, .. } => {
@@ -2363,64 +2447,63 @@ fn collect_stream_lets(block: &Block, lets: &mut HashMap<String, ()>, value_uses
 }
 
 fn count_value_uses(expr: &Expr, uses: &mut ValueUses) {
-    match &expr.kind {
-        ExprKind::Ident(name) => {
-            uses.other.insert(name.clone());
-        }
-        ExprKind::Str(text) => {
-            // As in emit_string, an interpolation extends to the first '}'.
-            for part in text.split('}') {
-                if let Some((_, expr)) = part.split_once('{') {
-                    uses.interpolated.extend(
-                        expr.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned),
-                    );
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                uses.other.insert(name.clone());
+            }
+            ExprKind::Str(text) => {
+                // As in emit_string, an interpolation extends to the first '}'.
+                for part in text.split('}') {
+                    if let Some((_, expr)) = part.split_once('{') {
+                        uses.interpolated.extend(
+                            expr.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
+                        );
+                    }
                 }
             }
-        }
-        ExprKind::List(items) => {
-            for item in items {
-                count_value_uses(item, uses);
+            ExprKind::List(items) => {
+                stack.extend(items.iter().rev());
             }
-        }
-        ExprKind::Map(entries) => {
-            for (k, v) in entries {
-                count_value_uses(k, uses);
-                count_value_uses(v, uses);
+            ExprKind::Map(entries) => {
+                for (k, v) in entries.iter().rev() {
+                    stack.push(v);
+                    stack.push(k);
+                }
             }
-        }
-        ExprKind::StructLit { fields, .. } => {
-            for (_, value) in fields {
-                count_value_uses(value, uses);
+            ExprKind::StructLit { fields, .. } => {
+                stack.extend(fields.iter().rev().map(|(_, value)| value));
             }
-        }
-        ExprKind::Unary { expr, .. } | ExprKind::Group(expr) | ExprKind::Try { expr } => {
-            count_value_uses(expr, uses);
-        }
-        ExprKind::Binary { left, right, .. } => {
-            count_value_uses(left, uses);
-            count_value_uses(right, uses);
-        }
-        ExprKind::Call { callee, args, .. } => {
-            count_value_uses(callee, uses);
-            for arg in args {
-                count_value_uses(&arg.value, uses);
+            ExprKind::Unary { expr, .. } | ExprKind::Group(expr) | ExprKind::Try { expr } => {
+                stack.push(expr);
             }
-        }
-        ExprKind::Field { base, .. } => count_value_uses(base, uses),
-        ExprKind::Index { base, index } => {
-            if let ExprKind::Ident(name) = &base.kind {
-                uses.indexed.insert(name.clone());
-            } else {
-                count_value_uses(base, uses);
+            ExprKind::Binary { left, right, .. } => {
+                stack.push(right);
+                stack.push(left);
             }
-            count_value_uses(index, uses);
+            ExprKind::Call { callee, args, .. } => {
+                for arg in args.iter().rev() {
+                    stack.push(&arg.value);
+                }
+                stack.push(callee);
+            }
+            ExprKind::Field { base, .. } => stack.push(base),
+            ExprKind::Index { base, index } => {
+                stack.push(index);
+                if let ExprKind::Ident(name) = &base.kind {
+                    uses.indexed.insert(name.clone());
+                } else {
+                    stack.push(base);
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_, _)
+            | ExprKind::Bool(_)
+            | ExprKind::Duration { .. } => {}
         }
-        ExprKind::Int(_)
-        | ExprKind::Float(_, _)
-        | ExprKind::Bool(_)
-        | ExprKind::Duration { .. } => {}
     }
 }
 
@@ -2589,6 +2672,39 @@ mod tests {
             "a\\x00\" \"b\\\"c\\\\d\\?\\?/e\\n"
         );
         assert_eq!(escape_c_path("\u{1}"), "\\x01");
+    }
+
+    #[test]
+    fn long_else_if_chain_emits() {
+        let mut src = String::from("fn main() -> void {\n    if false {\n    }");
+        for _ in 0..3000 {
+            src.push_str(" else if false {\n    }");
+        }
+        src.push_str("\n}\n");
+        let (diagnostics, program) = compile_check("elif.rodeo", &src);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let generated = emit_c(&program);
+        assert!(
+            generated.contains("if (0)"),
+            "{}",
+            &generated[..generated.len().min(300)]
+        );
+        assert_eq!(generated.matches("if (0)").count(), 3001);
+    }
+
+    #[test]
+    fn long_infix_chain_emits() {
+        let sum = vec!["1"; 3000].join(" + ");
+        let src = format!("fn main() -> void {{\n    let n: i64 = {sum}\n}}\n");
+        let (diagnostics, program) = compile_check("infix.rodeo", &src);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let generated = emit_c(&program);
+        assert!(
+            generated.contains("__builtin_add_overflow"),
+            "{}",
+            &generated[..generated.len().min(500)]
+        );
+        assert_eq!(generated.matches("__builtin_add_overflow").count(), 2999);
     }
 
     #[test]

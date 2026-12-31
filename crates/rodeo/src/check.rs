@@ -358,19 +358,30 @@ impl Checker {
                     );
                 }
             }
-            Stmt::If {
-                cond,
-                then_block,
-                else_branch,
-                span,
-            } => {
-                let cty = self.check_expr(cond, Some(&Ty::Bool));
-                self.expect_ty(*span, &Ty::Bool, &cty, "if condition");
-                self.check_block(then_block, true);
-                match else_branch {
-                    Some(ElseBranch::Else(b)) => self.check_block(b, true),
-                    Some(ElseBranch::ElseIf(s)) => self.check_stmt(s),
-                    None => {}
+            Stmt::If { .. } => {
+                let mut current = stmt;
+                loop {
+                    let Stmt::If {
+                        cond,
+                        then_block,
+                        else_branch,
+                        span,
+                    } = current
+                    else {
+                        self.check_stmt(current);
+                        break;
+                    };
+                    let cty = self.check_expr(cond, Some(&Ty::Bool));
+                    self.expect_ty(*span, &Ty::Bool, &cty, "if condition");
+                    self.check_block(then_block, true);
+                    match else_branch {
+                        Some(ElseBranch::Else(b)) => {
+                            self.check_block(b, true);
+                            break;
+                        }
+                        Some(ElseBranch::ElseIf(s)) => current = s,
+                        None => break,
+                    }
                 }
             }
             Stmt::While { cond, body, span } => {
@@ -1855,24 +1866,34 @@ fn block_returns(block: &Block) -> bool {
 }
 
 fn stmt_returns(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Return { .. } => true,
-        Stmt::If {
-            then_block,
-            else_branch: Some(ElseBranch::Else(b)),
-            ..
-        } => block_returns(then_block) && block_returns(b),
-        Stmt::If {
-            then_block,
-            else_branch: Some(ElseBranch::ElseIf(s)),
-            ..
-        } => block_returns(then_block) && stmt_returns(s),
-        Stmt::Match { arms, .. } => arms.iter().all(|a| match &a.body {
-            ArmBody::Block(b) => block_returns(b),
-            ArmBody::Stmt(s) => stmt_returns(s),
-            ArmBody::Expr(_) => false,
-        }),
-        _ => false,
+    let mut stmt = stmt;
+    loop {
+        match stmt {
+            Stmt::Return { .. } => return true,
+            Stmt::If {
+                then_block,
+                else_branch: Some(ElseBranch::Else(b)),
+                ..
+            } => return block_returns(then_block) && block_returns(b),
+            Stmt::If {
+                then_block,
+                else_branch: Some(ElseBranch::ElseIf(s)),
+                ..
+            } => {
+                if !block_returns(then_block) {
+                    return false;
+                }
+                stmt = s;
+            }
+            Stmt::Match { arms, .. } => {
+                return arms.iter().all(|a| match &a.body {
+                    ArmBody::Block(b) => block_returns(b),
+                    ArmBody::Stmt(s) => stmt_returns(s),
+                    ArmBody::Expr(_) => false,
+                });
+            }
+            _ => return false,
+        }
     }
 }
 
@@ -1950,6 +1971,17 @@ mod tests {
         let d = diags(&format!(
             "fn main() -> !void {{\n    let n: i64 = {sum}\n    print(str(n))\n}}\n"
         ));
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn long_else_if_chain_type_checks() {
+        let mut src = String::from("fn main() -> void {\n    if false {\n    }");
+        for _ in 0..3000 {
+            src.push_str(" else if false {\n    }");
+        }
+        src.push_str("\n}\n");
+        let d = diags(&src);
         assert!(d.is_empty(), "{d:?}");
     }
 

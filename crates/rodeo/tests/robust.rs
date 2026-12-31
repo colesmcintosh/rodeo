@@ -50,6 +50,44 @@ fn deep_parens_json_is_a_diagnostic() {
 }
 
 #[test]
+fn long_else_if_does_not_overflow() {
+    let mut src = String::from("fn main() -> void {\n    if false {\n    }");
+    for _ in 0..3000 {
+        src.push_str(" else if false {\n    }");
+    }
+    src.push_str("\n}\n");
+    let dir = std::env::temp_dir().join("rodeo-robust");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("elif.rodeo");
+    fs::write(&path, src).unwrap();
+    let output = rodeo()
+        .args(["rope", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(!err.contains("stack overflow"), "{err}");
+    assert!(output.status.success(), "{err}");
+}
+
+#[test]
+fn long_infix_wrangle_does_not_overflow() {
+    let mut src = String::from("fn main() -> void {\n    let n: i64 = ");
+    src.push_str(&vec!["1"; 3000].join(" + "));
+    src.push_str("\n}\n");
+    let dir = std::env::temp_dir().join("rodeo-robust");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("infix-fmt.rodeo");
+    fs::write(&path, &src).unwrap();
+    let output = rodeo()
+        .args(["wrangle", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(!err.contains("stack overflow"), "{err}");
+    assert!(output.status.success(), "{err}");
+}
+
+#[test]
 fn long_infix_does_not_overflow_the_type_checker() {
     let mut src = String::from("fn main() -> !void {\n    let n: i64 = ");
     src.push_str(&vec!["1"; 3000].join(" + "));
