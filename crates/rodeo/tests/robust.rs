@@ -26,6 +26,48 @@ fn deep_parens_are_a_diagnostic() {
 }
 
 #[test]
+fn deep_parens_json_is_a_diagnostic() {
+    let mut src = String::from("fn main() -> !void {\n    print(str(");
+    src.push_str(&"(".repeat(3000));
+    src.push('1');
+    src.push_str(&")".repeat(3000));
+    src.push_str("))\n}\n");
+    let dir = std::env::temp_dir().join("rodeo-robust");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("deep-json.rodeo");
+    fs::write(&path, src).unwrap();
+    let output = rodeo()
+        .args(["rope", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.trim_start().starts_with('{'), "{stdout}");
+    assert!(stdout.contains("\"code\": \"E0166\""), "{stdout}");
+    assert!(stdout.contains("nesting is too deep"), "{stdout}");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(!err.contains("stack overflow"), "{err}");
+}
+
+#[test]
+fn long_infix_does_not_overflow_the_type_checker() {
+    let mut src = String::from("fn main() -> !void {\n    let n: i64 = ");
+    src.push_str(&vec!["1"; 3000].join(" + "));
+    src.push_str("\n    print(str(n))\n}\n");
+    let dir = std::env::temp_dir().join("rodeo-robust");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("infix.rodeo");
+    fs::write(&path, src).unwrap();
+    let output = rodeo()
+        .args(["rope", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(!err.contains("stack overflow"), "{err}");
+    assert!(output.status.success(), "{err}");
+}
+
+#[test]
 fn json_on_invalid_utf8() {
     let dir = std::env::temp_dir().join("rodeo-robust");
     fs::create_dir_all(&dir).unwrap();
