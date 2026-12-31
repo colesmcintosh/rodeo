@@ -788,20 +788,32 @@ static int key_eq(RdMapEntry *e, RdVal key) {
     return 0;
 }
 
-static uint64_t map_hash(RdVal key) {
-    uint64_t h = 1469598103934665603ULL;
-    if (key.tag == RD_STR) {
-        for (int64_t i = 0; i < key.as.s.len; i++) {
-            h ^= (unsigned char)key.as.s.ptr[i];
-            h *= 1099511628211ULL;
-        }
-        return h;
-    }
-    uint64_t x = (uint64_t)key.as.i;
-    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
-    x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+static uint64_t mix64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
     x ^= x >> 31;
     return x;
+}
+
+/* Word-at-a-time string hash. XOR-FNV of 8-byte chunks clusters keys such as
+ * word0000/word0001 into long probe runs; splitmix after each load does not. */
+static uint64_t map_hash(RdVal key) {
+    if (key.tag != RD_STR) return mix64((uint64_t)key.as.i);
+    const unsigned char *p = (const unsigned char *)key.as.s.ptr;
+    int64_t n = key.as.s.len;
+    uint64_t h = 0x9ae16a3b2f90404fULL ^ (uint64_t)n;
+    while (n >= 8) {
+        uint64_t w;
+        memcpy(&w, p, 8);
+        h = mix64(h ^ w);
+        p += 8;
+        n -= 8;
+    }
+    uint64_t tail = 0;
+    if (n) memcpy(&tail, p, (size_t)n);
+    return mix64(h ^ tail);
 }
 
 static void map_rehash(RdMap *m, int64_t nbuckets) {
@@ -809,29 +821,28 @@ static void map_rehash(RdMap *m, int64_t nbuckets) {
     m->nbuckets = nbuckets;
     for (int64_t i = 0; i < nbuckets; i++) m->buckets[i] = -1;
     for (int64_t i = 0; i < m->len; i++) {
-        RdMapEntry *e = &m->data[i];
-        RdVal key = e->key_is_str ? (RdVal){.tag = RD_STR, .as.s = e->key_s} : rd_i64(e->key_i);
-        uint64_t h = map_hash(key);
+        uint64_t h = m->data[i].hash;
         int64_t slot = (int64_t)(h & (uint64_t)(nbuckets - 1));
         while (m->buckets[slot] >= 0) slot = (slot + 1) & (nbuckets - 1);
         m->buckets[slot] = i;
     }
 }
 
-static int64_t map_find(RdMap *m, RdVal key) {
-    if (!m->buckets || m->nbuckets == 0) return -1;
+static int64_t map_find(RdMap *m, RdVal key, uint64_t *hash_out) {
     uint64_t h = map_hash(key);
+    *hash_out = h;
+    if (!m->buckets || m->nbuckets == 0) return -1;
     int64_t slot = (int64_t)(h & (uint64_t)(m->nbuckets - 1));
     for (int64_t n = 0; n < m->nbuckets; n++) {
         int64_t i = m->buckets[slot];
         if (i < 0) return -1;
-        if (key_eq(&m->data[i], key)) return i;
+        if (m->data[i].hash == h && key_eq(&m->data[i], key)) return i;
         slot = (slot + 1) & (m->nbuckets - 1);
     }
     return -1;
 }
 
-static RdVal map_insert(RdMap *m, RdVal key, RdVal value) {
+static RdVal map_insert(RdMap *m, RdVal key, RdVal value, uint64_t h) {
     if (m->len == m->cap) {
         int64_t cap = m->cap ? m->cap * 2 : 4;
         RdMapEntry *data = (RdMapEntry *)rd_alloc(sizeof(RdMapEntry) * (size_t)cap);
@@ -847,8 +858,8 @@ static RdVal map_insert(RdMap *m, RdVal key, RdVal value) {
     if (key.tag == RD_STR) { e->key_is_str = 1; e->key_s = key.as.s; }
     else if (key.tag == RD_I64) { e->key_is_str = 0; e->key_i = key.as.i; }
     else rd_abort("map key must be str or i64");
+    e->hash = h;
     e->value = value;
-    uint64_t h = map_hash(key);
     int64_t slot = (int64_t)(h & (uint64_t)(m->nbuckets - 1));
     while (m->buckets[slot] >= 0) slot = (slot + 1) & (m->nbuckets - 1);
     m->buckets[slot] = m->len;
@@ -859,37 +870,61 @@ static RdVal map_insert(RdMap *m, RdVal key, RdVal value) {
 RdVal rd_map_set(RdVal map, RdVal key, RdVal value) {
     if (map.tag != RD_MAP) rd_abort("set needs a map");
     RdMap *m = map.as.map;
-    int64_t i = map_find(m, key);
+    uint64_t h;
+    int64_t i = map_find(m, key, &h);
     if (i >= 0) { m->data[i].value = value; return rd_void(); }
-    return map_insert(m, key, value);
+    return map_insert(m, key, value, h);
 }
 
 RdVal rd_map_update(RdVal map, RdVal key, RdVal def, RdVal rhs, RdVal (*op)(RdVal, RdVal)) {
     if (map.tag != RD_MAP) rd_abort("get_or needs a map");
     RdMap *m = map.as.map;
-    int64_t i = map_find(m, key);
-    if (i < 0) return map_insert(m, key, op(def, rhs));
+    uint64_t h;
+    int64_t i = map_find(m, key, &h);
+    /* Word-frequency counts hit this with +1. Skip the boxed op call. */
+    if (op == rd_add && rhs.tag == RD_I64) {
+        if (i < 0) {
+            if (def.tag == RD_I64) {
+                int64_t r;
+                if (__builtin_add_overflow(def.as.i, rhs.as.i, &r)) rd_abort("integer overflow");
+                return map_insert(m, key, rd_i64(r), h);
+            }
+        } else if (m->data[i].value.tag == RD_I64) {
+            int64_t r;
+            if (__builtin_add_overflow(m->data[i].value.as.i, rhs.as.i, &r)) {
+                rd_abort("integer overflow");
+            }
+            m->data[i].value.as.i = r;
+            return rd_void();
+        }
+    }
+    if (i < 0) return map_insert(m, key, op(def, rhs), h);
     m->data[i].value = op(m->data[i].value, rhs);
     return rd_void();
 }
 
+static int64_t map_lookup(RdMap *m, RdVal key) {
+    uint64_t h;
+    return map_find(m, key, &h);
+}
+
 RdVal rd_map_get(RdVal map, RdVal key) {
     if (map.tag != RD_MAP) rd_abort("index needs a map");
-    int64_t i = map_find(map.as.map, key);
+    int64_t i = map_lookup(map.as.map, key);
     if (i < 0) rd_abort("missing map key");
     return map.as.map->data[i].value;
 }
 
 RdVal rd_map_get_or(RdVal map, RdVal key, RdVal def) {
     if (map.tag != RD_MAP) rd_abort("get_or needs a map");
-    int64_t i = map_find(map.as.map, key);
+    int64_t i = map_lookup(map.as.map, key);
     if (i < 0) return def;
     return map.as.map->data[i].value;
 }
 
 RdVal rd_map_has(RdVal map, RdVal key) {
     if (map.tag != RD_MAP) rd_abort("has needs a map");
-    return rd_bool(map_find(map.as.map, key) >= 0);
+    return rd_bool(map_lookup(map.as.map, key) >= 0);
 }
 
 RdVal rd_map_keys(RdVal map) {
