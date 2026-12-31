@@ -419,7 +419,7 @@ static RdcCheckStatus binary(RdcChecker *c, const RdcExpr *expr, const RdcTy *le
     RdcTokenKind op = expr->as.pair.op->kind;
     *out = &boolean;
     switch (op) {
-    case RDC_PLUS: case RDC_MINUS: case RDC_STAR: case RDC_SLASH: case RDC_PERCENT: {
+    case RDC_PLUS: case RDC_MINUS: case RDC_STAR: case RDC_SLASH: {
         if (left->kind == right->kind &&
             (rdc_ty_is_numeric(left) || (op == RDC_PLUS && left->kind == RDC_TY_STR))) {
             *out = left;
@@ -431,6 +431,19 @@ static RdcCheckStatus binary(RdcChecker *c, const RdcExpr *expr, const RdcTy *le
             .span = span, .code = TEXT("E0232"), .expected = a, .actual = b,
             .message = JOIN(c, TEXT("cannot apply arithmetic to "), a, TEXT(" and "), b),
             .fix = TEXT("use matching i64 or f64 operands")
+        });
+    }
+    case RDC_PERCENT: {
+        if (left->kind == RDC_TY_I64 && right->kind == RDC_TY_I64) {
+            *out = left;
+            return RDC_CHECK_OK;
+        }
+        *out = &unknown;
+        RdcText a = display(c, left), b = display(c, right);
+        return report(c, (RdcDiagnostic){
+            .span = span, .code = TEXT("E0232"), .expected = a, .actual = b,
+            .message = JOIN(c, TEXT("cannot apply `%` to "), a, TEXT(" and "), b),
+            .fix = TEXT("use i64 operands")
         });
     }
     case RDC_EQEQ: case RDC_BANGEQ:

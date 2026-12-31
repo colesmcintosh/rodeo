@@ -67,6 +67,22 @@ fn rodeocache_override_requires_a_private_directory() {
 }
 
 #[test]
+fn remainder_is_i64_only() {
+    assert!(
+        RUNTIME.contains("% needs i64 operands"),
+        "runtime should reject non-i64 remainder"
+    );
+    assert!(
+        SPEC.contains("`%` is remainder on `i64` only"),
+        "SPEC.md should document i64-only remainder"
+    );
+    assert!(
+        LLMS.contains("`%` is remainder on `i64` only"),
+        "llms.txt should document i64-only remainder"
+    );
+}
+
+#[test]
 fn paths_with_interior_nul_abort() {
     assert!(RUNTIME.contains("string contains an interior NUL"));
     assert!(SPEC.contains("A path with an interior NUL byte aborts."));

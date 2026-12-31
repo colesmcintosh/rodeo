@@ -106,6 +106,17 @@ fn ok_value_void_names_the_fix() {
 }
 
 #[test]
+fn remainder_on_f64_is_a_type_error() {
+    let err = rope(
+        "f64rem.rodeo",
+        "fn main() -> void {\n    print(str(3.0 % 1.0))\n}\n",
+    );
+    assert!(err.contains("cannot apply `%` to f64 and f64"), "{err}");
+    assert!(err.contains("use i64 operands"), "{err}");
+    assert!(!err.contains("matching i64 or f64"), "{err}");
+}
+
+#[test]
 fn unknown_method_says_no_method() {
     let err = rope(
         "method.rodeo",

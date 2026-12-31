@@ -843,7 +843,22 @@ impl Checker {
     fn apply_binary(&mut self, op: BinaryOp, lt: Ty, rt: Ty, span: Span) -> Ty {
         match op {
             BinaryOp::Add if lt == Ty::Str && rt == Ty::Str => Ty::Str,
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+            BinaryOp::Rem => {
+                if lt == Ty::I64 && rt == Ty::I64 {
+                    Ty::I64
+                } else {
+                    self.error_ty(
+                        span,
+                        "E0232",
+                        format!("cannot apply `%` to {lt} and {rt}"),
+                        "use i64 operands",
+                        lt.to_string(),
+                        rt.to_string(),
+                    );
+                    Ty::Unknown
+                }
+            }
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
                 if lt == rt && lt.is_numeric() {
                     lt
                 } else {
@@ -1914,6 +1929,19 @@ mod tests {
         assert!(d
             .iter()
             .any(|x| x.fix.contains("convert") || x.expected.is_some()));
+    }
+
+    #[test]
+    fn remainder_requires_i64_operands() {
+        let d = diags("fn main() -> void {\n    let n: f64 = 3.0 % 1.0\n    print(str(n))\n}\n");
+        assert!(
+            d.iter()
+                .any(|x| x.code == "E0232" && x.message.contains("cannot apply `%` to f64 and f64")),
+            "{d:?}"
+        );
+        assert!(d.iter().any(|x| x.fix == "use i64 operands"), "{d:?}");
+        let ok = diags("fn main() -> void {\n    print(str(5 % 2))\n}\n");
+        assert!(ok.is_empty(), "{ok:?}");
     }
 
     #[test]
