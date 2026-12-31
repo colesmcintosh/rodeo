@@ -1821,11 +1821,12 @@ impl Gen {
                 "        if ({at_end} && {source}.len == 0) break;"
             );
         }
-        // `where x != ""` is the word-frequency filter. Skip empty parts by
-        // length before boxing a substring or calling rd_ne on every token.
-        let skip_empty = filter.is_some_and(|f| is_nonempty_str_filter(f, name));
+        // `where x != ""` on split, which never trims the scanned slice.
+        // `.lines()` keeps rd_ne: a CRLF scan leaves a lone `\r` whose raw
+        // span is non-empty even if a later strip made the part empty.
+        let skip_empty = !src.lines && filter.is_some_and(|f| is_nonempty_str_filter(f, name));
         if skip_empty {
-            let _ = writeln!(self.out, "        if ({i} == {start}) {{");
+            let _ = writeln!(self.out, "        if ({i} - {start} == 0) {{");
             let _ = writeln!(self.out, "            if ({at_end}) break;");
             let _ = writeln!(
                 self.out,

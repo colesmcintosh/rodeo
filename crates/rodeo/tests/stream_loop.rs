@@ -85,12 +85,6 @@ fn main() -> !void {{
     for part: str in "x,,y".split(",") where (part) != ("") {{
         print("group[{{part}}]")
     }}
-    for line: str in "".lines() where line != "" {{
-        print("empty-lines[{{line}}]")
-    }}
-    for line: str in "\n".lines() where line != "" {{
-        print("newline-lines[{{line}}]")
-    }}
 }}
 "#,
         nbsp = '\u{a0}'
@@ -105,8 +99,8 @@ fn main() -> !void {{
         "where x != \"\" should not box and call rd_ne on every token:\n{generated}"
     );
     assert!(
-        generated.contains(" == ") && generated.contains("continue;"),
-        "empty parts should be skipped by comparing scan indices:\n{generated}"
+        generated.contains(" - ") && generated.contains(" == 0") && generated.contains("continue;"),
+        "empty split parts should be skipped by comparing part length:\n{generated}"
     );
     let other = generated_c(
         "stream-skip-other.rodeo",
@@ -126,6 +120,95 @@ fn main() -> !void {
         stdout_ok(&ride("stream-skip-empty.rodeo", &src)),
         "empty-text\nempty-sep\n[ab]\nonly-seps\nspaces\n[a]\n[b]\nnewlines\n[keep]\n[last]\nutf8\n[café]\n[日本語]\nnbsp\n[a\u{a0}b]\n[c]\ngroup[x]\ngroup[y]\n"
     );
+}
+
+#[test]
+fn streamed_lines_nonempty_filter_matches_list_on_crlf() {
+    let src = r#"
+fn show(tag: str, text: str) -> void {
+    print(tag)
+    for line: str in text.lines() where line != "" {
+        print("stream[{line}]")
+    }
+    for line: str in text.lines() {
+        if line != "" {
+            print("body[{line}]")
+        }
+    }
+    let rows: [str] = text.lines()
+    print(str(rows.len()))
+    for line: str in rows where line != "" {
+        print("list[{line}]")
+    }
+    for line: str in text.lines() where line.len() != 0 {
+        print("lenf[{line}]")
+    }
+}
+fn main() -> !void {
+    show("crlf", "a\r\n\r\nb\r\n")
+    show("crlf-no-final", "a\r\n\r\nb")
+    show("only-crlf", "\r\n")
+    show("bare-cr", "\r")
+    show("empty", "")
+    show("lf-blank", "a\n\nb\n")
+    show("final-cr", "a\r")
+}
+"#;
+    let generated = generated_c("stream-lines-crlf.rodeo", src);
+    assert!(
+        generated.contains("memchr("),
+        "streamed lines should still scan with memchr:\n{generated}"
+    );
+    assert!(
+        generated.contains("rd_ne("),
+        "where line != \"\" on lines() must keep rd_ne; lines can leave a lone CR after CRLF:\n{generated}"
+    );
+    assert!(
+        !generated.contains(" == 0) {"),
+        "lines() nonempty filter should not skip by scanned part length:\n{generated}"
+    );
+    let out = stdout_ok(&ride("stream-lines-crlf.rodeo", src));
+    let expected = concat!(
+        "crlf\n",
+        "stream[a\r]\nstream[\r]\nstream[b\r]\n",
+        "body[a\r]\nbody[\r]\nbody[b\r]\n",
+        "3\n",
+        "list[a\r]\nlist[\r]\nlist[b\r]\n",
+        "lenf[a\r]\nlenf[\r]\nlenf[b\r]\n",
+        "crlf-no-final\n",
+        "stream[a\r]\nstream[\r]\nstream[b]\n",
+        "body[a\r]\nbody[\r]\nbody[b]\n",
+        "3\n",
+        "list[a\r]\nlist[\r]\nlist[b]\n",
+        "lenf[a\r]\nlenf[\r]\nlenf[b]\n",
+        "only-crlf\n",
+        "stream[\r]\n",
+        "body[\r]\n",
+        "1\n",
+        "list[\r]\n",
+        "lenf[\r]\n",
+        "bare-cr\n",
+        "stream[\r]\n",
+        "body[\r]\n",
+        "1\n",
+        "list[\r]\n",
+        "lenf[\r]\n",
+        "empty\n",
+        "0\n",
+        "lf-blank\n",
+        "stream[a]\nstream[b]\n",
+        "body[a]\nbody[b]\n",
+        "3\n",
+        "list[a]\nlist[b]\n",
+        "lenf[a]\nlenf[b]\n",
+        "final-cr\n",
+        "stream[a\r]\n",
+        "body[a\r]\n",
+        "1\n",
+        "list[a\r]\n",
+        "lenf[a\r]\n",
+    );
+    assert_eq!(out, expected);
 }
 
 #[test]
