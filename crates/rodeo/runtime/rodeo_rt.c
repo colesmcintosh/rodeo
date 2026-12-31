@@ -1453,6 +1453,11 @@ static void proc_close_pipe(int fds[2]) {
     close(fds[1]);
 }
 
+#if defined(__APPLE__)
+/* unistd.h omits this when _POSIX_C_SOURCE is 200809L. libc still has it. */
+void closefrom(int);
+#endif
+
 /* Close every fd above stderr. fork+exec must not leak the parent's files,
  * sockets, or pipes into the child. Only async-signal-safe calls: this can
  * run in a multithreaded process between fork and exec. */
